@@ -110,3 +110,48 @@ class FlashReportTests(flow.ScenarioCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAS_FLASK, SKIP_REASON)
+class FlashReportScreenTests(flow.ScenarioCase):
+    """**画面と同じ道**(作業者を選ぶ → 自動保存 → 打ち直して保存 → 次の直)で速報が追いつくか。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        agg_exclude.reset()
+        self.addCleanup(agg_exclude.reset)
+        self.out = self.tmp / "速報"
+        user_settings.save(config.KEY_FLASH_DIR, str(self.out))
+        for p in (patch("nippou.services.day_csv.owner_line", return_value="L-1"),
+                  patch("nippou.services.targets.of", return_value=100.0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def read(self) -> dict:
+        return json.loads((self.out / "L-1.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def with_mai(rows: dict, counts: dict) -> dict:
+        out = {k: dict(v) for k, v in rows.items()}
+        for k, n in counts.items():
+            out[k]["MAI"] = str(n)
+            out[k]["CON"] = str(n)
+        return out
+
+    def test_自動保存で増え_打ち直して保存すると減る(self) -> None:
+        self.start_shift("2026-10-05 07:05", "山田")
+        rows = flow.clean_shift_rows("1直", "A")
+        lots = [k for k, v in rows.items() if v.get("LOT")]
+        self.at("2026-10-05 09:00")
+        res = self.autosave(self.with_mai(rows, {lots[0]: 30, lots[1]: 20}))
+        self.assertTrue(res.get_json()["saved"], res.get_json())
+        got = self.read()
+        self.assertEqual((got["date"], got["shift"], got["shift_count"]), ("2026-10-05", "1直", 50.0))
+        # 打ち直して減らす(確定の保存)
+        self.at("2026-10-05 14:50")
+        res = self.save(self.with_mai(rows, {lots[0]: 30, lots[1]: 5}))
+        self.assertEqual(res.status_code, 200, res.get_json())
+        got = self.read()
+        self.assertEqual(got["shift_count"], 35.0)
+        self.assertEqual((got["day_total"], got["target"], got["diff"]), (35.0, 100.0, -65.0))
+        # 2直を足したときの「今の直・今日の合計」は FlashReportTests で確かめる
