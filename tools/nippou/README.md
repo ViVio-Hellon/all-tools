@@ -13282,3 +13282,7 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
   - 数え方は集計と同じ(集計から除く作業者・テストの直は入らない)
   - この端末のラインだけ書く(管理者の直しは書かない)・ファイルの日より古い日では上書きしない・書けなくても保存は止めない
 - 試験: `tests/test_flash_report.py`。
+
+## 第1パスを読めないときの読み直しと知らせ (v4.54.1)
+
+- 「第1パスが読めない時の判定は? すぐ第2パスに行くことは問題」→ 案A。`access_bridge/gw_master._search_wip_at` が読み直し(`READ_RETRY`=3・`READ_RETRY_WAIT_SEC`=0.5)、第2パスへ移ったら `collect_fallbacks` に一言。`services/lot_lookup.fetch` がロットの知らせに添える。試験: `tests/test_wip_second_dir.py`。

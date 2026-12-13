@@ -75,6 +75,62 @@ class SecondWipDirTests(WebTestCase):
         self.assertEqual(body["rows"]["1"]["ZAI"], "52S- R")
         self.assertEqual(body["rows"]["1"]["VC"], "A:VE-20NF_B:VE-20NF")
 
+    # -- 第1パスを読めないとき(v4.54.1 案A) ------------------------------
+    def flaky_first(self, fails: int):
+        """1つ目の置き場所の読みを `fails` 回だけ失敗させる(一瞬のアクセス拒否)。"""
+        from unittest.mock import patch
+
+        from nippou.access_bridge import gw_master
+
+        real = gw_master._read_once
+        left = {"n": fails}
+        first = self.first
+
+        def read(path, *args, **kwargs):
+            if Path(path).parent == first and left["n"] > 0:
+                left["n"] -= 1
+                raise OSError("[WinError 5] アクセスが拒否されました")
+            return real(path, *args, **kwargs)
+        sleeps: list = []
+        for p in (patch.object(gw_master, "_read_once", side_effect=read),
+                  patch.object(gw_master.time, "sleep", side_effect=sleeps.append)):
+            p.start()
+            self.addCleanup(p.stop)
+        return sleeps
+
+    def test_第1パスが一瞬読めなくても読み直して第1パスの値を使う(self) -> None:
+        self.all_three(self.first)
+        self.all_three(self.second, lots=(_lot("H5422S0", material="99S"),))   # 第2パスは古い材質
+        self.use()
+        sleeps = self.flaky_first(2)
+        body = self.lookup()
+        self.assertEqual(body["lot"]["state"], "filled", body)
+        self.assertEqual(len(sleeps), 2, "読み直す前に待っていない")
+        self.assertNotIn("第2パス", body["lot"].get("message", ""))
+        self.assertEqual(body["rows"]["1"]["ZAI"], "52S- R", "第2パスの値を使った")
+
+    def test_第1パスを読み直しても読めなければ第2パスの値を使い_そう言う(self) -> None:
+        self.all_three(self.first)
+        self.all_three(self.second)
+        self.use()
+        sleeps = self.flaky_first(99)
+        body = self.lookup()
+        self.assertEqual(body["lot"]["state"], "filled", body)
+        self.assertGreaterEqual(len(sleeps), 2)
+        message = body["lot"].get("message", "")
+        self.assertIn("第1パス", message)
+        self.assertIn("第2パス", message)
+        self.assertIn("古いかもしれません", message)
+
+    def test_第1パスに本当に無いファイルは待たずに第2パス(self) -> None:
+        self.all_three(self.second)
+        self.use()
+        sleeps = self.flaky_first(0)
+        body = self.lookup()
+        self.assertEqual(body["lot"]["state"], "filled", body)
+        self.assertEqual(sleeps, [], "無いファイルを読み直して待たせた")
+        self.assertIn("第2パス", body["lot"].get("message", ""))
+
     def test_1つ目にファイルはあるがロットが無ければ2つ目で引く(self) -> None:
         self.all_three(self.first, lots=(_lot("H9999S0"),), hiki=(), odr=())
         self.all_three(self.second)

@@ -49,6 +49,20 @@ class LotLookup:
 
 
 def fetch(lot_no: str, *, line: str = "", hiki_no: str = "") -> LotLookup:
+    """`_fetch` に、**第1パスを読めずに第2パスの値を使った**ときの一言を添える(v4.54.1 案A)。"""
+    from ..access_bridge import gw_master
+
+    with gw_master.collect_fallbacks() as notes:
+        found = _fetch(lot_no, line=line, hiki_no=hiki_no)
+    if notes:
+        extra = " / ".join(notes)
+        found.message = f"{found.message} ※{extra}" if found.message else f"※{extra}"
+        if found.refusal is not None:
+            found.refusal = lot_fill.Refusal(found.refusal.reason, f"{found.refusal.message} ※{extra}")
+    return found
+
+
+def _fetch(lot_no: str, *, line: str = "", hiki_no: str = "") -> LotLookup:
     """ロット番号1本で3ファイルを辿る。
 
     `hiki_no` を渡すと、その引当で決め打ちします(選ばせたあとの呼び直し)。

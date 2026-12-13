@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Optional
 
 from .. import source_db
@@ -185,6 +186,57 @@ def _box_final(row: dict, name: str) -> str:
     return str(row.get(f"BOX実績_{name}", "") or "").strip()
 
 
+#: 第1パスが**一時的に**読めない(アクセス拒否・届かない・使用中)ときに読み直す回数と間(v4.54.1)
+#:     第1パスが読めない時の判定は? すぐ第2パスに行くことは問題と考えている → 案A
+READ_RETRY = 3
+READ_RETRY_WAIT_SEC = 0.5
+
+import contextvars as _cv
+from contextlib import contextmanager as _contextmanager
+
+#: 第1パスを読めずに第2パスの値を使ったときの一言(`collect_fallbacks` の中だけ集める)
+_FALLBACKS: "_cv.ContextVar[Optional[list[str]]]" = _cv.ContextVar("wip_fallbacks", default=None)
+
+
+@_contextmanager
+def collect_fallbacks():
+    """この中で引いたもののうち、**第1パスを読めずに第2パスの値を使った**ものの一言を集める。"""
+    notes: list[str] = []
+    token = _FALLBACKS.set(notes)
+    try:
+        yield notes
+    finally:
+        _FALLBACKS.reset(token)
+
+
+def _note_fallback(text: str) -> None:
+    notes = _FALLBACKS.get()
+    if notes is not None and text not in notes:
+        notes.append(text)
+
+
+def _confirmed_missing(path: Path) -> bool:
+    """そのファイルが**確かめたうえで無い**か(届かない・読めないは False)。"""
+    from ..db.connection import file_state
+
+    try:
+        return not file_state(path)
+    except Exception:                             # noqa: BLE001 - 確かめられない = 無いとは言わない
+        return False
+
+
+def _read_once(path: Path, sql_filter: str, runner, tables):
+    names = tables or (SETTINGS.gw_shared_table_name,)
+    result = None
+    for n, table in enumerate(names):
+        last = n + 1 >= len(names)
+        extra = {} if last else {"missing_ok": True}
+        result = import_table(path, table, sql_filter=sql_filter, runner=runner, **extra)
+        if result.success or last or not _no_such_table(result.error):
+            break
+    return result
+
+
 def _search_wip(paths: list[Path], sql_filter: str, runner: Optional[ScriptRunner],
                 label: str, keep=None) -> list[dict]:
     """`_search_wip_at` の行だけ。"""
@@ -221,26 +273,26 @@ def _search_wip_at(paths: list[Path], sql_filter: str, runner: Optional[ScriptRu
     for index, path in enumerate(paths):
         if path.suffix.lower() not in source_db.SUFFIXES:
             path = _pick_wip_source(path.parent, path.name)
-        try:
-            # **表の名前を順に試す**(`tables`。既定は「仕掛」だけ)。表が無い(no such table)ときだけ
-            # 次の名前へ ── 読めない・ロックなどは今までどおり読めない扱い
-            names = tables or (SETTINGS.gw_shared_table_name,)
-            for n, table in enumerate(names):
-                last = n + 1 >= len(names)
-                # 次の名前があるうちは「表が無い」を警告にしない(次で読めればそれで済む。
-                # 全部無ければ最後の名前の失敗が警告とエラーに残る)
-                extra = {} if last else {"missing_ok": True}
-                result = import_table(path, table, sql_filter=sql_filter, runner=runner, **extra)
-                if result.success or last or not _no_such_table(result.error):
-                    break
-        except Exception as exc:                  # noqa: BLE001 - 次の置き場所を見る
-            _logger.warning("%sで読めませんでした(%dつ目 %s): %s", label, index + first_no, path, exc)
-            problems.append(_unread_text(path, exc))
-            continue
-        if not result.success:
-            _logger.warning("%sに失敗しました(%dつ目 %s) error=%s",
-                            label, index + first_no, path, result.error)
-            problems.append(_unread_text(path, result.error))
+        # **2つ目以降があるときは、読めなくてもすぐ次へ行かない**(v4.54.1)。一瞬のアクセス拒否・
+        # 届かない・使用中で古い控えに切り替わらないよう、少し待って読み直す。
+        # 「確かめたうえで無い」ファイルと「表が無い」は読み直しても同じなので待たない
+        tries = READ_RETRY if index + 1 < len(paths) else 1
+        result = None
+        error: object = None
+        for attempt in range(1, tries + 1):
+            try:
+                result = _read_once(path, sql_filter, runner, tables)
+                error = None if result.success else result.error
+            except Exception as exc:              # noqa: BLE001 - 読み直す・次の置き場所を見る
+                result, error = None, exc
+            if error is None or _no_such_table(error) or attempt == tries or _confirmed_missing(path):
+                break
+            _logger.warning("%s: %dつ目 %s を読めませんでした(%d回目)。%.1f秒おいて読み直します: %s",
+                            label, index + first_no, path, attempt, READ_RETRY_WAIT_SEC, error)
+            time.sleep(READ_RETRY_WAIT_SEC)
+        if error is not None:
+            _logger.warning("%sで読めませんでした(%dつ目 %s): %s", label, index + first_no, path, error)
+            problems.append(_unread_text(path, error))
             continue
         answered = True
         rows = keep(result.rows) if keep else list(result.rows)
@@ -248,6 +300,12 @@ def _search_wip_at(paths: list[Path], sql_filter: str, runner: Optional[ScriptRu
             if index > 0:
                 _logger.info("%s: 1つ目に無かったので %dつ目で見つけました(%s)",
                              label, index + 1, path)
+                if problems:
+                    # **第1パスを読めずに第2パスの値を使った**(案A)。画面に出す・記録に残す
+                    note = (f"第1パスの {paths[0].name} を読めなかったので、第2パス({path})の値です"
+                            f"(古いかもしれません): {problems[0]}")
+                    _logger.warning("%s: %s", label, note)
+                    _note_fallback(note)
             return rows, index
     if problems and not answered:
         # どの置き場所でも読めなかった。**「無い」とは言わない**(呼ぶ側が「読めません」と出す)
