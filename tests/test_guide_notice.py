@@ -91,7 +91,9 @@ class StoreCase(Base):
         for name in guide_store.TRANSMISSION_NAMES:
             (SHARE / name).unlink(missing_ok=True)
         self.when = at(MON, 6)
-        for name in ("due_now", "checks"):
+        # 押した時刻(`record`)も試験の時計で ── 本物の時計だと、月が変わった日に押した記録が別の月の
+        # CSV へ入り、試験の月を読む「押した」に見つからず「押しても出続ける」になった(12月に落ちた)
+        for name in ("due_now", "checks", "record"):
             real = getattr(guide_store, name)
             patcher = mock.patch.object(
                 guide_store, name,
