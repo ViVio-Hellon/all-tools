@@ -3019,6 +3019,37 @@ export function start() {
   }
 
   // ---- グリッド ----
+  // **停止の記号を消したら、組の時間も消す。休憩(0)を消したら休憩の時刻も消す**(v4.54.2)。
+  //     休憩の番号入力時、時間入力を求めるが、休憩の番号を消した場合同時に入力した時間も消す
+  // 消し忘れると「作業停止に休憩(0)が無いのに、休憩の時刻が書いてあります」で共有へ出せず残っていた
+  for (const el of inputs()) {
+    if (!STOP_CODES.has(el.dataset.family || "")) continue;
+    el.addEventListener("focus", () => { el.dataset.was = el.value; });
+    el.addEventListener("change", () => {
+      const was = String(el.dataset.was ?? "").trim();
+      const now = String(el.value || "").trim();
+      el.dataset.was = el.value;
+      if (!was || now) return;                       // 消したときだけ
+      const row = el.dataset.row;
+      const pair = STOP_SLOTS.find(([code]) => code === el.dataset.family);
+      const minutes = pair && document.querySelector(
+        `#grid-body [data-row="${row}"][data-family="${pair[1]}"]`);
+      if (minutes && minutes.value) {
+        minutes.value = "";
+        minutes.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (was === "0") {
+        const stillBreak = STOP_SLOTS.some(([code]) =>
+          (document.querySelector(`#grid-body [data-row="${row}"][data-family="${code}"]`)?.value || "").trim() === "0");
+        const range = document.querySelector(`[data-break="${row}"]`);
+        if (!stillBreak && range && range.value) {
+          range.value = "";
+          range.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      later(`settle:${el.id}`, () => settle(Number(row), el.dataset.family));
+    });
+  }
   for (const el of inputs()) {
     el.addEventListener("focus", () => {
       const tr = el.closest("tr");

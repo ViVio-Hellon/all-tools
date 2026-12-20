@@ -13286,3 +13286,8 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 ## 第1パスを読めないときの読み直しと知らせ (v4.54.1)
 
 - 「第1パスが読めない時の判定は? すぐ第2パスに行くことは問題」→ 案A。`access_bridge/gw_master._search_wip_at` が読み直し(`READ_RETRY`=3・`READ_RETRY_WAIT_SEC`=0.5)、第2パスへ移ったら `collect_fallbacks` に一言。`services/lot_lookup.fetch` がロットの知らせに添える。試験: `tests/test_wip_second_dir.py`。
+
+## 赤い帯に作業者・停止の記号を消したら時間も消す (v4.54.2)
+
+- 「エラーで共有へ送るのを止めた際に年月日と作業者も表示で」→ `logic/handover.Left.workers`・`who_text`(`services/handover._workers` がページの作業者欄から)。
+- 「休憩の番号を消した場合同時に入力した時間も消す」→ `views/entry.js` 停止の記号の欄の change。試験: `tests/test_handover.py` WhoTests・`tests/test_stop_clear_browser.py`。

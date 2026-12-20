@@ -145,6 +145,22 @@ class ActionsTests(unittest.TestCase):
             self.assertNotIn("**", handover.decide(item, started=False).message)
 
 
+class WhoTests(unittest.TestCase):
+    """年月日と作業者を出す(v4.54.2「我関せずで残っていることがあるので本人に意識させたい」)。"""
+
+    def test_赤い帯に年月日と作業者(self):
+        item = Left(report_date="2026年12月15日", line="HVC", shift="1直", pages=1,
+                    problems=["7行目: 休憩の時刻"], workers=["山田", "佐藤"])
+        gate = handover.decide([item], started=False)
+        self.assertIn("2026年12月15日", gate.message)
+        self.assertIn("作業者: 山田・佐藤", gate.message.splitlines()[0])
+        self.assertEqual(item.as_dict()["workers"], ["山田", "佐藤"])
+
+    def test_作業者が分からなければ未記入と書く(self):
+        item = Left(report_date="2026年12月15日", line="HVC", shift="1直", pages=1)
+        self.assertIn("作業者: (未記入)", handover.decide([item], started=False).message)
+
+
 class TakenNoteTests(unittest.TestCase):
     """引き継いだあとに残る一行。"""
 

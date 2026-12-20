@@ -118,10 +118,18 @@ class Left:
     #: 「共有へ保存」を押したが**届かなかった**(最後に試した結果が 送れなかった/一部)。
     #: 中身が綺麗でも、押す出口だけでは通れない(共有のフォルダに届かない日)
     push_failed: bool = False
+    #: その直を打った作業者(ページの作業者欄。v4.54.2「年月日と作業者も出して ── 我関せずで残っている
+    #: ことがあるので本人に意識させたい」)
+    workers: list[str] = field(default_factory=list)
 
     @property
     def key_text(self) -> str:
         return f"{self.report_date} {line_names.label(self.line)} {self.shift}"
+
+    @property
+    def who_text(self) -> str:
+        """「作業者: 山田 佐藤」(分からなければ「作業者: (未記入)」)。"""
+        return "作業者: " + ("・".join(self.workers) if self.workers else "(未記入)")
 
     @property
     def clean(self) -> bool:
@@ -138,7 +146,8 @@ class Left:
                 "problems": list(self.problems), "clean": self.clean,
                 "taken": self.taken, "taken_by": self.taken_by,
                 "taken_at": self.taken_at, "key_text": self.key_text,
-                "push_failed": self.push_failed}
+                "push_failed": self.push_failed, "workers": list(self.workers),
+                "who_text": self.who_text}
 
 
 @dataclass(frozen=True)
@@ -250,7 +259,7 @@ def decide(left: Sequence[Left], *, started: bool,
 
 def _message(left: Sequence[Left], *, blocked: bool) -> str:
     """関門の文。**何が残っていて、何を押せばよいか**まで書く。"""
-    names = "、".join(item.key_text for item in left)
+    names = "、".join(f"{item.key_text} {item.who_text}" for item in left)
     head = (f"前の直が共有へ出ていません({len(left)}直ぶん): {names}"
             if len(left) > 1 else f"前の直({names})が共有へ出ていません")
 

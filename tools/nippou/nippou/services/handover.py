@@ -63,8 +63,24 @@ def left_behind(repo: NippouRepository, *, current_key: tuple[str, str, str],
             pages=report.pages, problems=_problems(report),
             taken_by=taken.get("taken_by", ""),
             taken_at=taken.get("taken_at", ""),
-            push_failed=_push_failed(repo, *key)))
+            push_failed=_push_failed(repo, *key),
+            workers=_workers(repo, *key)))
     return found
+
+
+def _workers(repo: NippouRepository, report_date: str, line: str, shift: str) -> list[str]:
+    """その直のページの作業者(重ならないよう・出てきた順)。読めなければ空。"""
+    out: list[str] = []
+    try:
+        for page in repo.saved_pages(report_date, line, shift):
+            loaded = repo.load(report_date, line, shift, page)
+            text = str(getattr(loaded[0], "worker", "") or "") if loaded else ""
+            for name in text.replace("\u3000", " ").split():
+                if name not in out:
+                    out.append(name)
+    except Exception:                             # noqa: BLE001 - 名前が出ないだけ
+        log.exception("前の直の作業者を読めませんでした %s/%s/%s", report_date, line, shift)
+    return out
 
 
 def _push_failed(repo: NippouRepository, report_date: str, line: str,
