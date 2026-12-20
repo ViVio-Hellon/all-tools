@@ -13295,3 +13295,7 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 ## 3日以上の放置は案内表示で担当者に頼む (v4.54.3)
 
 - `services/handover.write_overdue` が手元の `runtime/overdue_errors.json` に書き、入口の `guide_store._overdue_due` が案内にする。試験: `tests/test_handover.py` OverdueTests・入口 `tests/test_guide_notice.py` OverdueTests。
+
+## 放置の案内が直したら消える (v4.54.4)
+
+- `services/handover.refresh_overdue_if_due` を `/api/entry/close`(1分の見張り)から2分ごと。試験: `tests/test_overdue_flow.py`。

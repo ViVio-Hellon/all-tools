@@ -2652,6 +2652,13 @@ def close_shift():
             log.info("集計CSV: %s", note)
     except Exception:                             # noqa: BLE001 - 締めは続ける
         log.exception("書けなかった集計CSVの書き直しで失敗しました")
+    # **3日以上放置の直(入口の案内表示)を、画面を開き直さなくても書き直す**(v4.54.4)。共有へ送った・
+    # 別の画面にいる・ほかのタブを見ているあいだも、直されて送られたら案内が消えるように(2分ごと)
+    try:
+        from nippou.services import handover as handover_service
+        handover_service.refresh_overdue_if_due(get_repo(), ctx.current_key(calc), admin=ctx.editor)
+    except Exception:                             # noqa: BLE001 - 締めは続ける
+        log.exception("放置の直の書き直しで失敗しました")
     # **集計から除く人の直は、確定・送る前に時間を自動で割り振る**(v4.51.0 `app/auto_time`)。
     # 5分前の自動確定(いまの直)と、終わった直の拾い(このラインの未送信の直)
     if not ctx.recall.active:

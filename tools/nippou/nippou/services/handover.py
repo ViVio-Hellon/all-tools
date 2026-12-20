@@ -18,6 +18,9 @@ DBを読んで、あちらが要る事実だけを渡します:
 """
 from __future__ import annotations
 
+from datetime import date
+from datetime import date as _real_date
+
 from typing import Optional
 
 from ..db.repository import NippouRepository
@@ -196,9 +199,8 @@ def overdue_path():
 def overdue(left, today=None) -> list[dict]:
     """直すところがあり、報告日から `OVERDUE_DAYS` 日以上たった直。"""
     import re
-    from datetime import date
 
-    today = today or date.today()
+    today = today or date.today()           # 時計はモジュールの `date`(試験の時計が効くように)
     out = []
     for item in left:
         if item.clean:
@@ -206,7 +208,7 @@ def overdue(left, today=None) -> list[dict]:
         m = re.search(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})", item.report_date)
         if not m:
             continue
-        days = (today - date(int(m.group(1)), int(m.group(2)), int(m.group(3)))).days
+        days = (today - _real_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))).days
         if days >= OVERDUE_DAYS:
             out.append({"report_date": item.report_date, "line": item.line, "shift": item.shift,
                         "key_text": item.key_text, "workers": list(item.workers), "days": days})
@@ -229,3 +231,24 @@ def write_overdue(left, today=None) -> None:
         tmp.replace(path)
     except Exception:                             # noqa: BLE001 - 案内が出ないだけ
         log.exception("放置の直を入口へ書けませんでした")
+
+
+#: 1分の見張りから放置の直を書き直す間(秒)
+OVERDUE_EVERY_SEC = 120.0
+_overdue_at = 0.0
+
+
+def refresh_overdue_if_due(repo, current_key, *, admin: bool = False, force: bool = False) -> None:
+    """いまの直ではない未送信の直を数え直し、放置の直のファイルを書き直す(2分に1回)。"""
+    import time
+
+    from .. import work_context
+
+    global _overdue_at
+    now = time.monotonic()
+    if not force and _overdue_at and now - _overdue_at < OVERDUE_EVERY_SEC:
+        return
+    _overdue_at = now
+    if not work_context.terminal_line_decided():
+        return
+    write_overdue(left_behind(repo, current_key=current_key, admin=admin))
