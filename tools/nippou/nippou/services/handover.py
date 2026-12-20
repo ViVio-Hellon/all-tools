@@ -114,6 +114,7 @@ def gate(repo: NippouRepository, *, current_key: tuple[str, str, str],
     途中で止めないための唯一の条件で、ここで数えます。
     """
     left = left_behind(repo, current_key=current_key, admin=admin)
+    write_overdue(left)
     if not left:
         return Gate()
     started = bool(repo.saved_pages(*current_key))
@@ -177,3 +178,54 @@ def refusal(gate_result: Optional[Gate]) -> str:
     if gate_result is None or not gate_result.blocked:
         return ""
     return gate_result.message
+
+
+#: 直すところを残したまま、この日数たった直は**入口の案内表示**で担当者に知らせる(v4.54.3)
+#:     3日以上のエラー放置があった場合、案内表示での案内に切り替えてください
+#:     (エラー内容ではなく、担当者に修正依頼を促す内容で良い)
+OVERDUE_DAYS = 3
+OVERDUE_FILE = "overdue_errors.json"
+
+
+def overdue_path():
+    from ..config import USER_CONFIG_PATH
+
+    return USER_CONFIG_PATH.parent / OVERDUE_FILE
+
+
+def overdue(left, today=None) -> list[dict]:
+    """直すところがあり、報告日から `OVERDUE_DAYS` 日以上たった直。"""
+    import re
+    from datetime import date
+
+    today = today or date.today()
+    out = []
+    for item in left:
+        if item.clean:
+            continue
+        m = re.search(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})", item.report_date)
+        if not m:
+            continue
+        days = (today - date(int(m.group(1)), int(m.group(2)), int(m.group(3)))).days
+        if days >= OVERDUE_DAYS:
+            out.append({"report_date": item.report_date, "line": item.line, "shift": item.shift,
+                        "key_text": item.key_text, "workers": list(item.workers), "days": days})
+    return out
+
+
+def write_overdue(left, today=None) -> None:
+    """入口(案内表示)が読む「放置の直」を書く(同じ PC の手元)。**何が起きても画面は止めない。**"""
+    import json
+
+    try:
+        items = overdue(left, today)
+        path = overdue_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"days": OVERDUE_DAYS, "items": items}, ensure_ascii=False, indent=1)
+        if path.is_file() and path.read_text(encoding="utf-8") == body:
+            return
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:                             # noqa: BLE001 - 案内が出ないだけ
+        log.exception("放置の直を入口へ書けませんでした")

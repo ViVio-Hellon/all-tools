@@ -454,3 +454,37 @@ class ShiftTimesNoticeTests(WebTestCase):
         body = self.post("/api/entry/state",
                          {"rows": {}, "header": {}, "checks": {}}).get_json()
         self.assertIn("shift_times_note", body)
+
+
+class OverdueTests(unittest.TestCase):
+    """3日以上、直すところを残した直を入口の案内表示へ渡す(v4.54.3)。"""
+
+    def test_3日以上で直すところがある直だけ(self):
+        from datetime import date
+
+        from nippou.services import handover as svc
+
+        dirty_old = Left(report_date="2026年12月15日", line="HVC", shift="1直", pages=1,
+                         problems=["休憩"], workers=["山田"])
+        dirty_new = Left(report_date="2026年12月18日", line="HVC", shift="2直", pages=1, problems=["休憩"])
+        clean_old = Left(report_date="2026年12月10日", line="HVC", shift="3直", pages=1)
+        got = svc.overdue([dirty_old, dirty_new, clean_old], today=date(2026, 12, 20))
+        self.assertEqual([g["key_text"] for g in got], ["2026年12月15日 HVC 1直"])
+        self.assertEqual((got[0]["workers"], got[0]["days"]), (["山田"], 5))
+
+    def test_手元に書く_片付けば空にする(self):
+        import json
+        import tempfile
+        from datetime import date
+        from unittest.mock import patch
+
+        from nippou.services import handover as svc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overdue_errors.json"
+            with patch.object(svc, "overdue_path", return_value=path):
+                item = Left(report_date="2026年12月15日", line="HVC", shift="1直", pages=1, problems=["x"])
+                svc.write_overdue([item], today=date(2026, 12, 20))
+                self.assertEqual(len(json.loads(path.read_text(encoding="utf-8"))["items"]), 1)
+                svc.write_overdue([], today=date(2026, 12, 20))
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["items"], [])

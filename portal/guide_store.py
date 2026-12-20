@@ -808,6 +808,9 @@ def due_now(now: Optional[datetime] = None, *, line: Optional[str] = None) -> Du
                         since=first_seen(found, now), pc=pc)
     current = _now_shift(times, now, line)
     if not hits:
+        late = _overdue_due(times, now, line, key, done, current)
+        if late is not None:
+            return late
         return Due(None, line=key, now_shift=current, problem=problem)
     hit = hits[0]
     return Due(hit.notice, hit.slot.report_date, key, hit.slot.shift, hit.carried, current, problem)
@@ -815,6 +818,62 @@ def due_now(now: Optional[datetime] = None, *, line: Optional[str] = None) -> Du
 
 def find(notice_id: str) -> Optional[rule.Notice]:
     return next((n for n in notices()[0] if n.id == notice_id), None)
+
+
+# ---------------------------------------------------------------------------
+# 直すところを残したまま3日以上たった日報(v1.5.136)
+#
+#     3日以上のエラー放置があった場合、案内表示での案内に切り替えてください
+#     エラー内容ではなく担当者に修正依頼を促す内容で良いです
+#
+# 日報がこの PC の手元に `runtime/overdue_errors.json` を書く(`services/handover.write_overdue`)。
+# 表の案内が無いときに、**直ごとに1回**(押した人を記録)出す。直されて共有へ出れば消える。
+# ---------------------------------------------------------------------------
+OVERDUE_PREFIX = "日報の放置:"
+
+
+def _overdue_items() -> list[dict[str, Any]]:
+    import json
+
+    from . import catalog
+
+    try:
+        tool = catalog.load().by_id("nippou")
+        if tool is None:
+            return []
+        data = json.loads((tool.local_root() / "runtime" / "overdue_errors.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    return [i for i in items or [] if isinstance(i, dict) and i.get("key_text")]
+
+
+def overdue_notice(items: list[dict[str, Any]]) -> Optional[rule.Notice]:
+    """担当者に直しを頼む案内(エラーの中身は書かない)。"""
+    if not items:
+        return None
+    lines = []
+    for item in items:
+        who = "・".join(item.get("workers") or []) or "(作業者の記入なし)"
+        lines.append(f"{item['key_text']}(担当: {who})── {item.get('days', '')}日たっています")
+    text = ("直すところが残ったままの日報があります。\n" + "\n".join(lines) +
+            "\n担当の方は日報を直して共有へ送ってください(直せないときは管理者に伝えてください)。")
+    key = "|".join(str(i["key_text"]) for i in items)
+    return rule.Notice(id=OVERDUE_PREFIX + key, text=text, button="確認しました",
+                       size=rule.SIZE_LARGE, color=getattr(rule, "COLOR_WARNING", rule.COLOR_CAUTION),
+                       pick_worker=True, carry=False)
+
+
+def _overdue_due(times: dict, now: datetime, line: str, key: str, done: set, current: str) -> Optional["Due"]:
+    """表の案内が無いときの「放置の日報」。いまの直で、まだ押されていなければ出す。"""
+    notice = overdue_notice(_overdue_items())
+    if notice is None or not current:
+        return None
+    slot = next((s for s in rule.shift_slots(times, now, back_days=1, ahead_days=0)
+                 if s.shift == current and s.start <= now < s.end), None)
+    if slot is None or (notice.id, slot.report_date, slot.shift) in done:
+        return None
+    return Due(notice, slot.report_date, key, slot.shift, False, current)
 
 
 def record(notice: rule.Notice, *, report_date: str, line: str, shift: str, worker: str,

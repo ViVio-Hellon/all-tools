@@ -13291,3 +13291,7 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 
 - 「エラーで共有へ送るのを止めた際に年月日と作業者も表示で」→ `logic/handover.Left.workers`・`who_text`(`services/handover._workers` がページの作業者欄から)。
 - 「休憩の番号を消した場合同時に入力した時間も消す」→ `views/entry.js` 停止の記号の欄の change。試験: `tests/test_handover.py` WhoTests・`tests/test_stop_clear_browser.py`。
+
+## 3日以上の放置は案内表示で担当者に頼む (v4.54.3)
+
+- `services/handover.write_overdue` が手元の `runtime/overdue_errors.json` に書き、入口の `guide_store._overdue_due` が案内にする。試験: `tests/test_handover.py` OverdueTests・入口 `tests/test_guide_notice.py` OverdueTests。

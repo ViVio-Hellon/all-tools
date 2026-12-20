@@ -630,3 +630,38 @@ class LineShiftTimesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverdueTests(StoreCase):
+    """直すところを残したまま3日以上たった日報を、案内表示で担当者に頼む(v1.5.136)。"""
+
+    ITEMS = [{"report_date": "2026年11月5日", "line": "機側", "shift": "1直",
+              "key_text": "2026年11月5日 機側 1直", "workers": ["山田", "佐藤"], "days": 4}]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.items = list(self.ITEMS)
+        p = mock.patch.object(guide_store, "_overdue_items", side_effect=lambda: self.items)
+        p.start()
+        self.addCleanup(p.stop)
+        self.rows()                                   # 表の案内は無し
+
+    def test_担当者に直しを頼む_中身は書かない_直ごとに1回(self) -> None:
+        got = self.shown(at(MON, 9))
+        self.assertIsNotNone(got)
+        body = self.get("/api/notice/due").get_json()["notice"]
+        self.assertIn("2026年11月5日 機側 1直", body["text"])
+        self.assertIn("担当: 山田・佐藤", body["text"])
+        self.assertIn("担当の方は日報を直して", body["text"])
+        self.press(at(MON, 9))
+        self.assertIsNone(self.shown(at(MON, 10)), "押したのに同じ直でまた出た")
+        self.assertIsNotNone(self.shown(at(MON, 16)), "次の直でまた頼む")
+
+    def test_直されて共有へ出れば出ない(self) -> None:
+        self.items = []
+        self.assertIsNone(self.shown(at(MON, 9)))
+
+    def test_表の案内が先(self) -> None:
+        self.rows(row())                              # 2直の始まりの「計量器の点検」
+        got = self.shown(at(MON, 15, 1))
+        self.assertFalse(got[0].startswith(guide_store.OVERDUE_PREFIX), got)
