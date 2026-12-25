@@ -167,6 +167,8 @@ ITEMS: tuple[Item, ...] = (
     Item(config.KEY_LOG_DIR, "ログの出力パス", True),
     # 控え(LocalBackup)は**全端末で同じ所**でないと、管理者が別のPCから直せない
     Item(config.KEY_BACKUP_DIR, "日報入力データの控えの置き場所", True),
+    # ライン速報(v4.54.0)は全ラインが同じ所へ書かないと、事務所のモニターが全ラインを読めない(v4.54.5)
+    Item(config.KEY_FLASH_DIR, "ライン速報の置き場所", True),
     Item(config.KEY_SOUND_DIR, "音声ファイルの参照パス", True),
     Item(ITEM_SOUND_NAMES, "音声ファイルの名前", True, SOUND_NAME_KEYS),
     Item(config.KEY_ADMIN_PASSWORD, "管理者パスワード", True),

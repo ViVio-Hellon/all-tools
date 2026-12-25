@@ -13299,3 +13299,7 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 ## 放置の案内が直したら消える (v4.54.4)
 
 - `services/handover.refresh_overdue_if_due` を `/api/entry/close`(1分の見張り)から2分ごと。試験: `tests/test_overdue_flow.py`。
+
+## ライン速報の置き場所を配布設定に (v4.54.5)
+
+- `distribution.ITEMS` に `KEY_FLASH_DIR`。試験: `tests/test_distribution.py`。

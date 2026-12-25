@@ -154,6 +154,15 @@ class ExportTests(DistributionTestCase):
                                                         errors="ignore"), path)
         self.assertIn(config.KEY_ADMIN_PASSWORD, settings)
 
+    def test_ライン速報の置き場所も配る(self) -> None:
+        """全ラインが同じ所へ書かないと、事務所のモニターが全ラインを読めない(v4.54.5)。"""
+        from nippou import config, distribution, user_settings
+        self.configure_source()
+        user_settings.save(config.KEY_FLASH_DIR, r"\\srv\速報")
+        self.export()
+        self.assertEqual(self.written()["settings"][config.KEY_FLASH_DIR], r"\\srv\速報")
+        self.assertIn(config.KEY_FLASH_DIR, distribution.ITEM_KEYS)
+
     def test_ラインは選べば入る(self) -> None:
         from nippou import config, distribution
         self.configure_source()
