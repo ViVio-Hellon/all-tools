@@ -1,0 +1,7 @@
+{
+ "title": "CSV の引用符・欄の中の改行・Shift_JIS の停止内訳",
+ "books": [
+  "1.xlsx"
+ ],
+ "stop_csv": "停止内訳.csv"
+}

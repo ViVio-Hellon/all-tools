@@ -1,0 +1,196 @@
+[
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "HVC",
+  "shift": "1直",
+  "pages": 1,
+  "worker_name": "作業者1",
+  "operation_time": 1387.0,
+  "work_time": 180.0,
+  "operating_time": 1383.0,
+  "operating_rate": 96.04166666666667,
+  "equipment_stop_total": 35.0,
+  "setup_stop_total": 4.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 18.0,
+  "total_lot_count": 3,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 30.0,
+  "total_weight": 3000.0,
+  "productivity": 0.1301518438177874,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "99",
+      "stop_kind": "その他停止",
+      "stop_minutes": 15.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 30.0
+     },
+     {
+      "stop_no": 3,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 5.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 2,
+    "lot_no": "A000002",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 8,
+    "start_minute": 0,
+    "end_hour": 9,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "９９",
+      "stop_kind": "その他停止",
+      "stop_minutes": 3.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "Ｂ",
+      "stop_kind": "その他",
+      "stop_minutes": 7.0
+     },
+     {
+      "stop_no": 3,
+      "stop_code": "アA",
+      "stop_kind": "その他",
+      "stop_minutes": 2.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 3,
+    "lot_no": "A000003",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 9,
+    "start_minute": 0,
+    "end_hour": 10,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ﾀ",
+      "stop_kind": "突発停止",
+      "stop_minutes": 4.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "X",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 0.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "HVC",
+  "shift": "2直",
+  "pages": 1,
+  "worker_name": "作業者2",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1434.5,
+  "operating_rate": 99.61805555555556,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 5.5,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.04182642035552457,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "B000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 15,
+    "start_minute": 0,
+    "end_hour": 16,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "Z9",
+      "stop_kind": "その他",
+      "stop_minutes": 6.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "g",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 5.5
+     }
+    ]
+   }
+  ]
+ }
+]

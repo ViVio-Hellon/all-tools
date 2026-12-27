@@ -1,0 +1,104 @@
+[
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "HVC",
+  "shift": "2直",
+  "pages": 1,
+  "worker_name": "作業者2",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1420.0,
+  "operating_rate": 98.61111111111111,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 20.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 5.0,
+  "total_weight": 500.5,
+  "productivity": 0.021147887323943657,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "B000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 15,
+    "start_minute": 0,
+    "end_hour": 16,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 5.0,
+    "actual_weight": 500.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 20.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "HVC",
+  "shift": "3直",
+  "pages": 1,
+  "worker_name": "作業者3",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1430.0,
+  "operating_rate": 99.30555555555556,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 10.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 7.0,
+  "total_weight": 700.0,
+  "productivity": 0.02937062937062937,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "C000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 23,
+    "start_minute": 0,
+    "end_hour": 23,
+    "end_minute": 50,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 7.0,
+    "actual_weight": 700.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 10.0
+     }
+    ]
+   }
+  ]
+ }
+]

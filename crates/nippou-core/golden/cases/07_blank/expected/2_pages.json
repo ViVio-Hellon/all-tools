@@ -1,0 +1,51 @@
+[
+ {
+  "book": "1.xlsx",
+  "head": {
+   "report_date": "2026年8月26日",
+   "line_text": "HVC",
+   "worker": "班長1",
+   "sheet_name": "a"
+  },
+  "line": "HVC",
+  "pages": [
+   {
+    "shift": "1直",
+    "page": 1,
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "kz": "07",
+      "kh": "00"
+     }
+    ]
+   },
+   {
+    "shift": "2直",
+    "page": 1,
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "B000001",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "s": "0",
+      "th": "30",
+      "con": "5",
+      "wei": "500",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   }
+  ],
+  "notes": [],
+  "problems": []
+ }
+]

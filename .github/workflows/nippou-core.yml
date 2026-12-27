@@ -1,0 +1,29 @@
+# 日報の共通部品(crates/nippou-core)の試験
+#
+# 日報(tools/nippou)の集計や CSV の出し方が、置いてある正解データと違ったら落とす。
+# 改行・文字コード・道の書き方は OS で違いが出やすいので、Windows でも流す。
+name: 日報の共通部品
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  golden:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    name: 正解データ(${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 正解データの試験
+        working-directory: crates/nippou-core
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,56 @@
+[
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "HVC",
+  "shift": "1直",
+  "pages": 1,
+  "worker_name": "作業者1,作業者2",
+  "operation_time": 1410.0,
+  "work_time": 60.0,
+  "operating_time": 1410.0,
+  "operating_rate": 97.91666666666666,
+  "equipment_stop_total": 30.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.0425531914893617,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A,\"1\"",
+    "material_condition": "<&>",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "purpose_name": "用途\n2行目",
+    "delivery_destination": "納入先,1",
+    "etc": "前後に空白",
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩,食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 30.0
+     }
+    ]
+   }
+  ]
+ }
+]

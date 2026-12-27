@@ -1,0 +1,807 @@
+[
+ {
+  "work_date": "2026年8月26日",
+  "line_name": "LVC",
+  "shift": "1直",
+  "pages": 3,
+  "worker_name": "作業者1",
+  "operation_time": 1365.0,
+  "work_time": 1620.0,
+  "operating_time": 1089.0,
+  "operating_rate": 75.625,
+  "equipment_stop_total": 75.0,
+  "setup_stop_total": 151.0,
+  "handling_stop_total": 125.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 27,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 378.0,
+  "total_weight": 37894.5,
+  "productivity": 2.0878512396694218,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A000000",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 7,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 1.0,
+    "actual_weight": 100.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 0.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 2,
+    "lot_no": "A000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 15,
+    "end_hour": 7,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 2.0,
+    "actual_weight": 200.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 1.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 3,
+    "lot_no": "A000002",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 30,
+    "end_hour": 7,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 3.0,
+    "actual_weight": 300.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 2.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 4,
+    "lot_no": "A000003",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 45,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 4.0,
+    "actual_weight": 401.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 3.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 5,
+    "lot_no": "A000004",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 8,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 5.0,
+    "actual_weight": 501.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ヲ",
+      "stop_reason": "材料待ち",
+      "stop_kind": "突発停止",
+      "stop_minutes": 4.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 6,
+    "lot_no": "A000005",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 8,
+    "start_minute": 15,
+    "end_hour": 8,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 6.0,
+    "actual_weight": 601.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 5.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 7,
+    "lot_no": "A000006",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 8,
+    "start_minute": 30,
+    "end_hour": 8,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 7.0,
+    "actual_weight": 701.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 6.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 8,
+    "lot_no": "A000007",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 8,
+    "start_minute": 45,
+    "end_hour": 9,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 8.0,
+    "actual_weight": 802.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 7.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 9,
+    "lot_no": "A000008",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 9,
+    "start_minute": 0,
+    "end_hour": 9,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 9.0,
+    "actual_weight": 902.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 8.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 10,
+    "lot_no": "A000009",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 9,
+    "start_minute": 15,
+    "end_hour": 9,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1002.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ヲ",
+      "stop_reason": "材料待ち",
+      "stop_kind": "突発停止",
+      "stop_minutes": 9.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 11,
+    "lot_no": "A000010",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 9,
+    "start_minute": 30,
+    "end_hour": 9,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 11.0,
+    "actual_weight": 1102.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 10.0
+     }
+    ]
+   },
+   {
+    "page": 1,
+    "row_no": 12,
+    "lot_no": "A000011",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 9,
+    "start_minute": 45,
+    "end_hour": 10,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 12.0,
+    "actual_weight": 1203.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 11.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 1,
+    "lot_no": "A000012",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 10,
+    "start_minute": 0,
+    "end_hour": 10,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 13.0,
+    "actual_weight": 1303.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 12.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 2,
+    "lot_no": "A000013",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 10,
+    "start_minute": 15,
+    "end_hour": 10,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 14.0,
+    "actual_weight": 1403.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 13.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 3,
+    "lot_no": "A000014",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 10,
+    "start_minute": 30,
+    "end_hour": 10,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 15.0,
+    "actual_weight": 1503.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ヲ",
+      "stop_reason": "材料待ち",
+      "stop_kind": "突発停止",
+      "stop_minutes": 14.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 4,
+    "lot_no": "A000015",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 10,
+    "start_minute": 45,
+    "end_hour": 11,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 16.0,
+    "actual_weight": 1604.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 15.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 5,
+    "lot_no": "A000016",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 11,
+    "start_minute": 0,
+    "end_hour": 11,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 17.0,
+    "actual_weight": 1704.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 16.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 6,
+    "lot_no": "A000017",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 11,
+    "start_minute": 15,
+    "end_hour": 11,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 18.0,
+    "actual_weight": 1804.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 17.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 7,
+    "lot_no": "A000018",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 11,
+    "start_minute": 30,
+    "end_hour": 11,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 19.0,
+    "actual_weight": 1904.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 18.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 8,
+    "lot_no": "A000019",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 11,
+    "start_minute": 45,
+    "end_hour": 12,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 20.0,
+    "actual_weight": 2005.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ヲ",
+      "stop_reason": "材料待ち",
+      "stop_kind": "突発停止",
+      "stop_minutes": 19.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 9,
+    "lot_no": "A000020",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 12,
+    "start_minute": 0,
+    "end_hour": 12,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 21.0,
+    "actual_weight": 2105.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 20.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 10,
+    "lot_no": "A000021",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 12,
+    "start_minute": 15,
+    "end_hour": 12,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 22.0,
+    "actual_weight": 2205.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 21.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 11,
+    "lot_no": "A000022",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 12,
+    "start_minute": 30,
+    "end_hour": 12,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 23.0,
+    "actual_weight": 2305.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 22.0
+     }
+    ]
+   },
+   {
+    "page": 2,
+    "row_no": 12,
+    "lot_no": "A000023",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 12,
+    "start_minute": 45,
+    "end_hour": 13,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 24.0,
+    "actual_weight": 2406.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 23.0
+     }
+    ]
+   },
+   {
+    "page": 3,
+    "row_no": 1,
+    "lot_no": "A000024",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 13,
+    "start_minute": 0,
+    "end_hour": 13,
+    "end_minute": 15,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 25.0,
+    "actual_weight": 2506.25,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "ヲ",
+      "stop_reason": "材料待ち",
+      "stop_kind": "突発停止",
+      "stop_minutes": 24.0
+     }
+    ]
+   },
+   {
+    "page": 3,
+    "row_no": 2,
+    "lot_no": "A000025",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 13,
+    "start_minute": 15,
+    "end_hour": 13,
+    "end_minute": 30,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 26.0,
+    "actual_weight": 2606.5,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 25.0
+     }
+    ]
+   },
+   {
+    "page": 3,
+    "row_no": 3,
+    "lot_no": "A000026",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 13,
+    "start_minute": 30,
+    "end_hour": 13,
+    "end_minute": 45,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 27.0,
+    "actual_weight": 2706.75,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 26.0
+     }
+    ]
+   }
+  ]
+ }
+]

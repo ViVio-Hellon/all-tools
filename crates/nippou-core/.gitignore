@@ -1,0 +1,10 @@
+# 実物のブックと、そこから作ったものは入れない(作業者名・納入先が入っている)。
+# 作り物の見本だけを golden/cases/ に置く
+*.xlsx
+*.xlsm
+*.csv
+!golden/cases/*/input/*.xlsx
+!golden/cases/*/input/*.csv
+!golden/cases/*/expected/**/*.csv
+__pycache__/
+/target/

@@ -1,0 +1,3 @@
+# 正解データは**バイト列のまま**残す(CSV は BOM と CRLF まで比べるので、git に改行を変えさせない)
+golden/cases/** -text
+*.xlsx binary
