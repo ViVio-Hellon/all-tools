@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use nippou_core::day::{names_of, Day, DaySummary, Exclude, Lot, Options, Stop};
+use nippou_core::stops::{self, Category, Origin, Picked, Reason, ReasonCsv, Reasons};
 use nippou_core::{lines, sheet, xlsx};
 use serde_json::{json, Value};
 
@@ -27,6 +29,8 @@ struct Args {
     books: Option<PathBuf>,
     out: Option<PathBuf>,
     line: String,
+    stop_csv: Option<PathBuf>,
+    stop_master: Option<PathBuf>,
 }
 
 /// 部品へ渡すもの(`golden/cases/*/input/option.json` と同じ中身)
@@ -34,6 +38,11 @@ struct Args {
 struct Given {
     line: String,
     starts: sheet::ShiftStarts,
+    csv: ReasonCsv,
+    master: Reasons,
+    /// 除く人は名前で書かず、「この直の作業者」で指す
+    exclude_worker_of: Vec<String>,
+    exclude_team_of: Vec<String>,
 }
 
 fn args() -> Result<Args, Fail> {
@@ -49,6 +58,8 @@ fn args() -> Result<Args, Fail> {
             "--books" => found.books = Some(value.into()),
             "--out" => found.out = Some(value.into()),
             "--line" => found.line = value.to_string_lossy().into_owned(),
+            "--stop-csv" => found.stop_csv = Some(value.into()),
+            "--stop-master" => found.stop_master = Some(value.into()),
             _ => return Err(format!("知らない指定です: {name}").into()),
         }
     }
@@ -80,7 +91,7 @@ fn run() -> Result<(), Fail> {
                     .collect();
                 one(
                     books,
-                    &given_of(&option),
+                    &given_of(&option, &input)?,
                     &out.join(folder.file_name().unwrap_or_default()),
                 )?;
             }
@@ -105,10 +116,22 @@ fn run() -> Result<(), Fail> {
                 return Err("ブックが1冊もありません".into());
             }
             let count = found.len();
-            let given = Given {
+            let mut given = Given {
                 line: args.line,
                 ..Given::default()
             };
+            if let Some(path) = args.stop_csv {
+                given.csv = stop_csv(&path)?;
+            }
+            if let Some(path) = args.stop_master {
+                // Python 側が書いた 4_stops.json。表から来た分類の行だけを借りる(表は sqlite なので部品は読まない)
+                let found: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                for (at, category) in Category::ALL.into_iter().enumerate() {
+                    if found["origins"][category.name()] == "マスタ" {
+                        given.master[at] = rows_of(&found["names"][category.name()]);
+                    }
+                }
+            }
             let read = one(found, &given, &out)?;
             println!("ブック {count}冊のうち {read}冊を読みました");
         }
@@ -163,17 +186,45 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn given_of(option: &Value) -> Given {
-    let mut starts = sheet::ShiftStarts::default();
+fn given_of(option: &Value, input: &Path) -> Result<Given, Fail> {
+    let mut found = Given {
+        line: option["line"].as_str().unwrap_or("").to_string(),
+        exclude_worker_of: strings(&option["exclude_worker_of"]),
+        exclude_team_of: strings(&option["exclude_team_of"]),
+        master: Category::ALL.map(|category| rows_of(&option["stop_master"][category.name()])),
+        ..Given::default()
+    };
     for (at, (shift, ..)) in sheet::SHIFT_BANDS.iter().enumerate() {
         if let Some(minutes) = option["shift_starts"][*shift].as_u64() {
-            starts.0[at] = minutes as u32;
+            found.starts.0[at] = minutes as u32;
         }
     }
-    Given {
-        line: option["line"].as_str().unwrap_or("").to_string(),
-        starts,
+    if let Some(name) = option["stop_csv"].as_str() {
+        found.csv = stop_csv(&input.join(name))?;
     }
+    Ok(found)
+}
+
+fn stop_csv(path: &Path) -> Result<ReasonCsv, Fail> {
+    let raw = std::fs::read(path)?;
+    if raw.is_empty() {
+        return Err("停止内訳.csv の中身が空(0バイト)です".into());
+    }
+    Ok(stops::parse_csv(&raw))
+}
+
+/// `[[記号, 名前], …]`
+fn rows_of(value: &Value) -> Vec<Reason> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| Reason {
+            code: text(&row[0]),
+            label: text(&row[1]),
+        })
+        .collect()
 }
 
 /// 空の欄を省いた辞書。`python_side._plain` と同じ
@@ -205,7 +256,7 @@ fn page_json(page: &sheet::Page) -> Value {
 }
 
 fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize, Fail> {
-    let (mut cells_out, mut pages_out) = (Vec::new(), Vec::new());
+    let (mut cells_out, mut pages_out, mut pages) = (Vec::new(), Vec::new(), Vec::new());
     let mut read = 0;
     for (name, path) in &books {
         let sheets = match xlsx::read_sheets(&std::fs::read(path)?) {
@@ -240,11 +291,139 @@ fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize
         }));
         if parsed.problems.is_empty() {
             read += 1;
+            pages.extend(parsed.pages); // 読めなかった1冊は、1ページも入れない
         }
     }
+    let picked = stops::pick(given.csv.reasons.clone(), given.master.clone());
+    let options = Options {
+        stops: picked.labels(),
+        exclude: exclude_of(given, &pages),
+    };
+    let mut days: Vec<DaySummary> = Day::group(pages)
+        .iter()
+        .map(|day| day.summarize(&options))
+        .collect();
+    // Python 側は作業日を字のまま並べている(10月が8月より先)。部品の並びは日付の順なので、比べる前に揃える
+    days.sort_by_cached_key(|d| {
+        (
+            d.shifts.first().map(|s| s.report_date.clone()),
+            d.line.clone(),
+        )
+    });
+
     dump(out, "1_cells.json", &json!(cells_out))?;
     dump(out, "2_pages.json", &json!(pages_out))?;
+    dump(
+        out,
+        "3_summary.json",
+        &days.iter().flat_map(shifts_json).collect(),
+    )?;
+    dump(out, "4_stops.json", &stops_json(&days, &picked, &given.csv))?;
     Ok(read)
+}
+
+/// 「この直の作業者」の先頭の1人を、除く人(班)にする。`python_side._rules` と同じ
+fn exclude_of(given: &Given, pages: &[sheet::Page]) -> Exclude {
+    let mut out = Exclude::default();
+    for page in pages {
+        let Some(name) = names_of(&page.worker).next() else {
+            continue;
+        };
+        if given.exclude_worker_of.contains(&page.shift) {
+            out.workers.insert(name.to_string());
+        }
+        if given.exclude_team_of.contains(&page.shift) {
+            out.teams.insert("1".into());
+            out.roster.insert(name.to_string(), "1".into());
+        }
+    }
+    out
+}
+
+fn shifts_json(day: &DaySummary) -> Vec<Value> {
+    let one = |s: &nippou_core::day::ShiftSummary| {
+        let mut out = plain([
+            ("work_date", json!(s.report_date)),
+            ("line_name", json!(s.line)),
+            ("shift", json!(s.shift)),
+            ("pages", json!(s.pages)),
+            ("worker_name", json!(s.worker)),
+            ("daytime_operation", json!(s.day_shift)),
+            ("reason", json!(s.reason)),
+            ("operation_time", json!(s.operational_minutes())),
+            ("work_time", json!(s.work_minutes)),
+            ("operating_time", json!(s.operating_minutes())),
+            ("operating_rate", json!(s.operating_rate())),
+            ("equipment_stop_total", json!(s.management_loss)),
+            ("setup_stop_total", json!(s.sudden_stop)),
+            ("handling_stop_total", json!(s.handling_stop)),
+            ("other_stop_total", json!(s.other_stop)),
+            ("total_lot_count", json!(s.lot_count)),
+            ("coefficient_lot_count", json!(s.coefficient_lot_count)),
+            ("total_quantity", json!(s.quantity)),
+            ("total_weight", json!(s.weight_kg)),
+            ("productivity", json!(s.productivity())),
+        ]);
+        out.insert("lots".into(), s.lots.iter().map(lot_json).collect());
+        Value::Object(out)
+    };
+    day.shifts.iter().map(one).collect()
+}
+
+fn lot_json(lot: &Lot) -> Value {
+    macro_rules! fields {
+        ($($name:ident)*) => { [$((stringify!($name), json!(lot.$name)),)*] };
+    }
+    let mut out = plain(
+        fields!(page row_no lot_no material_condition dimension incoming_quantity start_hour
+        start_minute end_hour end_minute worker_count interleaf packing_quantity packing_package_count vc_type etc
+        actual_quantity actual_weight work_time unit_weight coefficient_lot_count purpose_code purpose_name
+        delivery_destination packing_spec_no coil_vertical_split coil_horizontal_split hiki_no),
+    );
+    let stop = |stop: &Stop| {
+        Value::Object(plain([
+            ("stop_no", json!(stop.no)),
+            ("stop_code", json!(stop.code)),
+            ("stop_reason", json!(stop.reason)),
+            ("stop_kind", json!(stop.kind.name())),
+            ("stop_minutes", json!(stop.minutes)),
+            ("break_range", json!(stop.break_range)),
+        ]))
+    };
+    out.insert("stops".into(), lot.stops.iter().map(stop).collect());
+    Value::Object(out)
+}
+
+/// `python_side.CODES` と同じ。見本に出てこなくても分類を確かめる記号
+const CODES: [&str; 22] = [
+    "0", "1", "99", "９９", "099", "10", "A", "Z", "a", "Ｂ", "ア", "ン", "ヲ", "ｱ", "ー", "あ",
+    "A1", "アA", "-", "#", " 0 ", "",
+];
+
+fn stops_json(days: &[DaySummary], picked: &Picked, csv: &ReasonCsv) -> Value {
+    let used = days
+        .iter()
+        .flat_map(|d| &d.shifts)
+        .flat_map(|s| &s.lots)
+        .flat_map(|l| &l.stops);
+    let codes = CODES.into_iter().chain(used.map(|s| s.code.as_str()));
+    let kinds: serde_json::Map<_, _> = codes
+        .map(|code| (code.to_string(), json!(stops::classify(code).name())))
+        .collect();
+    let (mut names, mut origins) = (serde_json::Map::new(), serde_json::Map::new());
+    for (at, category) in Category::ALL.into_iter().enumerate() {
+        let rows = picked.reasons[at].iter().map(|r| json!([r.code, r.label]));
+        names.insert(category.name().into(), rows.collect());
+        let origin = match picked.origins[at] {
+            Origin::Csv => "CSV",
+            Origin::Master => "マスタ",
+            Origin::Nowhere => "",
+        };
+        origins.insert(category.name().into(), json!(origin));
+    }
+    let problem = |p: &stops::CsvProblem| json!({"line": p.line, "level": if p.skipped { "skip" } else { "warn" }, "reason": p.reason});
+    json!({"kind_of_code": kinds, "names": names, "origins": origins,
+           "csv_problems": csv.problems.iter().map(problem).collect::<Vec<_>>()})
 }
 
 fn dump(out: &Path, name: &str, value: &Value) -> Result<(), Fail> {
