@@ -22,9 +22,6 @@ sys.dont_write_bytecode = True
 
 import compare                                                     # noqa: E402
 
-#: 移し終えた段。名前がこれで始まるものを比べる
-STAGES = ("1_cells", "2_pages", "3_summary", "4_stops")
-
 
 def tool(*args) -> subprocess.CompletedProcess:
     return subprocess.run(["cargo", "run", "--quiet", "--locked", "--example", "golden", "--", *map(str, args)],
@@ -46,10 +43,8 @@ class 部品と正解(unittest.TestCase):
         names = sorted(p.name for p in CASES.iterdir())
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), names)
         for name in names:
-            for stage in STAGES:
-                with self.subTest(f"{name} {stage}"):
-                    found = compare.trees(CASES / name / "expected", self.out / name, stage=stage, show=True)
-                    self.assertEqual(found, [])
+            with self.subTest(name):
+                self.assertEqual(compare.trees(CASES / name / "expected", self.out / name, show=True), [])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@
 //! 置き場所・設定・除く人は**すべて引数**で受け取ります。共有のフォルダもマスタも見に行きません。
 
 mod breaks;
+pub mod csv;
 pub mod date;
 pub mod day;
 pub mod lines;

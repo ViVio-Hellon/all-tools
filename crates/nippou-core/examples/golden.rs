@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use nippou_core::day::{names_of, Day, DaySummary, Exclude, Lot, Options, Stop};
 use nippou_core::stops::{self, Category, Origin, Picked, Reason, ReasonCsv, Reasons};
-use nippou_core::{lines, sheet, xlsx};
+use nippou_core::{csv, lines, sheet, xlsx};
 use serde_json::{json, Value};
 
 type Fail = Box<dyn std::error::Error>;
@@ -311,6 +311,9 @@ fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize
         )
     });
 
+    for day in &days {
+        csv::write_day(&out.join("csv"), day)?;
+    }
     dump(out, "1_cells.json", &json!(cells_out))?;
     dump(out, "2_pages.json", &json!(pages_out))?;
     dump(

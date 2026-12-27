@@ -1,3 +1,5 @@
 # 正解データは**バイト列のまま**残す(CSV は BOM と CRLF まで比べるので、git に改行を変えさせない)
 golden/cases/** -text
 *.xlsx binary
+# 部品に入れる説明の文。CRLF にするのは部品のほうで行う
+src/texts/*.txt text eol=lf

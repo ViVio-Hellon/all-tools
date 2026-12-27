@@ -101,6 +101,19 @@ pub(crate) fn general(value: f64) -> String {
     format!("{}e{sign}{:02}", trim(digits), power.abs())
 }
 
+/// VBA の `Format(x, "0.00")` と同じ四捨五入(0 から遠い方へ)
+pub(crate) fn fixed(value: f64, digits: usize) -> String {
+    let factor = 10f64.powi(digits as i32);
+    let scaled = value * factor;
+    let rounded = if scaled >= 0.0 {
+        (scaled + 0.5).floor()
+    } else {
+        (scaled - 0.5).ceil()
+    };
+    // -0 は 0 と書く
+    format!("{:.digits$}", rounded / factor + 0.0)
+}
+
 /// Python 3.12 からの `sum()`。小数の足し算の誤差を最後に直すので、ただの足し算と最後の桁が違う
 pub(crate) fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let (mut total, mut lost) = (0.0f64, 0.0f64);
@@ -185,6 +198,22 @@ mod tests {
             (0.5, "0.5"),
         ] {
             assert_eq!(general(value), want);
+        }
+    }
+
+    #[test]
+    fn 四捨五入() {
+        for (value, digits, want) in [
+            (0.5, 0, "1"),
+            (2.5, 0, "3"),
+            (-0.3, 0, "0"),
+            (-2.5, 0, "-3"),
+            (0.125, 2, "0.13"),
+            (1.005, 2, "1.00"),
+            (3.0, 2, "3.00"),
+            (97.91666666666666, 1, "97.9"),
+        ] {
+            assert_eq!(fixed(value, digits), want, "{value}");
         }
     }
 
