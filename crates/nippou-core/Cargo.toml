@@ -4,7 +4,7 @@
 # 窓(Tauri)も画面の口(Axum)も置き場所の決まりも、ここには入れません。
 [package]
 name = "nippou-core"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 publish = false
 description = "日報の xlsx を読み、集計・停止分類・CSV を作る"

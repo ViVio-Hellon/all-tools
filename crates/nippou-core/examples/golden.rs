@@ -68,12 +68,10 @@ fn args() -> Result<Args, Fail> {
 
 fn run() -> Result<(), Fail> {
     let args = args()?;
-    let out = args.out.as_deref().ok_or("--out を指してください")?;
+    let out = real(args.out.as_deref().ok_or("--out を指してください")?)?;
     if out.exists() && out.read_dir()?.next().is_some() {
         return Err("出力先が空ではありません。空のフォルダを指してください".into());
     }
-    std::fs::create_dir_all(out)?;
-    let out = out.canonicalize()?;
     match (&args.cases, &args.books) {
         (Some(cases), None) => {
             let mut folders: Vec<PathBuf> = cases
@@ -99,9 +97,7 @@ fn run() -> Result<(), Fail> {
         (None, Some(books)) => {
             let books = books.canonicalize()?;
             // 作業者名・納入先が入るので、リポジトリの中には置かせない
-            let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()?;
+            let repo = real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
             if books.starts_with(&repo) || out.starts_with(&repo) {
                 return Err(
                     "実物のブックと、そこから作るものは、リポジトリの中に置けません".into(),
@@ -140,6 +136,27 @@ fn run() -> Result<(), Fail> {
     Ok(())
 }
 
+/// 本当の場所。まだ無いフォルダなら、あるところまでをたどる(**作らない**)
+fn real(path: &Path) -> Result<PathBuf, Fail> {
+    if path.exists() {
+        return Ok(path.canonicalize()?);
+    }
+    let path = std::path::absolute(path)?;
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => Ok(real(parent)?.join(name)),
+        _ => Err("出力先のドライブがありません".into()),
+    }
+}
+
+/// Windows の Python は、大文字と小文字を分けずに探して並べる
+fn key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
 /// 下のフォルダまで、`~$` で始まらない xlsx を集める。並びは Python の `sorted(Path)` と同じ
 fn walk(root: &Path, folder: &Path, found: &mut Vec<(String, PathBuf)>) -> Result<(), Fail> {
     for entry in folder.read_dir()? {
@@ -151,7 +168,7 @@ fn walk(root: &Path, folder: &Path, found: &mut Vec<(String, PathBuf)>) -> Resul
             .into_owned();
         if path.is_dir() {
             walk(root, &path, found)?;
-        } else if name.to_lowercase().ends_with(".xlsx") && !name.starts_with("~$") {
+        } else if key(&name).ends_with(".xlsx") && !name.starts_with("~$") {
             let parts: Vec<String> = path
                 .strip_prefix(root)?
                 .iter()
@@ -161,14 +178,6 @@ fn walk(root: &Path, folder: &Path, found: &mut Vec<(String, PathBuf)>) -> Resul
         }
     }
     if folder == root {
-        // Windows の Python は大文字と小文字を分けずに並べる
-        let key = |name: &str| {
-            if cfg!(windows) {
-                name.to_lowercase()
-            } else {
-                name.to_string()
-            }
-        };
         found.sort_by_cached_key(|(name, _)| {
             key(name).split('/').map(String::from).collect::<Vec<_>>()
         });

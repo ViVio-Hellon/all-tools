@@ -328,8 +328,10 @@ fn has_content(detail: &Detail) -> bool {
 
 fn lot_of(page: u32, d: &Detail, labels: &Labels) -> Lot {
     let text = |value: &str| strip(value).to_string();
-    let number = |value: &str| float(value).unwrap_or(0.0);
-    let clock = |value: &str| float(value).filter(|n| n.is_finite()).map(|n| n as i64);
+    // nan・inf と書かれた欄も数えない(1つで合計ぜんぶが読めなくなる)
+    let finite = |value: &str| float(value).filter(|n| n.is_finite());
+    let number = |value: &str| finite(value).unwrap_or(0.0);
+    let clock = |value: &str| finite(value).map(|n| n as i64);
     let pairs = [
         (&d.s, &d.th),
         (&d.ss, &d.ths),

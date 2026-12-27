@@ -312,9 +312,13 @@ fn part(book: &mut Book, name: &str) -> Result<Option<Vec<u8>>, NotXlsx> {
     Ok(Some(raw))
 }
 
+/// 無ければ断るもの。断り文は日報と同じ
 fn needed(book: &mut Book, name: &str) -> Result<Vec<Event>, NotXlsx> {
-    let raw =
-        part(book, name)?.ok_or_else(|| NotXlsx(format!("xlsx の中身が足りません({name})")))?;
+    let raw = part(book, name)?.ok_or_else(|| {
+        NotXlsx(format!(
+            "xlsx の中身が足りません(\"There is no item named '{name}' in the archive\")"
+        ))
+    })?;
     scan(&raw, name)
 }
 

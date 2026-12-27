@@ -14,3 +14,8 @@ pub mod sheet;
 pub mod stops;
 mod text;
 pub mod xlsx;
+
+/// README に載せた使い方が、いつもコンパイルできることを確かめる
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
