@@ -4,6 +4,8 @@
 //! 細かいところが違うので(全角の数字・最後の桁の丸め・足し算の誤差の直し方)、違うところだけを
 //! ここに集めます。
 
+use unicode_normalization::UnicodeNormalization;
+
 /// ASCII のほかの「10進の数字」の 0。Python の `float()` は全角の「１２」も数として読む
 const ZEROS: &[u32] = &[
     0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
@@ -74,6 +76,50 @@ pub(crate) fn repr(value: f64) -> String {
     format!("{digits}e{sign}{:02}", power.abs())
 }
 
+/// 全角半角と前後の空白を揃える(Python の `unicodedata.normalize("NFKC", text).strip()`)
+pub(crate) fn fold(text: &str) -> String {
+    let folded: String = text.nfkc().collect();
+    strip(&folded).to_string()
+}
+
+/// Python の `f"{value:g}"`(6けた)
+pub(crate) fn general(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value}").to_lowercase();
+    }
+    let written = format!("{value:.5e}");
+    let (digits, power) = written.split_once('e').unwrap_or((&written, "0"));
+    let power: i32 = power.parse().unwrap_or(0);
+    let trim = |text: &str| match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => text.to_string(),
+    };
+    if (-4..6).contains(&power) {
+        return trim(&format!("{value:.*}", (5 - power) as usize));
+    }
+    let sign = if power < 0 { '-' } else { '+' };
+    format!("{}e{sign}{:02}", trim(digits), power.abs())
+}
+
+/// Python 3.12 からの `sum()`。小数の足し算の誤差を最後に直すので、ただの足し算と最後の桁が違う
+pub(crate) fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut total, mut lost) = (0.0f64, 0.0f64);
+    for value in values {
+        let next = total + value;
+        lost += if total.abs() >= value.abs() {
+            (total - next) + value
+        } else {
+            (value - next) + total
+        };
+        total = next;
+    }
+    if lost != 0.0 && lost.is_finite() {
+        total + lost
+    } else {
+        total
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +170,28 @@ mod tests {
         ] {
             assert_eq!(repr(value), want);
         }
+    }
+    #[test]
+    fn 六けたの書き方() {
+        for (value, want) in [
+            (6.00001, "6.00001"),
+            (1.0, "1"),
+            (0.0, "0"),
+            (1234567.0, "1.23457e+06"),
+            (999999.5, "1e+06"),
+            (123456.0, "123456"),
+            (100000.0, "100000"),
+            (0.00001, "1e-05"),
+            (0.5, "0.5"),
+        ] {
+            assert_eq!(general(value), want);
+        }
+    }
+
+    #[test]
+    fn 足し算の誤差を直す() {
+        assert_eq!(sum([0.1; 10]), 1.0);
+        assert_ne!([0.1; 10].iter().sum::<f64>(), 1.0);
+        assert_eq!(sum([]), 0.0);
     }
 }

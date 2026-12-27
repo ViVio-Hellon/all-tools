@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 import compare                                                     # noqa: E402
 
 #: 移し終えた段。名前がこれで始まるものを比べる
-STAGES = ("1_cells",)
+STAGES = ("1_cells", "2_pages")
 
 
 def tool(*args) -> subprocess.CompletedProcess:

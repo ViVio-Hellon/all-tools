@@ -5,5 +5,8 @@
 //!
 //! 置き場所・設定・除く人は**すべて引数**で受け取ります。共有のフォルダもマスタも見に行きません。
 
+pub mod date;
+pub mod lines;
+pub mod sheet;
 mod text;
 pub mod xlsx;

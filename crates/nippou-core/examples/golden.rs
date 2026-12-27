@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nippou_core::xlsx;
+use nippou_core::{lines, sheet, xlsx};
 use serde_json::{json, Value};
 
 type Fail = Box<dyn std::error::Error>;
@@ -26,6 +26,14 @@ struct Args {
     cases: Option<PathBuf>,
     books: Option<PathBuf>,
     out: Option<PathBuf>,
+    line: String,
+}
+
+/// 部品へ渡すもの(`golden/cases/*/input/option.json` と同じ中身)
+#[derive(Default)]
+struct Given {
+    line: String,
+    starts: sheet::ShiftStarts,
 }
 
 fn args() -> Result<Args, Fail> {
@@ -40,6 +48,7 @@ fn args() -> Result<Args, Fail> {
             "--cases" => found.cases = Some(value.into()),
             "--books" => found.books = Some(value.into()),
             "--out" => found.out = Some(value.into()),
+            "--line" => found.line = value.to_string_lossy().into_owned(),
             _ => return Err(format!("知らない指定です: {name}").into()),
         }
     }
@@ -65,13 +74,15 @@ fn run() -> Result<(), Fail> {
                 let input = folder.join("input");
                 let option: Value =
                     serde_json::from_slice(&std::fs::read(input.join("option.json"))?)?;
-                let books = option["books"].as_array().ok_or("books がありません")?;
-                let books = books
+                let books = strings(&option["books"])
                     .iter()
-                    .filter_map(Value::as_str)
-                    .map(|n| (n.to_string(), input.join(n)))
+                    .map(|n| (n.clone(), input.join(n)))
                     .collect();
-                one(books, &out.join(folder.file_name().unwrap_or_default()))?;
+                one(
+                    books,
+                    &given_of(&option),
+                    &out.join(folder.file_name().unwrap_or_default()),
+                )?;
             }
         }
         (None, Some(books)) => {
@@ -94,7 +105,11 @@ fn run() -> Result<(), Fail> {
                 return Err("ブックが1冊もありません".into());
             }
             let count = found.len();
-            let read = one(found, &out)?;
+            let given = Given {
+                line: args.line,
+                ..Given::default()
+            };
+            let read = one(found, &given, &out)?;
             println!("ブック {count}冊のうち {read}冊を読みました");
         }
         _ => return Err("--cases か --books のどちらかを指してください".into()),
@@ -138,23 +153,97 @@ fn walk(root: &Path, folder: &Path, found: &mut Vec<(String, PathBuf)>) -> Resul
     Ok(())
 }
 
-fn one(books: Vec<(String, PathBuf)>, out: &Path) -> Result<usize, Fail> {
-    let mut cells = Vec::new();
-    let mut read = 0;
-    for (name, path) in &books {
-        match xlsx::read_sheets(&std::fs::read(path)?) {
-            Ok(sheets) => {
-                read += 1;
-                let sheets: Vec<Value> = sheets
-                    .iter()
-                    .map(|s| json!({"name": s.name, "cells": s.cells}))
-                    .collect();
-                cells.push(json!({"book": name, "sheets": sheets}));
-            }
-            Err(reason) => cells.push(json!({"book": name, "error": reason.0})),
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect()
+}
+
+fn given_of(option: &Value) -> Given {
+    let mut starts = sheet::ShiftStarts::default();
+    for (at, (shift, ..)) in sheet::SHIFT_BANDS.iter().enumerate() {
+        if let Some(minutes) = option["shift_starts"][*shift].as_u64() {
+            starts.0[at] = minutes as u32;
         }
     }
-    dump(out, "1_cells.json", &json!(cells))?;
+    Given {
+        line: option["line"].as_str().unwrap_or("").to_string(),
+        starts,
+    }
+}
+
+/// 空の欄を省いた辞書。`python_side._plain` と同じ
+fn plain<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> serde_json::Map<String, Value> {
+    fields
+        .into_iter()
+        .filter(|(_, v)| !v.is_null() && v != "")
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+}
+
+fn page_json(page: &sheet::Page) -> Value {
+    let mut out = plain([
+        ("shift", json!(page.shift)),
+        ("page", json!(page.page)),
+        ("worker", json!(page.worker)),
+        ("day_shift", json!(page.day_shift)),
+        ("reason", json!(page.reason)),
+        // テストデータの印。シートから読んだものには付かない(日報の画面だけのもの)
+        ("test", json!(false)),
+    ]);
+    let details = page.details.iter().map(|d| {
+        let mut row = plain(d.fields().into_iter().map(|(k, v)| (k, json!(v))));
+        row.insert("row_no".into(), json!(d.row_no));
+        Value::Object(row)
+    });
+    out.insert("details".into(), details.collect());
+    Value::Object(out)
+}
+
+fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize, Fail> {
+    let (mut cells_out, mut pages_out) = (Vec::new(), Vec::new());
+    let mut read = 0;
+    for (name, path) in &books {
+        let sheets = match xlsx::read_sheets(&std::fs::read(path)?) {
+            Ok(sheets) => sheets,
+            Err(reason) => {
+                cells_out.push(json!({"book": name, "error": reason.0}));
+                pages_out.push(json!({"book": name, "problems": [{"row": 0, "reason": reason.0}]}));
+                continue;
+            }
+        };
+        let shown: Vec<Value> = sheets
+            .iter()
+            .map(|s| json!({"name": s.name, "cells": s.cells}))
+            .collect();
+        cells_out.push(json!({"book": name, "sheets": shown}));
+
+        let head = sheet::read_head(&sheets[0]);
+        let line = match given.line.as_str() {
+            "" => lines::guess(&head.line_text).unwrap_or(""),
+            chosen => chosen,
+        };
+        let parsed = sheet::parse(&sheets[0], line, &given.starts);
+        pages_out.push(json!({
+            "book": name,
+            "head": {"report_date": head.report_date, "line_text": head.line_text,
+                     "worker": head.worker, "sheet_name": head.sheet_name},
+            "line": line,
+            "pages": parsed.pages.iter().map(page_json).collect::<Vec<_>>(),
+            "notes": parsed.notes,
+            "problems": parsed.problems.iter()
+                .map(|p| json!({"row": p.row, "reason": p.reason})).collect::<Vec<_>>(),
+        }));
+        if parsed.problems.is_empty() {
+            read += 1;
+        }
+    }
+    dump(out, "1_cells.json", &json!(cells_out))?;
+    dump(out, "2_pages.json", &json!(pages_out))?;
     Ok(read)
 }
 
