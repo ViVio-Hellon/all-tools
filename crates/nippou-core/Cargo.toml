@@ -1,0 +1,22 @@
+# 日報の集計と CSV 出力(共通部品)
+#
+# 使うのは excel-layout-csv-converter と、日報管理ツール(tools/nippou)です。
+# 窓(Tauri)も画面の口(Axum)も置き場所の決まりも、ここには入れません。
+[package]
+name = "nippou-core"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "日報の xlsx を読み、集計・停止分類・CSV を作る"
+
+# 上のフォルダのワークスペースに入らない(単独でも、git の依存としても同じに作れる)
+[workspace]
+
+[dependencies]
+encoding_rs = "0.8"
+quick-xml = "0.42"
+unicode-normalization = "0.1"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+serde_json = "1"

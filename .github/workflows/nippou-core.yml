@@ -1,6 +1,7 @@
 # 日報の共通部品(crates/nippou-core)の試験
 #
-# 日報(tools/nippou)の集計や CSV の出し方が、置いてある正解データと違ったら落とす。
+# 日報(tools/nippou)の Python の出力も、部品(Rust)の出力も、置いてある同じ正解データと比べる。
+# どちらかが違ったら落とす。
 # 改行・文字コード・道の書き方は OS で違いが出やすいので、Windows でも流す。
 name: 日報の共通部品
 
@@ -22,7 +23,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 正解データの試験
+      - name: 部品(Rust)だけの試験
+        working-directory: crates/nippou-core
+        run: |
+          rustc --version
+          cargo test --locked
+      - name: 正解データの試験(Python と Rust の両方)
         working-directory: crates/nippou-core
         env:
           PYTHONIOENCODING: utf-8
