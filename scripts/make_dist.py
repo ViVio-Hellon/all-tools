@@ -78,7 +78,7 @@ INCLUDE: tuple[str, ...] = (
 #: 直下にあっても**配らないもの**(開発にしか使わない・作ったもの)。
 #: ``tools`` はツールごとに、そのツールの決まりで写す(下の ``TOOL_BUILDERS``)
 DEV_ONLY: tuple[str, ...] = (
-    "tests", "src-tauri", ".github", ".git", ".gitignore", ".gitattributes",
+    "tests", "src-tauri", "crates", ".github", ".git", ".gitignore", ".gitattributes",
     "__pycache__", "logs", "data", "tools",
 )
 
