@@ -316,7 +316,7 @@ class NippouAdapterTests(unittest.TestCase):
 
     def test_止めると決まったら画面が打ちかけを置く口がある(self) -> None:
         text = (TOOL_DIR / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("window.__remoteStopFlush = () => nav.leaving()", text)
+        self.assertIn("window.__remoteStopFlush = () => nav.closing()", text)
         base = (TOOL_DIR / "app" / "templates" / "base.html").read_text(encoding="utf-8")
         self.assertIn("js/remote_stop_band.js", base)
 

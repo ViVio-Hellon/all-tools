@@ -701,3 +701,20 @@ table.places code { word-break: break-all; }
 .access-names { margin-top: .5rem; font-size: var(--fs-sm); }
 .access-names summary { cursor: pointer; color: var(--accent); }
 #access-ignored, #access-line-note { white-space: pre-line; }
+
+/* ---- フォルダーへ保存する窓(save_out.js) ---- */
+.saveout { width: min(40rem, 92vw); max-height: 88vh; border: 1px solid var(--line); border-radius: 8px;
+  padding: 1rem 1.2rem; background: var(--surface); color: var(--fg); }
+.saveout[open] { display: flex; flex-direction: column; gap: .6rem; }
+.saveout::backdrop { background: var(--scrim); }
+.saveout__title { margin: 0; font-size: 1.1rem; }
+.saveout__name, .saveout__done { margin: 0; overflow-wrap: anywhere; }
+.saveout__label { display: grid; gap: .25rem; }
+.saveout__path { width: 100%; box-sizing: border-box; }
+.saveout__roots { display: flex; flex-wrap: wrap; gap: .35rem; }
+.saveout__list { list-style: none; margin: 0; padding: .3rem; min-height: 6rem; overflow: auto;
+  border: 1px solid var(--line); border-radius: 6px; }
+.saveout__list .btn { width: 100%; justify-content: flex-start; text-align: left; }
+.saveout__note { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.saveout__note[data-state="bad"] { color: var(--bad); }
+.saveout__foot { display: flex; justify-content: flex-end; gap: .5rem; }

@@ -67,7 +67,12 @@ const CARRY_KEY = "isp.carry";
 // 持ち越しを使う期限。古い控えで、あとから開いた画面の値を上書きしない
 const CARRY_MS = 10 * 60 * 1000;
 
+let reloading = false;
+/** 打ちかけを控えて、自分で読み込み直しているところか(閉じる確かめを出さない)。 */
+export function isReloading() { return reloading; }
+
 function keepTyped() {
+  reloading = true;
   try {
     const dialog = document.getElementById("settings-dialog");
     const folder = dialog && dialog.open ? document.getElementById("settings-folder").value : null;

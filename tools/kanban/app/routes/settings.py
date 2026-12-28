@@ -281,10 +281,9 @@ def stats_csv_save():
     """CSV を**書き出し先のフォルダへ保存する**(設定の「CSV の書き出し先」)。
 
     読むだけの集計を書き出すだけなのでパスワードは要らない。同じ名前のファイルがあれば
-    上書きせず、時刻を付けた名前にする(前に書き出したものを黙って消さない)。
+    上書きせず、番号を付ける(``save_out.py``)。書けなければ、画面が別のフォルダーを選ばせる。
     """
-    from datetime import datetime
-
+    import save_out
     from kanban.presenters import stats
 
     body = request.get_json(silent=True) or {}
@@ -295,18 +294,11 @@ def stats_csv_save():
     cfg = _cfg()
     folder = Path(cfg.resolved_csv_dir())
     try:
-        if not cfg.csv_dir.strip():
-            folder.mkdir(parents=True, exist_ok=True)   # 既定の場所(この端末のローカル領域)は作る
-        if not folder.is_dir():
-            return jsonify(_err("no_folder", f"CSV の書き出し先のフォルダが見つかりません: {folder}\n"
-                                "「接続先」タブの「CSV の書き出し先」を確かめてください。")), 400
-        name = stats.csv_file_name(kind, months, line)
-        target = folder / f"{name}.csv"
-        if target.exists():
-            target = folder / f"{name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        target.write_bytes(content)
-    except OSError as exc:
-        return jsonify(_err("not_writable", f"CSV を書けませんでした: {folder}({exc})")), 500
+        # 既定の場所(この端末のローカル領域)は無ければ作る
+        target = save_out.save(folder, f"{stats.csv_file_name(kind, months, line)}.csv", content,
+                               create=not cfg.csv_dir.strip())
+    except save_out.Refused as exc:
+        return jsonify(_err(exc.code, f"CSV を書けませんでした。{exc.message}")), exc.status
     log.info("CSV を書き出しました: %s", target)
     return jsonify({"ok": True, "path": str(target), "folder": str(folder),
                     "message": f"CSV を書き出しました: {target}"})
@@ -314,7 +306,7 @@ def stats_csv_save():
 
 @bp.get("/api/stats/csv")
 def stats_csv():
-    """集計を CSV で渡す(ブラウザでダウンロード)。**Excel でそのまま開けるよう、BOM 付き UTF-8・CRLF。**"""
+    """集計の CSV の中身(画面が受け取り、選んだフォルダーへ書く)。**Excel でそのまま開けるよう、BOM 付き UTF-8・CRLF。**"""
     from urllib.parse import quote
 
     from kanban.presenters import stats

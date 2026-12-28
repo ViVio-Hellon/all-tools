@@ -205,3 +205,10 @@ def describe() -> str:
     if load_error():
         lines.append(f"設定        : {load_error()}(既定値で動きます)")
     return "\n".join(lines)
+
+
+def screen_memory():
+    """画面が覚えておく値(最後に開いていたタブ)の置き場。ブラウザには置かない(`ui_memory.py`)。"""
+    from . import ui_memory
+
+    return ui_memory.Memory(lambda: local_dir("data"), ("alltools.lastTab",))

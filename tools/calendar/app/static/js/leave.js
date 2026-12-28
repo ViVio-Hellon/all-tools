@@ -35,18 +35,24 @@ let declined = false;
 /**
  * 「保存していないもの」を言う関数を足す。言うことが無ければ空文字か null を返す。
  * @param {() => (string|null|undefined)} fn
+ * @param {{kept?: () => boolean}} [opts] この端末に置けていて、閉じても次に戻せるか
  * @returns {() => void} 外す
  */
-export function register(fn) {
-  holders.add(fn);
-  return () => holders.delete(fn);
+export function register(fn, { kept = null } = {}) {
+  const holder = { fn, kept };
+  holders.add(holder);
+  return () => holders.delete(holder);
 }
 
-/** いま保存していないものの説明(無ければ空の配列)。 */
-export function unsaved() {
+/**
+ * いま保存していないものの説明(無ければ空の配列)。
+ * `closing` … 閉じると**消える**ものだけ(この端末に置けた書きかけは数えない)。
+ */
+export function unsaved({ closing = false } = {}) {
   const out = [];
-  holders.forEach((fn) => {
+  holders.forEach(({ fn, kept }) => {
     try {
+      if (closing && kept && kept()) return;
       const text = fn();
       if (text) out.push(String(text));
     } catch (_err) { /* 1つ転んでも他は数える */ }
@@ -106,7 +112,8 @@ export function reloadSafely(why, { byUser = false } = {}) {
  */
 export async function mayClose({ remember = true } = {}) {
   if (leaving) return true;
-  const items = unsaved();
+  await uiMemory.settled();
+  const items = unsaved({ closing: true });
   if (!items.length) return true;
   const ok = await confirm(
     "保存していない入力があります",
@@ -119,7 +126,7 @@ export async function mayClose({ remember = true } = {}) {
 /** タブを閉じる・別の画面へ移る前に、ブラウザの確認を出させる。 */
 export function wireBeforeUnload() {
   window.addEventListener("beforeunload", (event) => {
-    if (leaving || !unsaved().length) return;
+    if (leaving || !unsaved({ closing: true }).length) return;
     event.preventDefault();
     // 古いブラウザは returnValue が要る(文言は出ない。ブラウザ決まりの文が出る)
     event.returnValue = "";

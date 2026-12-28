@@ -290,7 +290,9 @@ class ShellBrowserCase(Base):
                 dialog.accept()
 
         page.on("dialog", answer)
-        page.add_init_script(f"try {{ localStorage.setItem('alltools.lastTab', {json.dumps(first)}); }} catch (e) {{}}")
+        from portal import app_config
+
+        app_config.screen_memory().apply({"set": {"alltools.lastTab": first}})
         page.goto(f"{ORIGIN}/", wait_until="load")
         page.wait_for_selector(f"#tab-{first}[aria-selected=true]")
         for tool_id in (first, *wait_tools):

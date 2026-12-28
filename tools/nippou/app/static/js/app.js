@@ -262,7 +262,7 @@ wireShell();
 // 2重に訊きます
 window.__alltoolsHandlesClose = true;
 // 管理者以外停止で止めると決まったら、打ちかけを置く(閉じる前と同じ。`remote_stop_band.js`)
-window.__remoteStopFlush = () => nav.leaving();
+window.__remoteStopFlush = () => nav.closing();
 // 置く先の無い打ちかけ(止めると消える)は「残っているもの」に数えて、利用者が保存するのを待つ:
 // 出る前の確かめを持たない画面(VC計算・梱包資材)で打った欄と、設定の保存していない置き場所・音。
 // 日報入力の打ちかけは上の口で作業用DBへ置く
@@ -278,7 +278,7 @@ window.addEventListener("message", async (event) => {
   };
   reply("alltools:before-close-ack");
   let ok = true;
-  try { ok = await nav.leaving(); } catch (err) { ok = true; }
+  try { ok = await nav.closing(); } catch (err) { ok = true; }
   // 日報入力のほか(VC計算・梱包資材・設定)は、出る前の確かめを持ちません。
   // **名乗った以上、外枠の受け皿はもう訊かない**ので、打った欄があればここで訊く
   try {

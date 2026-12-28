@@ -7,7 +7,7 @@
 <script>
   /* 日報の画面と同じ明暗にする(自分で選んだ色 → 日報複合ツールの大設定の既定)。読めなければ OS に合わせる */
   try {
-    var t = localStorage.getItem("nippou.theme") || localStorage.getItem("nippou.theme_default");
+    var t = localStorage.getItem("nippou.theme_now") || localStorage.getItem("nippou.theme_default");
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch (e) { /* OS に合わせる */ }
 </script>

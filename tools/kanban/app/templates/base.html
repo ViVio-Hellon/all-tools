@@ -20,6 +20,7 @@
   画面の明るさ(ライト / ダーク)。**CSS より先に、描く前に**決める ──
   あとから付けると、白く光ってから暗くなる。選び方は帯のボタンで変える(js/theme.js)
 #}
+{{ ui_memory_tag() }}
 <script>
   (function () {
     var c = 'default', look = 'light';
@@ -27,7 +28,7 @@
     // 既定(`kanban.theme_default`)、それも無ければライト。前の版の `kanban.theme` は
     // 読まない(大設定の既定が無かったころの選択。js/theme.js が一度だけ消す)
     try {
-      var v = localStorage.getItem('kanban.theme_choice');
+      var v = uiMemory.getItem('kanban.theme_choice');
       if (v === 'light' || v === 'dark' || v === 'auto') c = v;
       if (localStorage.getItem('kanban.theme_default') === 'dark') look = 'dark';
     } catch (e) { /* 既定のライト */ }

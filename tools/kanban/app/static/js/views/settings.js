@@ -444,7 +444,7 @@ function wireTabs() {
       if (panel) panel.hidden = !on;
     }
     if (!found) return false;
-    try { localStorage.setItem(TAB_MEMORY, key); } catch (e) { /* 覚えられなくてよい */ }
+    try { uiMemory.setItem(TAB_MEMORY, key); } catch (e) { /* 覚えられなくてよい */ }
     // 開いたときに初めて読みにいく面(看板集計)へ知らせる
     document.dispatchEvent(new CustomEvent('settings:tab', { detail: key }));
     return true;
@@ -466,7 +466,7 @@ function wireTabs() {
   }
 
   let saved = null;
-  try { saved = localStorage.getItem(TAB_MEMORY); } catch (e) { saved = null; }
+  try { saved = uiMemory.getItem(TAB_MEMORY); } catch (e) { saved = null; }
   if (!saved || !show(saved)) show(tabs[0].dataset.tab);
 }
 

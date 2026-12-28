@@ -8,6 +8,9 @@
   作りは梱包資材総合ツール(python-web-tools)の desktop.js と同じ。
 */
 
+import { api } from "./api.js";
+import { saveOut } from "./save_out.js";
+
 const tauri = window.__TAURI__;
 
 /** デスクトップ版で動いているか。 */
@@ -27,21 +30,12 @@ export function openWindow(url, title = "") {
 }
 
 /**
- * 文字をファイルに保存する。デスクトップ版は**保存先を訊く窓**(OS のもの)を出す。
- * ブラウザ版はダウンロードにする。保存したら true、やめたら false。
+ * 文字をファイルに保存する。デスクトップ版は**保存先を訊く窓**(OS のもの)、
+ * ブラウザ版はフォルダーを選んでサーバが書く(`save_out.js`)。保存したら true、やめたら false。
  */
 export async function saveText(fileName, text) {
   if (isDesktop) {
     return Boolean(await tauri.core.invoke("save_text_file", { fileName, text }));
   }
-  const blob = new Blob(["﻿" + text.replace(/\n/g, "\r\n")],
-                        { type: "text/plain;charset=utf-8" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  return true;
+  return Boolean(await saveOut(api.post, { name: fileName, text: text.replace(/\r?\n/g, "\r\n") }));
 }

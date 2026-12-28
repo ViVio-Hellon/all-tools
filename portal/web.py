@@ -291,6 +291,8 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
             return _error("bad_token", "この画面は無効になりました。日報複合ツールを開き直してください", 401)
         return None
 
+    app_config.screen_memory().install(app)       # 守り(合言葉)の直後。画面が覚えておく値
+
     @app.errorhandler(user_settings.Unreadable)
     def _settings_unreadable(exc):                # noqa: ANN202 - Flask のフック
         # **この端末の設定ファイルを読めない。** 空とみなして書く(置き場所・パスワードを消す)のでも、

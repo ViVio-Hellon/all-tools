@@ -98,6 +98,7 @@ def create_app(*, token: Optional[str] = None,
     from . import event_capture
     event_capture.register(app)
     _register_security(app)
+    app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _register_boot_gate(app)
     # **書き込みのロックを取る前に断る。** 打てないタブの要求で
     # 順番待ちの列を伸ばしても、どのみち断るので意味がない

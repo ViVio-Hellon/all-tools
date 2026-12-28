@@ -11,7 +11,9 @@
 //
 // どちらで動いているかは `window.__TAURI__` があるかで分かる。
 
+import { api } from './api.js';
 import { tell } from './dialog.js';
+import { saveOut } from './save_out.js';
 
 const tauri = window.__TAURI__;
 
@@ -82,33 +84,42 @@ function nameFrom(disposition, fallback) {
 }
 
 /**
- * `<a download>` を押したら(画面が `a.click()` で押した場合も)、外枠の保存
- * ダイアログで保存する。中身は画面から取りに行く(アプリの中の経路・blob: のどちらも)。
+ * 文を保存する。書いた場所(やめたら空)を返す。
+ * デスクトップ版は OS の「名前を付けて保存」、ブラウザ版はフォルダーを選んでサーバが書く。
  */
-function watchDownloads() {
-  document.addEventListener('click', async (event) => {
-    const link = event.target.closest && event.target.closest('a[download]');
-    if (!link || !link.href || event.defaultPrevented) return;
-    event.preventDefault();
+export async function saveText(name, text, why = '') {
+  if (isDesktop) return (await saveFile(name, new Blob(['\ufeff' + text]))) || '';
+  return saveOut(api.post, { name, text, why });
+}
+
+/** サーバの中身(CSV)を受け取って保存する */
+export async function saveFrom(url, why = '') {
+  const res = await fetch(url, { headers: { 'X-Tool-Token': window.APP.token } });
+  if (!res.ok) {
+    let message = `保存する中身を取れませんでした(${res.status})`;
     try {
-      const res = await fetch(link.href, {
-        headers: window.APP && window.APP.token ? { 'X-Tool-Token': window.APP.token } : {},
-      });
-      if (!res.ok) {
-        let message = `保存する中身を取れませんでした(${res.status})`;
-        try {
-          const body = await res.json();
-          if (body && body.error && body.error.message) message = body.error.message;
-        } catch (e) { /* JSON でなければ番号だけ */ }
-        throw new Error(message);
-      }
-      const fallback = link.getAttribute('download')
-        || decodeURIComponent(new URL(link.href, location.href).pathname.split('/').pop() || 'download');
-      const name = nameFrom(res.headers.get('Content-Disposition'), fallback);
-      const saved = await saveFile(name, await res.blob());
-      if (saved) notify('ok', `保存しました: ${saved}`);
+      const body = await res.json();
+      if (body && body.error && body.error.message) message = body.error.message;
+    } catch (e) { /* JSON でなければ番号だけ */ }
+    throw new Error(message);
+  }
+  const name = nameFrom(res.headers.get('Content-Disposition'), '書き出し.csv');
+  return saveText(name, await res.text(), why);      // text() は先頭の BOM を外す
+}
+
+/** `data-save-from` のボタン(その経路の中身を、場所を選んで保存する) */
+function watchSaves() {
+  document.addEventListener('click', async (event) => {
+    const b = event.target.closest && event.target.closest('[data-save-from]');
+    if (!b || !b.dataset.saveFrom || b.disabled) return;
+    b.disabled = true;
+    try {
+      const where = await saveFrom(b.dataset.saveFrom);
+      if (where) notify('ok', `保存しました: ${where}`);
     } catch (err) {
       notify('bad', `保存できませんでした: ${err && err.message ? err.message : err}`);
+    } finally {
+      b.disabled = false;
     }
   });
 }
@@ -146,7 +157,7 @@ export function restartApp() {
 function watchLinks() {
   document.addEventListener('click', (event) => {
     const link = event.target.closest && event.target.closest('a[target="_blank"]');
-    if (!link || !link.href || link.hasAttribute('download')) return;
+    if (!link || !link.href ) return;
     event.preventDefault();
     const url = new URL(link.href, location.href);
     if (url.origin === location.origin) openWindow(url.pathname + url.search, link.dataset.title || link.textContent.trim());
@@ -154,10 +165,10 @@ function watchLinks() {
   });
 }
 
-/** デスクトップ版のときだけ、窓まわりの見張りを立てる(app.js が最初に呼ぶ)。 */
+/** 保存のボタンと、デスクトップ版の窓まわりの見張りを立てる(app.js が最初に呼ぶ)。 */
 export function install() {
+  watchSaves();
   if (!isDesktop) return;
   document.documentElement.classList.add('is-desktop');
   watchLinks();
-  watchDownloads();
 }

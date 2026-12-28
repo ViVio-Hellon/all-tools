@@ -14,7 +14,7 @@ import { api, tokenUrl } from "../api.js";
 import { openPage } from "../desktop.js";
 import { lineLabel } from "../line_label.js";
 import { toast, toastError } from "../toast.js";
-import { beforeLeave, go, onSaved, pageSignal, refresh } from "../nav.js";
+import { beforeLeave, go, noteKept, onSaved, pageSignal, refresh } from "../nav.js";
 import { paintRibbon, showShiftMoved } from "../ribbon.js";
 import { paintOtherTerminal } from "../other_terminal.js";
 import { playKey } from "../sound.js";
@@ -2851,7 +2851,7 @@ async function backToCurrent() {
 async function keepTyped() {
   if (!unsaved() || !tabLock.mayEdit()) return true;
   const placed = await placeDraft();
-  if (placed.ok) return true;
+  if (placed.ok) { noteKept(); return true; }
   // **直が変わっていた。** どちらへ入れるかを訊いてから移る(訊かずに移ると、
   // 打ちかけはどこにも置かれずに消えます)
   if (placed.crossed && await askShift(placed.crossed, { draft: true })) return true;
@@ -2867,6 +2867,11 @@ export function start() {
   // **新しい画面の回。** これより前に出した要求の答えは、この画面へ塗らない
   gen += 1;
   beforeLeave(keepTyped);
+  // 前に閉じたとき、確定していない行を黙って置いていた。**勝手に確定しない** ── 知らせるだけ
+  if (uiMemory.getItem("nippou.entry.kept")) {
+    uiMemory.removeItem("nippou.entry.kept");
+    toast("前回の書きかけがあります。まだ保存(確定)していません。内容を確かめて「保存」を押してください。", "warn");
+  }
   // 済んだ操作(全停入力・帯の ✕ など、ほかの部品)のあとに「書いたもの」にする口
   onSaved(markSaved);
   // 作業停止①〜⑤の切り替え(見出しの ①〜⑤・行の「停止」の欄)

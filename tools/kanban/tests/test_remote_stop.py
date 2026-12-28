@@ -335,7 +335,7 @@ class KanbanAdapterTests(unittest.TestCase):
 
     def test_止めると決まったらコメントの書きかけを下書きに置く口がある(self) -> None:
         text = (TOOL_DIR / "app" / "static" / "js" / "views" / "board.js").read_text(encoding="utf-8")
-        self.assertIn("window.__remoteStopFlush = () => { saveOpenDraft(); return true; };", text)
+        self.assertIn("window.__remoteStopFlush = () => { saveOpenDraft(); return uiMemory.settled(); };", text)
 
 
 class BandBrowserTests(_Child):

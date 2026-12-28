@@ -346,7 +346,7 @@ function select(id, { stay = false } = {}) {
   }
   const title = id === SETTINGS ? "大設定" : TOOLS.get(id)?.title;
   document.title = `${S.name || "日報複合ツール"} — ${title}`;
-  try { localStorage.setItem(LAST_KEY, id); } catch (err) { /* 残せなくても困らない */ }
+  try { uiMemory.setItem(LAST_KEY, id); } catch (err) { /* 残せなくても困らない */ }
 }
 
 /*
@@ -375,7 +375,7 @@ async function preloadOthers(first) {
 function firstTab(body) {
   const ids = body.tabs.map((t) => t.id);
   let last = "";
-  try { last = localStorage.getItem(LAST_KEY) || ""; } catch (err) { /* 無ければ無いで */ }
+  try { last = uiMemory.getItem(LAST_KEY) || ""; } catch (err) { /* 無ければ無いで */ }
   if (body.default_tab && ids.includes(body.default_tab)) return body.default_tab;
   if (last && (ids.includes(last) || last === SETTINGS)) return last;
   return ids[0] || SETTINGS;

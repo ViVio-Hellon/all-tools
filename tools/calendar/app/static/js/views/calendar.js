@@ -84,7 +84,7 @@ export function start() {
       return `${liveDraft.label} ${liveDraft.line} ${liveDraft.group}班からの連絡(まだ登録していません)`;
     }
     return liveRest;
-  });
+  }, { kept: () => !liveRest && uiMemory.saved() });
 
   load().then(restoreDraft);
 }
@@ -482,14 +482,15 @@ async function registerComment(date, label) {
    「打った行が消えることがありました」── とんでもない話である。
 
    【どうするか】
-   * 打っているあいだ、本文を `sessionStorage` に置く(読み込み直しても戻る。
-     タブごとに別なので、別の画面へは漏れない)
+   * 打っているあいだ、本文をこの端末に置く(読み込み直しても、閉じて
+     開き直しても戻る。使っている画面は1つなので混ざらない)
    * 送れなかったら、**同じ本文のままダイアログを開き直し**、理由を上に出す
    * 本文がある画面は、閉じる前に訊く(`modal.js` の `dirty`)
    * 送り直しは同じ札(`submit_id`)で送る。返事だけ届かなかった連絡を
      2行にしない。本文を直したら別の送信なので、札を付け直す
    --------------------------------------------------------------------- */
-const DRAFT_KEY = "calendar.commentDraft";
+// 置き場はこの端末のファイル(`uiMemory`。`ui_memory.py`)── 閉じても、次に開いたときに戻る
+const DRAFT_KEY = "calendar.draft/comment";
 // いま打っている(か、送っている)連絡。`leave.js` に「保存していない」と言う
 let liveDraft = null;
 // 送れずに「もう一度」を待っている休みの登録(説明の文)
@@ -497,19 +498,18 @@ let liveRest = null;
 
 function saveDraft(draft) {
   liveDraft = draft;
-  try {
-    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-  } catch (_err) { /* 使えないブラウザでは画面の中だけで持つ */ }
+  if (String(draft.text || "").trim()) uiMemory.setItem(DRAFT_KEY, JSON.stringify(draft));
+  else uiMemory.removeItem(DRAFT_KEY);
 }
 
 function dropDraft() {
   liveDraft = null;
-  try { sessionStorage.removeItem(DRAFT_KEY); } catch (_err) { /* 同上 */ }
+  uiMemory.removeItem(DRAFT_KEY);
 }
 
 function storedDraft() {
   try {
-    const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || "null");
+    const draft = JSON.parse(uiMemory.getItem(DRAFT_KEY) || "null");
     return draft && draft.date && draft.line && draft.group ? draft : null;
   } catch (_err) {
     return null;
@@ -525,7 +525,7 @@ async function restoreDraft() {
   if (block && !block.hidden) return;
   if (document.querySelector(".modal")) return;
   await writeComment(draft,
-    "読み込み直す前に打っていた連絡を戻しました。内容を確かめて「登録する」を押してください。");
+    "前回の書きかけがあります。まだ登録していません。内容を確かめて「登録する」を押してください。");
 }
 
 async function writeComment(draft, firstNote = "") {

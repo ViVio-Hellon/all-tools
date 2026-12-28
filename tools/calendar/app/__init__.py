@@ -67,7 +67,7 @@ TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
 #:   /api/shutdown     … 停止。``stop.bat`` は画面を持たない
 #:   /api/client-log   … 画面で起きたエラーの報告。**裏に回った画面の
 #:                       エラーこそ取りこぼしたくない**
-SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive",
+SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive", "/api/ui-memory",
                                  "/api/shutdown", "/api/client-log"})
 
 #: 受け付けるホスト名。DNS リバインディング対策(上の 2 番)
@@ -108,6 +108,7 @@ def create_app(*, token: Optional[str] = None,
 
     tracing.install(app)
     _install_guards(app)
+    app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _install_db(app)
     _register_routes(app)
     return app
@@ -220,6 +221,8 @@ def get_db() -> sqlite3.Connection:
 # 経路
 # ---------------------------------------------------------------------------
 def _register_routes(app: Flask) -> None:
+    import save_out
+
     from .routes import calendar as calendar_routes
     from .routes import diagnostics as diagnostics_routes
     from .routes import health as health_routes
@@ -228,6 +231,8 @@ def _register_routes(app: Flask) -> None:
     from .routes import screen as screen_routes
     from .routes import settings as settings_routes
 
+    # なぜなぜ材料をフォルダーへ書く口(ブラウザのダウンロードの代わり)
+    save_out.install(app, lambda: (app_config.local_dir("export"), True), log=log)
     app.register_blueprint(health_routes.bp)
     app.register_blueprint(calendar_routes.bp)
     app.register_blueprint(history_routes.bp)

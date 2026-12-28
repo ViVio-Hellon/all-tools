@@ -45,6 +45,7 @@ class _Theme(KanbanBrowserCase):
 
         page.goto(f"{ORIGIN}/blank")
         screen.reset()
+        self.forget_screen()
         page.evaluate("(v) => { localStorage.clear(); for (const [k, x] of Object.entries(v)) localStorage.setItem(k, x); }",
                       values)
 
@@ -73,7 +74,7 @@ class _Theme(KanbanBrowserCase):
 
     @staticmethod
     def stored(frame, key: str):
-        return frame.evaluate("(k) => localStorage.getItem(k)", key)
+        return frame.evaluate("(k) => window.uiMemory?.getItem(k) || localStorage.getItem(k)", key)
 
     @staticmethod
     def wired(frame) -> None:

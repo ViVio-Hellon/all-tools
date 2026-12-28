@@ -72,6 +72,7 @@ def create_app(*, token: Optional[str] = None, port: Optional[int] = None,
     event_log.set_hints(why_hints.hint)       # 記録の「なぜ」に、種類の説明と確かめることを添える
 
     _register_security(app)
+    app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _register_presence(app)
     _register_static_version(app)
     _register_routes(app)

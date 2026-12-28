@@ -5,7 +5,7 @@
 // (大設定が無い・まだ届いていなければライト。4ツールでそろえる)。
 // 「自動」は Windows の設定(アプリのモード: ライト / ダーク)に合わせる。
 //
-// **選んだものはこの端末(この画面)に覚えさせる**(localStorage)。PC ごとの見やすさの
+// **選んだものはこの端末に覚えさせる**(`uiMemory`。`ui_memory.py`)。PC ごとの見やすさの
 // 好みなので、共有フォルダの設定には入れない。覚えられない環境でも動く。
 //
 // 【大設定の既定に付いていかなかった】(資材発注看板システム VER3.4.0)
@@ -61,7 +61,7 @@ export function shellDefault() {
 /** 覚えている選び方(light / dark / auto)。選んでいなければ 'default'。 */
 export function choice() {
   try {
-    const v = localStorage.getItem(THEME_KEY);
+    const v = uiMemory.getItem(THEME_KEY);
     return CHOSEN.includes(v) ? v : DEFAULT_CHOICE;
   } catch (e) {
     return DEFAULT_CHOICE;
@@ -106,8 +106,8 @@ export function apply(c = choice()) {
 /** 選び方を変えて覚える。'default' は覚えを消す(大設定の既定に従う)。 */
 export function set(c) {
   try {
-    if (CHOSEN.includes(c)) localStorage.setItem(THEME_KEY, c);
-    else localStorage.removeItem(THEME_KEY);
+    if (CHOSEN.includes(c)) uiMemory.setItem(THEME_KEY, c);
+    else uiMemory.removeItem(THEME_KEY);
   } catch (e) { /* 覚えられなくても、この画面のあいだは効く */ }
   apply(CHOSEN.includes(c) ? c : DEFAULT_CHOICE);
 }
@@ -150,8 +150,9 @@ export function wireThemeToggle() {
     else if (media.addListener) media.addListener(follow);
   }
   // 別の画面(タブ・窓)で変えたら、こちらも合わせる
+  uiMemory.onChange((keys) => { if (keys.includes(THEME_KEY)) apply(); });
   window.addEventListener('storage', (ev) => {
     if (ev.key === SHELL_DEFAULT_KEY) received = null;
-    if (ev.key === THEME_KEY || ev.key === SHELL_DEFAULT_KEY) apply();
+    if (ev.key === SHELL_DEFAULT_KEY) apply();
   });
 }

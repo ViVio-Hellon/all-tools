@@ -162,7 +162,7 @@ class CalcScreensFlowTests(ViewsCase):
         self.assertFalse(page.is_disabled("#print-gw"))
         with page.expect_popup() as popup:
             page.click("#print-gw")
-        self.assertIn("/report/gw?", popup.value.url)
+        popup.value.wait_for_url("**/report/gw?*")     # 開いた直後の窓は、まだ宛先が空のことがある
 
         page.click("#gw-records-link")
         page.wait_for_selector("#gw-records-table")

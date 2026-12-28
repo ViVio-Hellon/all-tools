@@ -9,21 +9,24 @@
 #}
 <html lang="ja" data-skin="neon" data-theme="light">
 <head>
+{{ ui_memory_tag() }}
 <script>
   /* 覚えている選択を、描く前に当てる。読めない場面(プライベート窓・
      記憶を消した直後)があるので、失敗したら既定(neon)のまま */
   try {
-    if (localStorage.getItem("nippou.skin") === "plain") {
+    if (uiMemory.getItem("nippou.skin") === "plain") {
       document.documentElement.dataset.skin = "plain";
     }
   } catch (e) { /* 既定のまま */ }
   /* 背景(ライト / ダーク)。選んでいれば描く前に当てる。選んでいなければライトのまま(`static/js/theme.js`) */
   try {
     // 自分で選んでいなければ、日報複合ツールの大設定の既定(`nippou.theme_default`)
-    var theme = localStorage.getItem("nippou.theme") || localStorage.getItem("nippou.theme_default");
+    var theme = uiMemory.getItem("nippou.theme") || localStorage.getItem("nippou.theme_default");
     if (theme === "light" || theme === "dark") {
       document.documentElement.dataset.theme = theme;
     }
+    // 別に開く図(`static/help/csv_flow.html`)が同じ明暗で出るための写し
+    localStorage.setItem("nippou.theme_now", theme || "light");
   } catch (e) { /* 既定のライトのまま */ }
 </script>
 <meta charset="utf-8">

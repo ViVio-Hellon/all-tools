@@ -21,8 +21,8 @@
   書いていません。日報入力もGW計算も、これまでどおりです。
 
   【覚えるのは端末ごと】
-  見た目の好みは、共有DBに書くようなものではありません。`localStorage`
-  に置いて、その端末のブラウザだけが覚えます。読めない場面
+  見た目の好みは、共有DBに書くようなものではありません。この端末の
+  ファイルに置きます(`uiMemory`。`ui_memory.py`)。読めない場面
   (プライベート窓・記憶を消した直後)があるので、**読み書きは必ず
   try/catch**で、失敗したら既定(ネオン)に倒します。
 */
@@ -34,7 +34,7 @@ const PLAIN = "plain";
 /** 覚えている選択。読めなければ既定(ネオン)。 */
 export function current() {
   try {
-    return localStorage.getItem(KEY) === PLAIN ? PLAIN : NEON;
+    return uiMemory.getItem(KEY) === PLAIN ? PLAIN : NEON;
   } catch (err) {
     return NEON;
   }
@@ -53,7 +53,7 @@ function isNeon() {
 export function apply(on) {
   document.documentElement.dataset.skin = on ? NEON : PLAIN;
   try {
-    localStorage.setItem(KEY, on ? NEON : PLAIN);
+    uiMemory.setItem(KEY, on ? NEON : PLAIN);
   } catch (err) {
     /* 覚えられなくても、この画面のあいだは効いています */
   }

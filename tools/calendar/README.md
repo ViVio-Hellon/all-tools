@@ -1517,3 +1517,12 @@ VER4.2.17 の点検の続き。**この端末の設定ファイル(settings.json
 - `repository.record_shown`・`_comment_shown`・`presenters.calendar.can_choose_comment_line` がこの表に従う(マス目・マウスを乗せたとき・内容閲覧・削除・印刷・連絡の宛先)。
 - マスタ管理に「閲覧権限」(管理者パスワード `view`)。見るラインの書き方・ライン名・1/0 を確かめる。
 - 試験: `tests/test_view_rights.py`。
+
+### 書きかけを手元のファイルへ・CSV をフォルダーへ直接書く (VER4.4.0)
+
+- 画面が `localStorage` に覚えていた値を、手元の領域の `runtime/ui_memory.json` へ移す(`ui_memory.py`・画面は `window.uiMemory`)。
+  初めて開いたとき、ブラウザに残っている前の値を1度だけ引き取る。画面の宛先が変わっても消えない。
+- 連絡の書きかけは、次に開いたとき「前回の書きかけがあります」と知らせる。勝手に登録しない。
+- ブラウザ版の「ファイルに保存」は、ダウンロードをやめ、選んだフォルダーへ直接書く(`save_out.py`)。
+  同じ名前があれば上書きせず番号を付け、書いた場所と「フォルダーを開く」を出す。届かないときは理由を出して選び直せる。
+- 試験: 入口 `tests/test_ui_memory.py`・`tests/test_save_out.py`。

@@ -14,6 +14,7 @@
 // 往復させない)。
 
 import { api } from '../api.js';
+import { saveFrom } from '../desktop.js';
 import { bad, ok } from '../toast.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -35,7 +36,7 @@ export function wireStats() {
     load();
   });
   document.getElementById('stats-line').addEventListener('change', () => load());
-  // 「保存」: 書き出し先のフォルダへ保存する(ダウンロードはリンクのまま)
+  // 「保存」: 書き出し先のフォルダへ保存する
   for (const b of document.querySelectorAll('[data-csv-save]')) {
     b.addEventListener('click', () => saveCsv(b));
   }
@@ -548,9 +549,8 @@ function renderKanbans() {
 // ------------------------------------------------------------------
 // CSV
 // ------------------------------------------------------------------
-// 画面の期間・ラインのまま書き出す。リンクなので起動トークンは ?t= で渡す
-// (ヘッダを付けられない)。読めないときは押せなくする(断りの JSON を
-// ファイルとして保存させない)。
+// 画面の期間・ラインのまま書き出す。「場所を選んで保存」は `data-save-from` の中身を
+// 受け取って、選んだフォルダーへ書く(`desktop.js` の `watchSaves`)。
 /** いまの期間・ラインで、CSV を書き出し先のフォルダへ保存する。結果(保存した場所)は消えない所に残す */
 async function saveCsv(button) {
   if (!data) return;
@@ -566,11 +566,21 @@ async function saveCsv(button) {
     box.className = 'banner banner--ok';
     box.textContent = `✔ 保存しました: ${r.path}`;
     box.hidden = false;
+    const open = document.getElementById('csv-open');
+    open.hidden = false;
+    open.onclick = () => api.post('/api/save-out/open', { path: r.folder }).catch((e) => bad(e.message));
   } catch (e) {
+    document.getElementById('csv-open').hidden = true;
     bad(e.message);
     box.className = 'banner banner--bad';
     box.textContent = e.message;
     box.hidden = false;
+    // 書き出し先に届かない・書けない。理由を出したまま、別のフォルダーを選んでもらう
+    if (e.code === 'no_folder' || e.code === 'not_writable') {
+      const other = button.parentElement.querySelector('[data-csv]');
+      const where = await saveFrom(other.dataset.saveFrom, e.message);
+      if (where) { box.className = 'banner banner--ok'; box.textContent = `✔ 保存しました: ${where}`; }
+    }
   } finally {
     button.disabled = !data.available;
   }
@@ -588,7 +598,7 @@ function renderCsvLinks() {
     const q = new URLSearchParams(p);
     q.set('kind', a.dataset.csv);
     q.set('t', window.APP.token);
-    a.href = `/api/stats/csv?${q}`;
-    a.setAttribute('aria-disabled', data.available ? 'false' : 'true');
+    a.dataset.saveFrom = `/api/stats/csv?${q}`;
+    a.disabled = !data.available;
   }
 }

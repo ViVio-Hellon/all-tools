@@ -70,6 +70,8 @@ class KanbanBrowserCase(RouteTestBase):
         for part in (screen, idle_exit):
             part.reset()
             self.addCleanup(part.reset)
+        # 画面の覚え(見た目・書きかけ)はこの端末のファイル。前の試験の分を持ち越さない
+        self.forget_screen()
         self.ctx =self.browser.new_context(viewport={"width": 1400, "height": 900})
         self.addCleanup(self.ctx.close)
         self.ctx.set_default_timeout(10000)
@@ -87,6 +89,15 @@ class KanbanBrowserCase(RouteTestBase):
         self.addCleanup(lambda: self.assertEqual(
             self.native_dialogs, [], "ブラウザ標準の確かめの窓が出た(出しているあいだ心拍が止まる)"))
         self.addCleanup(self._drain)
+
+    @staticmethod
+    def memory():
+        from kanban import app_config
+
+        return app_config.screen_memory()
+
+    def forget_screen(self) -> None:
+        self.memory().path().unlink(missing_ok=True)
 
     def _answer_dialog(self, text: str):
         self.dialogs.append(text)

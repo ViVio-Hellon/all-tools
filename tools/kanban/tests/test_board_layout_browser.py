@@ -123,7 +123,7 @@ class DisabledLookTest(KanbanBrowserCase):
 
     def themed(self, theme: str):
         page = self.watch(self.ctx.new_page())
-        page.add_init_script(f"try {{ localStorage.setItem('kanban.theme_choice', '{theme}'); }} catch (e) {{}}")
+        self.memory().apply({"set": {"kanban.theme_choice": theme}})
         self.open("/board?line=L1", page)
         page.wait_for_selector('#board[data-line="L1"] .row')
         self.assertEqual(page.evaluate("document.documentElement.dataset.theme"), theme)
@@ -261,8 +261,7 @@ class _Layout(KanbanBrowserCase):
             for width, height in sizes:
                 screen.reset()
                 page = self.watch(self.ctx.new_page())
-                page.add_init_script(
-                    f"try {{ localStorage.setItem('kanban.theme_choice', '{theme}'); }} catch (e) {{}}")
+                self.memory().apply({"set": {"kanban.theme_choice": theme}})
                 page.set_viewport_size({"width": width, "height": height})
                 self.open(path, page)
                 page.wait_for_selector("#board .row")

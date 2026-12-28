@@ -111,6 +111,7 @@ globalThis.localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
 };
+globalThis.uiMemory = { ...globalThis.localStorage, onChange() {} };   // ほんものは ui_memory.py
 globalThis.window = { parent, matchMedia: () => ({ matches: false, addEventListener() {} }),
   addEventListener: (t, f) => (listeners[t] = listeners[t] || []).push(f) };
 globalThis.document = { documentElement: root, getElementById: () => btn };

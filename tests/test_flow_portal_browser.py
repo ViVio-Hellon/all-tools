@@ -114,8 +114,12 @@ class FlowCase(ShellBrowserCase):
         page = self.ctx.new_page()
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.on("dialog", lambda d: (self.dialogs.append(d.message), d.accept()))
+        from portal import app_config
+
+        memory = app_config.screen_memory()
+        memory.path().unlink(missing_ok=True)
         if last_tab:
-            page.add_init_script(f"localStorage.setItem('alltools.lastTab', {json.dumps(last_tab)})")
+            memory.apply({"set": {"alltools.lastTab": last_tab}})
         page.goto(f"{ORIGIN}/", wait_until="load")
         page.wait_for_selector("#bigtabs .bigtab[aria-selected=true]")
         return page
@@ -706,7 +710,7 @@ class SwitchFlowTests(FlowCase):
         self.assertEqual(sorted(p.split("/")[3] for _, p, _ in self.sent if p.endswith("/open")), sorted(TOOL_IDS),
                          "同じツールを2度起こした")
         # 前に開いたタブを覚えている
-        self.assertEqual(page.evaluate("localStorage.getItem('alltools.lastTab')"), "kanban")
+        self.assertEqual(page.evaluate("uiMemory.getItem('alltools.lastTab')"), "kanban")
 
     def test_ブラウザ版の心拍_裏に回る_表に戻る_閉じる(self) -> None:
         from portal import web

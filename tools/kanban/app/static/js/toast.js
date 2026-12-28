@@ -4,7 +4,7 @@
 // 手数が増えるだけなので、うまくいったことは流れて消える知らせにする。
 // 断られたときだけは消さずに残す(理由を読む時間が要る)。
 
-const HOLD_MS = { ok: 2200, info: 2600, warn: 5000, bad: 7000 };
+const HOLD_MS = { ok: 2200, info: 2600, warn: 8000, bad: 7000 };
 
 export function toast(message, kind = 'info') {
   const box = document.getElementById('toasts');

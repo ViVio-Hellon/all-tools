@@ -55,6 +55,8 @@ INCLUDE: tuple[str, ...] = (
     "start_app.py", "server.py", "boot_server.py", "launch_guard.py",
     # 管理者以外停止モード(日報複合ツールの入口と同じ中身)
     "remote_stop.py",
+    # 画面が覚えておく値(入口と同じ中身)
+    "ui_memory.py",
     "process_manager.py",
     # デスクトップ版(日報複合ツールの窓)の入口。ポートを使わない(標準入出力)
     "bridge.py",

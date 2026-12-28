@@ -365,3 +365,11 @@ def describe() -> str:
 
 if __name__ == "__main__":  # python -m kanban.app_config で確認できる
     print(describe())
+
+
+def screen_memory():
+    """画面が覚えておく値(見た目・書きかけ)の置き場。ブラウザには置かない(`ui_memory.py`)。"""
+    import ui_memory
+
+    names = ("kanban.theme_choice", "kanban.settings.tab", "kanban.comments.fold", "save_out.folder")
+    return ui_memory.Memory(lambda: local_dir("data"), names, ("kanban.comments.draft/",), theme_key="kanban.theme_default")

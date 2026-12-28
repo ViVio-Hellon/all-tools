@@ -329,3 +329,12 @@ def describe() -> str:
 
 if __name__ == "__main__":       # python -m nippou.app_config で確認できる
     print(describe())
+
+
+def screen_memory():
+    """画面が覚えておく値(見た目・書きかけ)の置き場。ブラウザには置かない(`ui_memory.py`)。"""
+    import ui_memory
+
+    names = ("nippou.theme", "nippou.skin", "nippou.review.view", "nippou.entry.kept",
+             "vc-calculator.coil.theme", "vc-calculator.coil.shape")
+    return ui_memory.Memory(lambda: local_dir("data"), names, (), theme_key="nippou.theme_default")

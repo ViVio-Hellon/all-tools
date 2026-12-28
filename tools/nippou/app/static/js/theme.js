@@ -14,7 +14,7 @@
   帯のボタンは、いま効いているほうを押された見た目にします。
 
   【覚えるのは端末ごと】
-  見た目の好みは共有DBに書くものではないので `localStorage` に置きます
+  見た目の好みは共有DBに書くものではないので、この端末のファイルに置きます(`uiMemory`。`ui_memory.py`)
   (グラフのネオン `skin.js` と同じ)。読めない場面があるので、読み書きは
   必ず try/catch。**描く前に当てる**のは `base.html` の `<head>` の小さな
   script です(あとから付けると一瞬白く光る)。
@@ -35,7 +35,7 @@ const THEMES = ["light", "dark"];
 /** 選んだもの。まだ選んでいなければ null。 */
 export function saved() {
   try {
-    const value = localStorage.getItem(KEY);
+    const value = uiMemory.getItem(KEY);
     return THEMES.includes(value) ? value : null;
   } catch (err) {
     return null;
@@ -70,7 +70,7 @@ function paintButtons() {
 
 /** コイル・平板(枠の中)を揃える。開いていなければ覚えだけ書く。 */
 function syncCoil(theme) {
-  try { localStorage.setItem(COIL_KEY, theme); } catch (err) { /* 覚えられなくてもよい */ }
+  try { uiMemory.setItem(COIL_KEY, theme); } catch (err) { /* 覚えられなくてもよい */ }
   for (const frame of document.querySelectorAll("iframe")) {
     try {
       const doc = frame.contentDocument;
@@ -88,7 +88,8 @@ export function apply(theme) {
   if (!THEMES.includes(theme)) return;
   document.documentElement.dataset.theme = theme;
   try {
-    localStorage.setItem(KEY, theme);
+    uiMemory.setItem(KEY, theme);
+    localStorage.setItem("nippou.theme_now", theme);   // 別に開く図のための写し
   } catch (err) {
     /* 覚えられなくても、この画面のあいだは効いています */
   }

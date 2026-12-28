@@ -42,7 +42,7 @@ _PAGE = """<!doctype html>
     var root = document.documentElement;
     var c = 'default', look = 'light';
     try {{
-      var v = localStorage.getItem('kanban.theme_choice');
+      var v = {choice_js} || localStorage.getItem('kanban.theme_choice');
       if (v === 'light' || v === 'dark' || v === 'auto') c = v;
       if (localStorage.getItem('kanban.theme_default') === 'dark') look = 'dark';
     }} catch (e) {{}}
@@ -209,6 +209,17 @@ _PAGE = """<!doctype html>
 _ITEM = '    <li data-key="{key}" data-state=""><span class="dot"></span>{label}</li>'
 
 
+def _theme_choice() -> str:
+    """この端末で選んだ明るさ。読めなくても待機画面は出す。"""
+    try:
+        from kanban import app_config
+
+        value = app_config.screen_memory().values().get("kanban.theme_choice", "")
+    except Exception:  # noqa: BLE001 - 待機画面は必ず出す
+        return ""
+    return value if value in ("light", "dark", "auto") else ""
+
+
 def render(
     *,
     display_name: str,
@@ -235,5 +246,6 @@ def render(
         app_id_js=json.dumps(app_id),
         home_js=json.dumps(home_url),
         poll_ms=int(poll_ms),
+        choice_js=json.dumps(_theme_choice()),
         order_js=json.dumps([key for key, _ in STAGES]),
     )

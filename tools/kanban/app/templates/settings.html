@@ -657,12 +657,13 @@
   <h2>CSV で書き出す</h2>
   <p class="card__note">
     上で選んだ期間・ラインのまま書き出します。Excel でそのまま開けます。
-    「保存」は<b>書き出し先のフォルダ</b>に保存し(同じ名前があれば時刻を付けます)、
-    「ダウンロード」はブラウザで受け取ります。
+    「保存」は<b>書き出し先のフォルダ</b>に保存し(同じ名前があれば番号を付けます)、
+    「場所を選んで保存」はそのつどフォルダーを選びます。
   </p>
   <p class="card__note">書き出し先: <code id="csv-dest">{{ state.csv_dir }}</code>
     <small>(変えるときは「接続先」タブの「CSV の書き出し先」)</small></p>
   <div class="banner" id="csv-result" hidden></div>
+  <button class="btn btn--sm" type="button" id="csv-open" hidden>フォルダーを開く</button>
   <ul class="stats-csv">
     {% for kind, label, note in [
       ('cycles', '明細(1 回ずつ)', '出した日時・発送日時・届いた日時・何日で届いたか・次に出すまで何日か'),
@@ -677,7 +678,7 @@
     ] %}
     <li><span class="stats-csv__name">{{ label }}</span>
       <button class="btn btn--sm btn--primary" type="button" data-csv-save="{{ kind }}">保存</button>
-      <a class="btn btn--sm" data-csv="{{ kind }}" download>ダウンロード</a>
+      <button class="btn btn--sm" type="button" data-csv="{{ kind }}" data-save-from="">場所を選んで保存</button>
       <small>{{ note }}</small></li>
     {% endfor %}
   </ul>
@@ -864,7 +865,7 @@
     <div class="field"><label for="trace-ref">記録番号で開く</label>
       <input type="text" id="trace-ref" placeholder="例: R-1001-091530-ab12" spellcheck="false"></div>
     <button class="btn" type="button" id="trace-open-ref">開く</button>
-    <a class="btn" id="trace-csv" download>一覧を CSV で</a>
+    <button class="btn" type="button" id="trace-csv" data-save-from="">一覧を CSV で保存</button>
   </div>
   <p class="card__note" id="trace-summary" style="margin-top:.5rem"></p>
   <div class="master-table-wrap" style="max-height:26rem;margin-top:0">

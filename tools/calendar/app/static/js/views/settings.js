@@ -661,7 +661,7 @@ async function copyText(area) {
 }
 
 async function saveReport(data) {
-  // デスクトップ版は保存先を訊く窓(外枠)、ブラウザ版はダウンロード(`desktop.js`)
+  // デスクトップ版は保存先を訊く窓(外枠)、ブラウザ版はフォルダーを選ぶ窓(`desktop.js`)
   try {
     if (await saveText(`なぜなぜ材料_${data.ref}.txt`, data.text)) {
       toast("保存しました。", "ok");

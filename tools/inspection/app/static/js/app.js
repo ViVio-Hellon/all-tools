@@ -11,7 +11,7 @@ import * as busy from "./busy.js";
 import * as clientlog from "./clientlog.js";
 import * as desktop from "./desktop.js";
 import { confirmDialog } from "./dialog.js";
-import { checkNow, onHealth, startHeartbeat, stopHeartbeat } from "./health.js";
+import { checkNow, isReloading, onHealth, startHeartbeat, stopHeartbeat } from "./health.js";
 import * as sheet from "./inspection.js";
 import * as preview from "./preview.js";
 import * as printing from "./printing.js";
@@ -77,6 +77,38 @@ document.getElementById("quit").addEventListener("click", async () => {
     }
     toastError(err);
   }
+});
+
+/*
+  閉じる・止める前の頼み(ほかのツールと同じ決まり)。設定の画面に、保存していない入力が
+  あれば訊く。以前は点検表だけ何も言わず、打ったフォルダが黙って消えていた。
+*/
+window.__alltoolsHandlesClose = true;
+window.__remoteStopUnsaved = () => settings.unsaved();
+window.addEventListener("message", async (event) => {
+  const data = event.data;
+  if (event.source !== window.parent || window.parent === window) return;
+  if (!data || data.type !== "alltools:before-close") return;
+  const reply = (type, extra = {}) => {
+    try { window.parent.postMessage({ type, seq: data.seq, ...extra }, event.origin); }
+    catch { /* 親がもう居ない */ }
+  };
+  reply("alltools:before-close-ack");
+  let ok = true;
+  try {
+    const items = settings.unsaved();
+    if (items.length) {
+      ok = await confirmDialog({
+        title: "保存していない入力があります",
+        message: `${items.map((t) => `・${t}`).join("\n")}\n\n閉じると、この入力は消えます。閉じますか?`,
+        okText: "保存せずに閉じる", danger: true });
+    }
+  } catch { ok = true; /* 訊けないだけで閉じるのを止めない */ }
+  reply("alltools:before-close-done", { ok });
+});
+// ブラウザのタブを閉じる・読み込み直すとき
+window.addEventListener("beforeunload", (ev) => {
+  if (!isReloading() && settings.unsaved().length) { ev.preventDefault(); ev.returnValue = ""; }
 });
 
 sheet.init().then(() => printing.resume());

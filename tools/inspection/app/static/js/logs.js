@@ -98,6 +98,7 @@ function render(data) {
   $("log-keep-now").textContent = String(s.keep_days);
   if (document.activeElement !== $("log-dir-input")) $("log-dir-input").value = s.requested || "";
   if (document.activeElement !== $("log-keep")) $("log-keep").value = String(s.keep_days);
+  shown = { dir: s.requested || "", keep: String(s.keep_days) };
   $("log-reset").disabled = !s.requested;
   $("log-local-note").textContent = s.visible_local_dir && s.visible_local_dir !== s.local_dir
     ? `この PC のログは、エクスプローラーでは ${s.visible_local_dir} に見えます(Microsoft Store 版の Python のため)。`
@@ -252,6 +253,17 @@ async function save(body) {
   } catch (err) {
     why("log-why", err.message + (err.detail ? `\n${err.detail}` : ""));
   }
+}
+
+let shown = null;              // 保存されている値(まだ出していなければ null)
+
+/** 「ログ」の面で、まだ「保存」を押していない入力の呼び名。 */
+export function unsaved() {
+  if (!shown) return [];
+  const out = [];
+  if ($("log-dir-input").value.trim() !== shown.dir) out.push("設定の「ログの保存先」");
+  if ($("log-keep").value.trim() !== shown.keep) out.push("設定の「ログを残す日数」");
+  return out;
 }
 
 export function init() {

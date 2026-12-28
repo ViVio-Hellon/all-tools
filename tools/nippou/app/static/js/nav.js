@@ -85,6 +85,24 @@ export function unsavedHere() {
   } catch (err) { return []; }
 }
 
+/*
+  **黙って置いた打ちかけ**。閉じる・止めるときに、確定していない行を作業用DBへ置いたら
+  覚えておき、次に開いたときに「前回の書きかけがあります」と知らせる(`views/entry.js`)。
+*/
+let kept = false;
+export function noteKept() { kept = true; }
+
+/** 閉じる・止める前の `leaving()`。置いた打ちかけがあれば、次に開いたときに知らせる印を残す */
+export async function closing() {
+  kept = false;
+  const ok = await leaving();
+  if (ok && kept) {
+    uiMemory.setItem("nippou.entry.kept", "1");
+    await uiMemory.settled();
+  }
+  return ok;
+}
+
 /** 出てよいか(確かめが無ければ常に true)。「終了」もここを通る */
 export async function leaving() {
   if (!guard) return true;

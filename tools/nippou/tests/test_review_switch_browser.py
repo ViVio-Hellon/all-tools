@@ -313,7 +313,7 @@ class SwitchBrowserTests(WebTestCase):
         page = self.open(ctx)
         self.assertEqual(self.layout(page)["view"], "figures")
         self.to_stops(page)
-        self.assertEqual(page.evaluate("localStorage.getItem('nippou.review.view')"), "stops")
+        self.assertEqual(page.evaluate("uiMemory.getItem('nippou.review.view')"), "stops")
         page.reload(wait_until="load")
         page.wait_for_selector("#review-stop-charts svg.donut")
         got = self.layout(page)
@@ -325,7 +325,7 @@ class SwitchBrowserTests(WebTestCase):
         self.assertEqual(self.layout(again)["view"], "stops")
         again.click("#review-tab-figures")
         again.wait_for_selector("#review-charts svg")
-        self.assertEqual(again.evaluate("localStorage.getItem('nippou.review.view')"),
+        self.assertEqual(again.evaluate("uiMemory.getItem('nippou.review.view')"),
                          "figures")
         third = self.open(ctx)
         got = self.layout(third)

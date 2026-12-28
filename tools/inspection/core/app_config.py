@@ -364,3 +364,11 @@ def describe() -> str:
 
 if __name__ == "__main__":       # python -m core.app_config で確認できる
     print(describe())
+
+
+def screen_memory():
+    """画面が覚えておく値(見た目・書きかけ)の置き場。ブラウザには置かない(`ui_memory.py`)。"""
+    import ui_memory
+
+    names = ()
+    return ui_memory.Memory(lambda: local_dir("data"), names, (), theme_key="inspection.theme_default")

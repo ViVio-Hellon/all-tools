@@ -306,7 +306,7 @@ class CalendarAdapterTests(unittest.TestCase):
 
     def test_画面の保存していない入力を言い添える口がある(self) -> None:
         text = (TOOL_DIR / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("window.__remoteStopUnsaved = () => leave.unsaved()", text)
+        self.assertIn("window.__remoteStopUnsaved = () => leave.unsaved({ closing: true })", text)
         remote_stop.reset()
         self.addCleanup(remote_stop.reset)
         remote_stop.screen_report("p1", ["設定の欄(まだ保存していません)"])

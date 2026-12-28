@@ -7,6 +7,7 @@
 // **読むだけなのでパスワードは訊かない。** 中身は「記録」タブを初めて開いたときに読む。
 
 import { api } from '../api.js';
+import { saveText } from '../desktop.js';
 import { bad, ok } from '../toast.js';
 
 let loaded = false;
@@ -67,7 +68,7 @@ async function search() {
   const p = params();
   const csv = new URLSearchParams(p);
   csv.set('t', window.APP.token);
-  document.getElementById('trace-csv').href = `/api/trace/csv?${csv}`;
+  document.getElementById('trace-csv').dataset.saveFrom = `/api/trace/csv?${csv}`;
   const summary = document.getElementById('trace-summary');
   summary.textContent = '探しています…';
   try {
@@ -194,15 +195,12 @@ function kv(dl, pairs) {
   if (!dl.children.length) dl.innerHTML = '<dd class="muted">記録なし</dd>';
 }
 
-/** なぜなぜ分析シートをテキストで保存(ブラウザのダウンロード先へ) */
-function saveSheet() {
+/** なぜなぜ分析シートをテキストで、選んだフォルダーへ保存 */
+async function saveSheet() {
   if (!current) return;
-  const text = document.getElementById('trace-sheet').value;
-  const blob = new Blob(['﻿' + text.replace(/\n/g, '\r\n')], { type: 'text/plain;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `なぜなぜ_${current.record.ref}.txt`;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  const text = document.getElementById('trace-sheet').value.replace(/\r?\n/g, '\r\n');
+  try {
+    const where = await saveText(`なぜなぜ_${current.record.ref}.txt`, text);
+    if (where) ok(`保存しました: ${where}`);
+  } catch (e) { bad(`保存できませんでした: ${e.message}`); }
 }

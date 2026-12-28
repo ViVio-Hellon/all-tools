@@ -49,8 +49,8 @@ class ThemeTests(ScreenBrowserCase):
         page.click('#theme-switch [data-theme-choice="dark"]')
         self.assertEqual(self.theme(page), "dark")
         self.assertEqual(self.pressed(page), {"light": "false", "dark": "true"})
-        stored = page.evaluate("""() => [localStorage.getItem('nippou.theme'),
-                                        localStorage.getItem('vc-calculator.coil.theme')]""")
+        stored = page.evaluate("""() => [uiMemory.getItem('nippou.theme'),
+                                        uiMemory.getItem('vc-calculator.coil.theme')]""")
         self.assertEqual(stored, ["dark", "dark"], "コイル・平板の覚えに渡していません")
 
         page.reload(wait_until="load")                           # 描く前に当てる(head の小さな script)

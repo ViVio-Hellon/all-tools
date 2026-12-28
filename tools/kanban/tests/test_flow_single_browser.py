@@ -1068,8 +1068,8 @@ class StatsFlowTest(FlowCase):
             page.click("#stats-run")
             page.wait_for_function("document.getElementById('ov-n').textContent === '1 回'")
 
-        with self.subTest("CSV のダウンロード: 選んだ期間・ラインのまま"):
-            href = page.get_attribute('[data-csv="cycles"]', "href")
+        with self.subTest("CSV の中身: 選んだ期間・ラインのまま"):
+            href = page.get_attribute('[data-csv="cycles"]', "data-save-from")
             self.assertIn(f"from={month}", href)
             self.assertIn("line=LVC", href)
             got = page.evaluate("async (u) => { const r = await fetch(u); return [r.status, await r.text()]; }", href)
@@ -1318,19 +1318,36 @@ class TraceFlowTest(FlowCase):
             self.wait_until(page, lambda: self.seen, "知らせが出た状態")
             self.assertTrue(any("見つかりません" in t or "ありません" in t for t in self.seen), self.seen)
 
-        with self.subTest("テキストで保存・コピー"):
-            with page.expect_download() as info:
-                page.click("#trace-sheet-save")
-            download = info.value
-            self.assertEqual(download.suggested_filename, f"なぜなぜ_{old_ref}.txt")
-            self.assertIn(old_ref, Path(download.path()).read_text(encoding="utf-8-sig"))
+        with self.subTest("テキストを、選んだフォルダーへ保存・コピー"):
+            out = self.home / "書き出し"
+            out.mkdir()
+            (out / f"なぜなぜ_{old_ref}.txt").write_text("前からある", encoding="utf-8")
+            page.click("#trace-sheet-save")
+            page.wait_for_selector("dialog.saveout[open]")
+            page.fill(".saveout__path", str(self.home / "無い共有"))
+            page.click("text=ここに保存")
+            page.wait_for_selector(".saveout__note[data-state=bad]")
+            self.assertIn("届きません", self.text(page, ".saveout__note"))     # 理由を出して選び直せる
+            page.fill(".saveout__path", str(self.home))
+            page.press(".saveout__path", "Enter")
+            page.click(".saveout__list >> text=書き出し")
+            page.wait_for_function("(p) => document.querySelector('.saveout__path').value === p", arg=str(out))
+            page.click("text=ここに保存")
+            page.wait_for_selector(".saveout__done")
+            saved = out / f"なぜなぜ_{old_ref} (2).txt"                       # 上書きせず番号を付ける
+            self.assertIn(str(saved), self.text(page, ".saveout__done"))
+            self.assertIn(old_ref, saved.read_text(encoding="utf-8-sig"))
+            self.assertEqual((out / f"なぜなぜ_{old_ref}.txt").read_text(encoding="utf-8"), "前からある")
+            self.assertTrue(page.is_visible(".saveout >> text=フォルダーを開く"))
+            page.click(".saveout__foot >> text=閉じる")
+            page.wait_for_selector("dialog.saveout", state="detached")
             # 試験の宛先(http://kanban.test)はクリップボードを使えない。使えないときは選んだ状態に
             # して Ctrl+C を案内する(本物は 127.0.0.1 なので使える)。どちらでも黙らない
             page.click("#trace-sheet-copy")
             self.wait_seen(page, "コピー")
 
         with self.subTest("一覧を CSV で"):
-            got = page.evaluate("""async () => { const r = await fetch(document.getElementById('trace-csv').href);
+            got = page.evaluate("""async () => { const r = await fetch(document.getElementById('trace-csv').dataset.saveFrom);
                                    return [r.status, r.headers.get('content-type'), await r.text()]; }""")
             self.assertEqual(got[0], 200)
             self.assertIn("text/csv", got[1])

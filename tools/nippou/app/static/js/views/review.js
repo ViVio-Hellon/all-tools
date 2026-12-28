@@ -200,7 +200,7 @@ const VIEWS = ["figures", "stops"];
 
 function rememberedView() {
   try {
-    const v = localStorage.getItem(VIEW_KEY);
+    const v = uiMemory.getItem(VIEW_KEY);
     return VIEWS.includes(v) ? v : VIEWS[0];
   } catch { return VIEWS[0]; }
 }
@@ -226,7 +226,7 @@ function wireSwitch() {
     tab.addEventListener("click", () => {
       const view = tab.dataset.reviewTab;
       showView(view);
-      try { localStorage.setItem(VIEW_KEY, view); } catch { /* 覚えられなくても切り替わる */ }
+      try { uiMemory.setItem(VIEW_KEY, view); } catch { /* 覚えられなくても切り替わる */ }
     });
     // 左右の矢印でも動く(タブの決まりどおり)
     tab.addEventListener("keydown", (event) => {

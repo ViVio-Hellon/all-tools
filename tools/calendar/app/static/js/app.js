@@ -65,7 +65,9 @@ document.addEventListener("app:client-error", (event) => {
    ------------------------------------------------------------------ */
 // 管理者以外停止(`remote_stop_band.js`): この画面で保存していない入力を「残っているもの」に数えてもらう
 // (設定の欄・マスタの行は保存するまで画面の中にしか無い。利用者が保存するのを待つ)
-window.__remoteStopUnsaved = () => leave.unsaved();
+window.__remoteStopUnsaved = () => leave.unsaved({ closing: true });
+// 止めると決まったら、連絡の書きかけがこの端末に置き終わるのを待つ
+window.__remoteStopFlush = () => uiMemory.settled();
 
 window.addEventListener("message", async (event) => {
   const data = event.data;

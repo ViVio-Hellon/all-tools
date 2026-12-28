@@ -176,7 +176,10 @@ class CloseAskTests(ShellBrowserCase):
 
     def test_閉じた画面は閉じたと知らせる(self) -> None:
         page = self.open_shell(first="kanban")
-        page.goto("about:blank")
+        # 移動ではなく本当に閉じる(新しい Chromium は、移る瞬間に試験へ知らせた分を捨てる)
+        page.close(run_before_unload=True)
+        other = self.ctx.new_page()
+        self.wait_until(other, lambda: any('"leaving":true' in b["parts"] for b in self.kinds("beacon")), "閉じた合図")
         beacons = [b for b in self.kinds("beacon") if b["url"].endswith("/api/alive")]
         self.assertTrue(any('"leaving":true' in b["parts"] for b in beacons), beacons)
 

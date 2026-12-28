@@ -108,6 +108,8 @@ function renderDistribution(dist) {
 }
 
 /* ---------------------------------------------------------------- 開く */
+let openedFolder = null;       // 開いたときに保存されていたフォルダ(打ちかけかの見分け)
+
 export async function open(typed = null) {
   why("settings-error", "");
   let data;
@@ -116,6 +118,7 @@ export async function open(typed = null) {
   // 読み込み直す前に打ちかけていたフォルダがあれば、それを戻す(まだ保存していない)
   $("settings-folder").value = typed != null ? typed : (data.settings.root_folder || "");
   if (typed != null) why("settings-error", "読み込み直す前に打っていたフォルダを戻しました。まだ保存していません。");
+  openedFolder = data.settings.root_folder || "";
   $("settings-dialog").showModal();
   if (tabs.current($("settings-tabs")) === "folder") $("settings-folder").focus();
   if (tabs.current($("settings-tabs")) === "logs") logs.load();
@@ -208,6 +211,16 @@ async function sendDistribution(path, body) {
   } finally {
     $("dist-password").value = "";
   }
+}
+
+/* ---------------------------------------------------------------- 保存していない入力 */
+/** 設定の画面を開いていて、まだ「保存」を押していない入力の呼び名(閉じると消えるもの)。 */
+export function unsaved() {
+  if (!$("settings-dialog").open) return [];
+  const saved = (sheet.state.settings && sheet.state.settings.root_folder) || "";
+  const out = [];
+  if ($("settings-folder").value.trim() !== (openedFolder ?? saved)) out.push("設定の「点検表ルートフォルダ」");
+  return out.concat(logs.unsaved());
 }
 
 /* ---------------------------------------------------------------- 初期化 */

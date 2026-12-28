@@ -322,44 +322,66 @@ class LeaveWithDraftTests(_ShippedRowCase):
         page = self.open_board()
         self.write_draft(page, "急ぎでお願いします")
         self.assertFalse(page.evaluate(self.LEAVE_JS), "下書きを置けたのに「このページを離れますか？」で止めた")
-        # 置いた下書き(次に開いたときに戻すもの。戻すことは test_flow_single_browser で見ている)
-        # 接続先ごとに分けて置く({scopes: {接続先の印: {ライン:管理番号: 書きかけ}}})
-        drafts = page.evaluate("JSON.parse(localStorage.getItem('kanban.comments.drafts') || '{}')")
-        self.assertIn("急ぎでお願いします", [v for scope in drafts["scopes"].values() for v in scope.values()])
+        # 置いた下書き(次に開いたときに戻すもの)。この端末のファイルに、接続先ごとに分けて置く
+        self.assertEqual([v for k, v in self.kept(page).items() if k.endswith("/LVC:1")],
+                         ["急ぎでお願いします"])
+
+        with self.subTest("開き直すと、送らずに知らせて、続きから打てる"):
+            page.close()
+            from kanban import screen
+
+            screen.reset()
+            again = self.open_board()
+            self.wait_toast(again, "前回の書きかけがあります")
+            self.assertEqual(self.posted("/api/comments"), [], "勝手に送った")
+            self.open_comment(again)
+            self.assertEqual(again.input_value("#cm-body"), "急ぎでお願いします")
+
+    def kept(self, page) -> dict:
+        page.evaluate("uiMemory.settled()")
+        head = "kanban.comments.draft/"
+        return {k[len(head):]: v for k, v in self.memory().values().items() if k.startswith(head)}
 
     def test_下書きを置けないときだけ止めて訊く(self) -> None:
-        # この端末の保存場所が使えない(いっぱい・使えない設定)
-        self.ctx.add_init_script(
-            "Storage.prototype.setItem = function () { throw new Error('この端末に置けません'); };")
+        self.answers["/api/ui-memory"] = (500, {"error": {"code": "write_failed", "message": "いっぱい"}})
         page = self.open_board()
         self.write_draft(page, "急ぎでお願いします")
+        page.wait_for_function("!uiMemory.saved()")
         self.assertTrue(page.evaluate(self.LEAVE_JS), "置けない書きかけがあるのに止めずに離れる(消える)")
+
+    OLD_JS = "localStorage.setItem('kanban.comments.drafts', JSON.stringify(%s));"
 
     def test_ほかの接続先で打った書きかけは持ち込まない(self) -> None:
         """参照パス(接続先)を変える前に打った書きかけを、変えた先の同じ番号の看板に出さない・数えない。"""
-        self.ctx.add_init_script(
-            "localStorage.setItem('kanban.comments.drafts', JSON.stringify("
-            "{scopes: {'0123456789ab': {'LVC:1': '前の接続先で打った'}}}));")
+        self.ctx.add_init_script(self.OLD_JS % "{scopes: {'0123456789ab': {'LVC:1': '前の接続先で打った'}}}")
         page = self.open_board()
         page.click('#board .row[data-no="1"] .cell[data-kind="size"]')
         page.wait_for_selector('#board .row[data-no="1"] .cell[data-kind="size"][data-state="ordered"]')
         self.open_comment(page)
         self.assertEqual(page.input_value("#cm-body"), "", "ほかの接続先の書きかけが出た")
         page.fill("#cm-body", "いまの接続先で打った")
-        drafts = page.evaluate("JSON.parse(localStorage.getItem('kanban.comments.drafts') || '{}')")
-        self.assertEqual(drafts["scopes"]["0123456789ab"], {"LVC:1": "前の接続先で打った"},
+        kept = self.kept(page)
+        self.assertEqual(kept.pop("0123456789ab/LVC:1", None), "前の接続先で打った",
                          "ほかの接続先の書きかけを消した(戻したときに出せない)")
-        mine = [v for k, v in drafts["scopes"].items() if k != "0123456789ab"]
-        self.assertEqual(mine, [{"LVC:1": "いまの接続先で打った"}])
+        self.assertEqual(list(kept.values()), ["いまの接続先で打った"])
 
-    def test_前の版の書きかけは引き取る(self) -> None:
-        self.ctx.add_init_script(
-            "localStorage.setItem('kanban.comments.drafts', JSON.stringify({'LVC:1': '前の版で打った'}));")
+    def test_前の版の書きかけは引き取ってから消す(self) -> None:
+        self.ctx.add_init_script(self.OLD_JS % "{'LVC:1': '前の版で打った'}")
         page = self.open_board()
+        self.assertEqual(list(self.kept(page).values()), ["前の版で打った"])
+        self.assertIsNone(page.evaluate("localStorage.getItem('kanban.comments.drafts')"), "引き取ったのに残っている")
+        self.wait_toast(page, "前回の書きかけがあります")
         page.click('#board .row[data-no="1"] .cell[data-kind="size"]')
         page.wait_for_selector('#board .row[data-no="1"] .cell[data-kind="size"][data-state="ordered"]')
         self.open_comment(page)
         self.assertEqual(page.input_value("#cm-body"), "前の版で打った")
+
+    def test_引き取れなければ_ブラウザの分を消さない(self) -> None:
+        self.answers["/api/ui-memory"] = (500, {"error": {"code": "write_failed", "message": "いっぱい"}})
+        self.ctx.add_init_script(self.OLD_JS % "{'LVC:1': '前の版で打った'}")
+        page = self.open_board()
+        page.wait_for_function("!uiMemory.saved()")
+        self.assertIn("前の版で打った", page.evaluate("localStorage.getItem('kanban.comments.drafts')"))
 
     def test_書きかけが無ければ訊かない(self) -> None:
         page = self.open_board()

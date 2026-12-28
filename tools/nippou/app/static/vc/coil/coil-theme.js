@@ -9,6 +9,11 @@
 */
 (() => {
     const KEY = 'vc-calculator.coil.theme';
+    // 覚えるのは日報の画面(この枠の外側)の `uiMemory`。単独で開いたときはこのブラウザ
+    const memory = (() => {
+        try { if (window.parent !== window && window.parent.uiMemory) return window.parent.uiMemory; } catch (err) { /* 別の宛先 */ }
+        return { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) };
+    })();
     const root = document.documentElement;
 
     // 3D の背景の既定(CSS の --well と同じ色)。利用者が色を選んでいたら触らない
@@ -21,7 +26,7 @@
 
     function saved() {
         try {
-            const value = localStorage.getItem(KEY);
+            const value = memory.getItem(KEY);
             return value === 'dark' || value === 'light' ? value : null;
         } catch (err) {
             return null;
@@ -74,7 +79,7 @@
     function apply(theme, remember) {
         root.dataset.theme = theme;
         if (remember) {
-            try { localStorage.setItem(KEY, theme); } catch (err) { /* 覚えられなくてもよい */ }
+            try { memory.setItem(KEY, theme); } catch (err) { /* 覚えられなくてもよい */ }
         }
         document.querySelectorAll('.theme-btn').forEach((btn) => {
             btn.setAttribute('aria-pressed', btn.dataset.themeChoice === theme ? 'true' : 'false');

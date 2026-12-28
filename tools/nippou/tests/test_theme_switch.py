@@ -83,7 +83,7 @@ class PageTests(WebTestCase):
 
     def test_描く前に当てる(self) -> None:
         page = self.get("/").get_data(as_text=True)
-        script = page.index('localStorage.getItem("nippou.theme")')
+        script = page.index('uiMemory.getItem("nippou.theme")')
         self.assertLess(script, page.index("css/tokens.css"))
         self.assertIn("document.documentElement.dataset.theme = theme", page)
         # 選ぶまではライト(日報複合ツールの4ツールでそろえる。OS のダークには付いていかない)
@@ -92,7 +92,7 @@ class PageTests(WebTestCase):
     def test_早見表の別窓は帯が無いが_選んだ背景は効く(self) -> None:
         page = self.get("/vc?window=quick&tab=quick").get_data(as_text=True)
         self.assertNotIn('id="theme-switch"', page)
-        self.assertIn('localStorage.getItem("nippou.theme")', page)
+        self.assertIn('uiMemory.getItem("nippou.theme")', page)
 
 
 if __name__ == "__main__":

@@ -137,8 +137,10 @@ def create_app(
 
     _register_trace(app)       # いちばん先に: 断られた要求にも記録番号を振る
     _register_security(app)
+    app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _register_screen_guard(app)
     _register_db(app)
+    _register_save_out(app)
     _register_static_version(app)
     _register_routes(app)
 
@@ -230,6 +232,19 @@ def require_mode(*allowed: str):
 # ------------------------------------------------------------------
 # セキュリティ
 # ------------------------------------------------------------------
+def _register_save_out(app: Flask) -> None:
+    """CSV・なぜなぜシートをフォルダーへ書く口(ブラウザのダウンロードの代わり)。既定は「CSV の書き出し先」。"""
+    from pathlib import Path
+
+    import save_out
+
+    def where() -> tuple[Path, bool]:
+        cfg = config.load_config()
+        return Path(cfg.resolved_csv_dir()), not cfg.csv_dir.strip()
+
+    save_out.install(app, where, log=log)
+
+
 def _register_security(app: Flask) -> None:
     @app.before_request
     def _check_request():  # noqa: ANN202 - Flask のフック

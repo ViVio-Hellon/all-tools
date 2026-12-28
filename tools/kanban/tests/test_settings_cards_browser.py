@@ -117,13 +117,13 @@ class StatsTabTest(KanbanBrowserCase):
         page = self.open_settings()
         self.assertEqual([p for _, p, _ in self.sent if p.startswith("/api/stats?")], [], "開く前から集計した")
         page.click("#tab-stats")
-        page.wait_for_function("[...document.querySelectorAll('[data-csv]')].every((a) => a.href.includes('kind='))")
+        page.wait_for_function("[...document.querySelectorAll('[data-csv]')].every((a) => (a.dataset.saveFrom || '').includes('kind='))")
         kinds = page.evaluate("[...document.querySelectorAll('[data-csv]')].map((a) => a.dataset.csv)")
         self.assertLessEqual({"cycles", "weekly", "monthly", "lead", "summary", "rate"}, set(kinds))
         got = page.evaluate("""async () => {
           const out = {};
           for (const a of document.querySelectorAll('[data-csv]')) {
-            const r = await fetch(a.href);
+            const r = await fetch(a.dataset.saveFrom);
             out[a.dataset.csv] = [r.status, r.headers.get('content-type') || ''];
           }
           return out;

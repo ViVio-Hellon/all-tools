@@ -537,58 +537,62 @@ function renderCommentAlerts(list) {
 // **接続先(共有DB)ごとに分けて置く**(`draft_scope`。サーバが接続先から作る印)。以前は
 // ライン:管理番号だけで置いていたので、参照パスを変えても前の接続先で打った書きかけが残り、
 // 新しい接続先の同じ番号の看板に出た・閉じるたびに「送っていないコメント(書きかけ)」と訊かれた。
-// 置き方: { scopes: { 接続先の印: { 'ライン:管理番号': 書きかけ } } }
-const DRAFT_KEY = 'kanban.comments.drafts';
+// 置き場はブラウザではなくこの端末のファイル(`uiMemory`。`ui_memory.py`)。1件ずつ別の名前で置く
+// (2つの画面で別の看板に打っても、片方が片方を消さない)
+const DRAFT_HEAD = 'kanban.comments.draft/';
+const OLD_DRAFT_KEY = 'kanban.comments.drafts';   // 前の版がブラウザに置いた場所(1回だけ引き取る)
 let draftScope = null;    // いまの接続先の印(盤が届くまでは決まっていない)
 let drafts = new Map();
-let draftsSaved = true;   // この端末に置けたか(置けない = 読み直すと消える)
 
-function readDraftStore() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch (e) {
-    return {};
-  }
+const draftHead = (scope) => `${DRAFT_HEAD}${encodeURIComponent(scope)}/`;
+/** この端末に置けているか(置けない = 閉じると消える) */
+const draftsSaved = () => uiMemory.saved();
+
+/** 前の版がブラウザに置いた書きかけを引き取る。置けてからブラウザの分を消す */
+function takeOldDrafts(scope) {
+  let all;
+  try { all = JSON.parse(localStorage.getItem(OLD_DRAFT_KEY) || 'null'); } catch (e) { all = null; }
+  if (!all || typeof all !== 'object') return;
+  const found = {};
+  const add = (s, mine) => {
+    for (const [k, v] of Object.entries(mine || {})) {
+      if (typeof v === 'string' && v.trim()) found[draftHead(s) + k] = v;
+    }
+  };
+  // もっと前の置き方(接続先で分けていない)は、はじめに見た接続先のものとして引き取る
+  add(scope, Object.fromEntries(Object.entries(all).filter(([k]) => k !== 'scopes')));
+  for (const [s, mine] of Object.entries(all.scopes || {})) add(s, mine);
+  uiMemory.take(found, () => { try { localStorage.removeItem(OLD_DRAFT_KEY); } catch (e) { /* 残ってもよい */ } });
 }
 
 function loadDrafts(scope) {
-  const all = readDraftStore();
-  const mine = (all.scopes && typeof all.scopes === 'object' && all.scopes[scope]) || {};
-  const out = new Map(Object.entries(mine).filter(([, v]) => typeof v === 'string' && v.trim()));
-  // 前の版の置き方(接続先で分けていない)の書きかけは、はじめに見た接続先のものとして引き取る
-  for (const [k, v] of Object.entries(all)) {
-    if (k !== 'scopes' && typeof v === 'string' && v.trim() && !out.has(k)) out.set(k, v);
-  }
-  return out;
+  const head = draftHead(scope);
+  return new Map(uiMemory.keys(head).map((k) => [k.slice(head.length), uiMemory.getItem(k)])
+    .filter(([, v]) => v && v.trim()));
 }
 
-function persistDrafts() {
-  if (draftScope === null) return;
-  try {
-    const all = readDraftStore();
-    const scopes = all.scopes && typeof all.scopes === 'object' ? all.scopes : {};
-    if (drafts.size) scopes[draftScope] = Object.fromEntries(drafts);
-    else delete scopes[draftScope];
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ scopes }));
-    draftsSaved = true;
-  } catch (e) {
-    draftsSaved = false;   // この画面のあいだだけ覚える
-  }
+let draftsTold = false;
+/** 開いたときに残っていた書きかけを知らせる。**勝手に送らない** ── 場所だけ言う */
+function tellDrafts() {
+  if (draftsTold) return;
+  draftsTold = true;
+  if (!draftCount()) return;
+  warn(`前回の書きかけがあります(${draftPlaces()})。まだ送っていません。看板のコメントを開くと続きから打てます。`);
 }
 
 /** 接続先の印が届いた・変わった。その接続先の書きかけだけを使う(ほかの接続先の分は持ち込まない) */
 function setDraftScope(scope) {
   const next = String(scope || '');
   if (next === draftScope) return;
-  if (draftScope !== null) {
-    saveOpenDraft();
-    persistDrafts();
-  }
+  if (draftScope !== null) saveOpenDraft();
+  else takeOldDrafts(next);
   draftScope = next;
   drafts = loadDrafts(next);
-  if (drafts.size) persistDrafts();   // 前の版の置き方から引き取った分を、この接続先の下に置き直す
+  tellDrafts();
 }
+
+// ほかの画面で打った・送った分に合わせる
+uiMemory.onChange(() => { if (draftScope !== null) drafts = loadDrafts(draftScope); });
 
 function threadKey(t) {
   return t ? `${t.line}:${t.mgmt_no}` : '';
@@ -598,7 +602,9 @@ function setDraft(key, text) {
   if (!key) return;
   if (text && text.trim()) drafts.set(key, text);
   else drafts.delete(key);
-  persistDrafts();
+  if (draftScope === null) return;
+  if (drafts.has(key)) uiMemory.setItem(draftHead(draftScope) + key, text);
+  else uiMemory.removeItem(draftHead(draftScope) + key);
 }
 
 /** まだ送っていない書きかけの数 */
@@ -630,7 +636,7 @@ function wireLeaving() {
   // 覆いが外れたなどで、こちらの都合で読み直す(leave.js)。置けなければ止める
   window.addEventListener('app:before-reload', (ev) => {
     saveOpenDraft();
-    if (draftCount() && !draftsSaved) ev.preventDefault();
+    if (draftCount() && !draftsSaved()) ev.preventDefault();
   });
   // 窓・タブを閉じる・再読込。書きかけを**この端末に下書きとして置けなかったときだけ**止めて訊く
   // (ブラウザの決まった文言「このページを離れますか？」)。
@@ -642,7 +648,7 @@ function wireLeaving() {
   // ブラウザ版のサーバが終わっていた(「確かめの窓を出したまま約90秒で終わる」と同じ形)
   window.addEventListener('beforeunload', (ev) => {
     saveOpenDraft();
-    if (isQuietLeave() || !draftCount() || draftsSaved) return;
+    if (isQuietLeave() || !draftCount() || draftsSaved()) return;
     ev.preventDefault();
     ev.returnValue = '';
   });
@@ -650,13 +656,13 @@ function wireLeaving() {
   // 置いて、残っていれば閉じてよいかを訊いてから「済んだ」を返す(日報と同じ約束)
   window.__alltoolsHandlesClose = true;
   // 管理者以外停止で止めると決まったら、開いているコメントの書きかけを下書きに置く(`remote_stop_band.js`)
-  window.__remoteStopFlush = () => { saveOpenDraft(); return true; };
+  window.__remoteStopFlush = () => { saveOpenDraft(); return uiMemory.settled(); };
   // この端末に下書きとして置けない書きかけは、止めると消える。「残っているもの」に数えて、送るのを待つ
   const settingsUnsaved = window.__remoteStopUnsaved;
   window.__remoteStopUnsaved = () => {
     saveOpenDraft();
     const n = draftCount();
-    const mine = n && !draftsSaved ? [`コメントの書きかけ ${n} 件(${draftPlaces()}。この端末に残せません)`] : [];
+    const mine = n && !draftsSaved() ? [`コメントの書きかけ ${n} 件(${draftPlaces()}。この端末に残せません)`] : [];
     return mine.concat(typeof settingsUnsaved === 'function' ? settingsUnsaved() : []);
   };
   window.addEventListener('message', async (event) => {
@@ -671,13 +677,14 @@ function wireLeaving() {
     let okToClose = true;
     try {
       saveOpenDraft();
+      await uiMemory.settled();
       const n = draftCount();
       if (n) {
         // 外枠は「受けた」のあと「済んだ」を待つ(本人が読むあいだ見切らない)。
         // この端末に残せないときは、閉じると消えるので「閉じない」を既定にする
         okToClose = await ask(`まだ送っていないコメント(書きかけ)が ${n} 件あります(${draftPlaces()})。\n`
-          + (draftsSaved ? 'この端末に下書きとして残し、次に開いたときに出します。' : 'この端末に残せません。閉じると消えます。')
-          + '\n\n閉じますか？', { ok: '閉じる', cancel: '閉じない', danger: !draftsSaved });
+          + (draftsSaved() ? 'この端末に下書きとして残し、次に開いたときに出します。' : 'この端末に残せません。閉じると消えます。')
+          + '\n\n閉じますか？', { ok: '閉じる', cancel: '閉じない', danger: !draftsSaved() });
       }
     } catch (e) { okToClose = true; }
     reply('alltools:before-close-done', { ok: okToClose });
@@ -715,7 +722,7 @@ function wireComments() {
   document.addEventListener('keydown', (ev) => { if (!modal.hidden && ev.key === 'Escape') close(); });
   document.getElementById('cm-form').addEventListener('submit', (ev) => { ev.preventDefault(); postComment(); });
   document.getElementById('cm-fold').addEventListener('click', () => {
-    try { localStorage.setItem(FOLD_KEY, folded() ? '0' : '1'); } catch (e) { /* この画面のあいだだけ */ }
+    try { uiMemory.setItem(FOLD_KEY, folded() ? '0' : '1'); } catch (e) { /* この画面のあいだだけ */ }
     applyFold();
   });
   body.addEventListener('input', () => { saveOpenDraft(); countChars(); });
@@ -848,7 +855,7 @@ function closeMark(c) {
 // 確認済みの分を畳むか(この端末に覚える。はじめは開いたまま)
 const FOLD_KEY = 'kanban.comments.fold';
 function folded() {
-  try { return localStorage.getItem(FOLD_KEY) === '1'; } catch (e) { return false; }
+  try { return uiMemory.getItem(FOLD_KEY) === '1'; } catch (e) { return false; }
 }
 function applyFold() {
   const on = folded();
