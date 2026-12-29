@@ -358,7 +358,10 @@ def main() -> int:
         return 1
     args = sys.argv[1:]
     if "--status" in args or "--stop" in args:     # 自動の確認用(写しは作らない)
-        return subprocess.run([str(exe), *args], env=trial_env(), cwd=str(TOP)).returncode
+        # 窓用の exe は、書き先を渡さないと答えの行がどこにも出ない(Windows は黒い窓用にしか引き継がない)
+        sys.stdout.flush()
+        return subprocess.run([str(exe), *args], env=trial_env(), cwd=str(TOP), stdin=subprocess.DEVNULL,
+                              stdout=sys.stdout, stderr=sys.stderr).returncode
     prepare()
     if "--prepare" in args:
         return 0

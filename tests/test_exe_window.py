@@ -66,6 +66,8 @@ class WindowTests(ExeCase):
         browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
         page = browser.contexts[0].pages[0]
         page.wait_for_selector("#tab-nippou", timeout=60000)
+        page.reload()                              # つなぐ前に開いていた枠は Playwright から見えないことがある
+        page.wait_for_selector("#tab-nippou", timeout=60000)
         self.asked: list = []
         self.answer = False
 
@@ -81,7 +83,10 @@ class WindowTests(ExeCase):
         thread = threading.Thread(target=lambda: out.append(self.call(*args)))
         thread.start()
         while thread.is_alive():
-            page.wait_for_timeout(50)
+            try:
+                page.wait_for_timeout(50)
+            except Exception:                      # noqa: BLE001 - 止まって窓が閉じた
+                thread.join(60)
         return out[0]
 
     def wait_page(self, page, done, sec: float = 20) -> bool:
@@ -97,8 +102,12 @@ class WindowTests(ExeCase):
         for tool in ("nippou", "kanban", "calendar", "inspection"):
             with self.subTest(tool):
                 page.click(f"#tab-{tool}")
-                page.frame_locator(f"#panel-{tool} iframe").locator("#quit, [data-quit], nav, header").first.wait_for(
-                    timeout=90000)
+                try:
+                    page.frame_locator(f"#panel-{tool} iframe").locator(
+                        "#quit, [data-quit], nav, header").first.wait_for(timeout=40000)
+                except Exception as exc:           # noqa: BLE001 - 何が出ていたかを残す
+                    self.fail(f"{exc}\n枠: {[f.url for f in page.frames]}\n"
+                              + "\n".join(f.evaluate("document.body.innerText.slice(0, 300)") for f in page.frames))
         status = self.status()
         self.assertEqual((status["state"], status["mode"], status["code"]), ("ready", "desktop", 0), status)
 

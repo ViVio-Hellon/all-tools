@@ -40,7 +40,7 @@ def write(path: Path, data) -> None:
 
 class TrialTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="業務 (試し)_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="業務 (試し)_")).resolve()      # 短い形の道(RUNNER~1)を戻す
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         exe = self.tmp / "AllTools.exe"
         exe.write_bytes(b"MZ-fake")
