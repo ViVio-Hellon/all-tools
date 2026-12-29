@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 import tests  # noqa: F401  (一時フォルダへ向ける)
-from tests._exe import find, http
+from tests._exe import ExeCase, find, http
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -154,7 +154,7 @@ class TrialTests(unittest.TestCase):
                 time.sleep(0.2)
             health = json.loads(http(f"{url}api/health")[2])
             self.assertTrue(health["app_id"].endswith(".trial"), health)
-        code, said = self.run_trial("--stop")
+        code, said = ExeCase.when_idle(lambda: self.run_trial("--stop"))
         self.assertEqual(code, 0, said)
         self.assertEqual((digest(self.usual), digest(self.share)), before)
 

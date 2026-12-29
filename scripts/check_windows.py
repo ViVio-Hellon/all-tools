@@ -99,7 +99,12 @@ def as_launcher(folder: Path, work: Path) -> None:
             check("答えの行にいまの URL がある(ポートの決め打ちがいらない)", url, line)
             if started.poll() is None:
                 started.kill()                          # 自分が起こした wscript(知らせの窓で止まっている)
-        code, line, lines = bat(folder / "launcher_stop.bat", env)
+        end = time.monotonic() + 60
+        while True:                                # 起動した直後の同期の最中は 3(処理中)が正しい。終わるのを待つ
+            code, line, lines = bat(folder / "launcher_stop.bat", env)
+            if code != 3 or not line.startswith("処理中です") or time.monotonic() > end:
+                break
+            time.sleep(0.5)
         check("launcher_stop.bat は 0 と1行", code == 0 and len(lines) == 1, (code, lines))
         code, line, _ = bat(folder / "launcher_check.bat", env)
         check("止めたあとは 1", code == 1, (code, line))

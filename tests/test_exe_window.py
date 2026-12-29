@@ -119,12 +119,12 @@ class WindowTests(ExeCase):
 
         page.click("#tab-settings")
         page.fill("#pw-new", "x")
-        code, text = self.call_with(page, "--stop")
+        code, text = self.when_idle(lambda: self.call_with(page, "--stop"))
         self.assertEqual((code, len(text.splitlines())), (3, 1), text)
         self.assertIn("大設定", text)
         self.assertEqual(self.asked, [], "外からの停止では、画面に質問を出さない")
         page.fill("#pw-new", "")
-        code, text = self.call_with(page, "--stop")
+        code, text = self.when_idle(lambda: self.call_with(page, "--stop"))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.run_.proc.wait(30), 0)
 

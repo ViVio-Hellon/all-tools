@@ -343,6 +343,9 @@ def main() -> int:
         names_then = {pid: image_name(pid) for pid in others}
         began = time.monotonic()
         stopped = entry("--stop")
+        while stopped.returncode == 3 and last_line(stopped).startswith("処理中です") and time.monotonic() - began < 60:
+            time.sleep(0.5)                        # 起動した直後の同期の最中。終わるのを待つ
+            stopped = entry("--stop")
         try:
             app.wait(timeout=30)
         except subprocess.TimeoutExpired:

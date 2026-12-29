@@ -119,6 +119,16 @@ class ExeCase(unittest.TestCase):
         self.addCleanup(self._end, run)
         return run
 
+    @staticmethod
+    def when_idle(stop) -> tuple:
+        """止める。起動した直後の同期などの最中は 3(処理中)が正しい答えなので、終わるのを待ってもう一度。"""
+        end = time.monotonic() + 60
+        while True:
+            code, text = stop()
+            if code != 3 or not text.startswith("処理中です") or time.monotonic() > end:
+                return code, text
+            time.sleep(0.5)
+
     def call(self, *args: str, timeout: float = 60) -> tuple:
         """`--status` `--stop` など。(終了コード, 出力)"""
         p = subprocess.run([find(), *args], cwd=tempfile.gettempdir(), env=self.env, stdin=subprocess.DEVNULL,
