@@ -21,55 +21,73 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod bridge;
-mod catalog;
 mod closing;
 mod drops;
-mod instance;
-mod pages;
-mod places;
-mod relay;
 mod services;
-mod shell;
-mod statics;
-mod waiting;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
-use catalog::Catalog;
-use shell::{js_string, Shell};
+use alltools_core::cli::{self, DesktopStart};
+use alltools_core::shell::{js_string, Hands};
+use alltools_core::{catalog, config, control, process, relay, stopping};
+
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// 窓を動かしている本体(窓を出す前は無い)
+pub fn app() -> Option<&'static tauri::AppHandle> {
+    APP.get()
+}
 
 fn main() {
-    let root = places::app_root();
-    places::set_log_root(&root);
-    let demo = std::env::args().any(|a| a == "--demo");
-    let catalog = match Catalog::load(&root) {
-        Ok(catalog) => catalog,
-        Err(reason) => {
-            places::shell_log(&root, &format!("一式を読めません: {reason}"));
-            show_fatal_and_exit(&format!(
-                "日報複合ツールの一式を読めません。\n\n{reason}\n\n日報複合ツール.exe は、一式のフォルダ(config\\tools.json と bridge.py がある所)の直下に置いてください。"
-            ));
-        }
-    };
-    let shell = Shell::new(root.clone(), catalog, demo);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(cli::run(&args, Some(run_window)));
+}
+
+/// 試しの写しと Windows の窓の試験のため、WebView2 の決まった環境変数を窓に伝える(ふだんは立っていない)。
+///
+/// - `WEBVIEW2_USER_DATA_FOLDER`: 画面の置き場所。**試しの窓がふだんの窓と同じ所を使うと、前の版が
+///   そこに残した書きかけを試しのほうが引き取ってしまう**
+/// - `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`: 窓の試験の道具(msedgedriver)の検査口
+fn with_webview2_env<'a, M: Manager<tauri::Wry>>(
+    builder: WebviewWindowBuilder<'a, tauri::Wry, M>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    let text = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let mut builder = builder;
+    if let Some(dir) = text("WEBVIEW2_USER_DATA_FOLDER") {
+        builder = builder.data_directory(std::path::PathBuf::from(dir));
+    }
+    #[cfg(windows)]
+    if let Some(extra) = text("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+        // wry の既定(小さなメニュー・SmartScreen を出さない)も残す
+        builder = builder.additional_browser_args(&format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {extra}"
+        ));
+    }
+    builder
+}
+
+/// 窓を出して、閉じるまで動かす。終了コードを返す
+fn run_window(start: DesktopStart) -> i32 {
+    let DesktopStart { shell, second } = start;
     let dropped = Arc::new(drops::Dropped::default());
 
-    let mut builder = tauri::Builder::default()
-        // 2つ目を開こうとしたら、開いている窓を前に出すだけ(多重起動の防止)。
-        // ブラウザ版が「デスクトップ版が動いています」と言うときも、これで前に出る
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // 2つ目を開こうとしたら、開いている窓を前に出すだけ。
+    // 試し・試験の写しでは使わない(ふだんの窓と名前が同じなので、そちらが前に出てしまう)
+    if !config::separate_place() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-        }))
+        }));
+    }
+    let mut builder = builder
         // **dialog より先に。** 画面の confirm をブラウザのもの(答えを待つ)に固定する
         // (dialog は答えを待たない版に置き換え、`if (!confirm(..))` が訊かずに進む)
         .plugin(
@@ -105,6 +123,7 @@ fn main() {
             services::shell_status,
             services::shell_close,
             services::shell_prepared,
+            services::shell_kept,
             services::shell_restart_tool,
             services::shell_bring_front,
             drops::shell_dropped_file
@@ -123,28 +142,30 @@ fn main() {
         })
         .setup(move |app| {
             let shell = for_setup;
-            // **ブラウザ版と同時に動かさない**(後から開いたほうが止まる)。
-            // デスクトップ版同士なら、窓を前に出すのは single-instance の仕事。
-            // それが使えない環境(D-Bus が無い等)でも、ここで2つ目を止める
-            match instance::claim_desktop(&shell.catalog.app_id, &places::local_root(&shell.root)) {
-                Ok(instance::Claim::Claimed(held)) => {
-                    Box::leak(Box::new(held)); // 終わるまで握っておく
-                }
-                Ok(instance::Claim::Running(instance::BROWSER)) => {
-                    places::shell_log(&shell.root, "ブラウザ版が動いているので、デスクトップ版は開きません");
-                    refuse_browser_running(app.handle(), &shell.catalog.name);
-                    return Ok(());
-                }
-                Ok(instance::Claim::Running(_)) => {
-                    app.handle().exit(0);
-                    return Ok(());
-                }
-                Err(e) => {
-                    // 錠そのものが作れない(めったに無い)。止めずに続ける
-                    places::shell_log(&shell.root, &format!("同時起動の錠を作れませんでした: {e}"));
-                }
+            if second {
+                // 前に出すのは single-instance の仕事(ふつうはここまで来ない)。使えない環境でも2つ目は開かない
+                app.handle().exit(0);
+                return Ok(());
             }
-            shell.set_app(app.handle().clone());
+            let _ = APP.set(app.handle().clone());
+            let handle = app.handle().clone();
+            control::set_exit_hook(move |code| handle.exit(code));
+            let (for_js, for_windows) = (app.handle().clone(), app.handle().clone());
+            shell.set_hands(Hands {
+                tell_shell: Box::new(move |js| {
+                    if let Some(window) = for_js.get_webview_window("main") {
+                        let _ = window.eval(js);
+                    }
+                }),
+                close_windows_of: Box::new(move |tool| {
+                    let prefix = format!("report-{tool}-");
+                    for (label, window) in for_windows.webview_windows() {
+                        if label.starts_with(&prefix) {
+                            let _ = window.destroy();
+                        }
+                    }
+                }),
+            });
 
             // 各ツールの「終了してよい」→ アプリを閉じる道(ほかのツールにも訊く)。
             // 落ちた → **画面は読み直さない**(画面の打ちかけを消さない)。そのタブに知らせを
@@ -161,10 +182,7 @@ fn main() {
                 if tool.is_portal() {
                     // 管理者以外停止: 入口が「確認なしで全部を閉じて」と言ってきた
                     let stop_shell = shell.clone();
-                    let stop_app = app.handle().clone();
-                    bridge.set_on_remote_stop(move || {
-                        closing::force_close(stop_shell.clone(), stop_app.clone());
-                    });
+                    bridge.set_on_remote_stop(move || stopping::force_close(stop_shell.clone()));
                 }
                 let lost_shell = shell.clone();
                 let portal = tool.is_portal();
@@ -176,8 +194,8 @@ fn main() {
                     }
                 });
             }
-            // 入口の Python はすぐ起こす(ツールはタブが開かれたときに起こす)
-            shell.portal_bridge().ensure_started();
+            // 入口と、最初に開くタブの Python を起こす(ほかのツールはタブが開かれたときに起こす)
+            cli::prepare(shell.clone());
 
             let portal_origin = shell.catalog.portal.origin();
             let url: tauri::Url = format!("{portal_origin}/").parse()?;
@@ -185,7 +203,7 @@ fn main() {
             let for_new = shell.clone();
             let for_download = shell.clone();
             let for_nav = shell.clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            with_webview2_env(WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url)))
                 .title(format!("{} VER{}", shell.catalog.name, shell.catalog.version))
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(1024.0, 680.0)
@@ -220,47 +238,26 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("アプリを組み立てられませんでした");
-
-    app.run(move |_app, event| {
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            let why = format!("窓を作れませんでした: {e}");
+            control::emit_error("desktop", "internal", &why);
+            process::notice(&why);
+            control::finish();
+            return 1;
+        }
+    };
+    app.run_return(move |_app, event| {
         if let RunEvent::Exit = event {
             // 標準入力を閉じて、全ツールの Python に終わってもらう(並べて待つ。
             // 最後の書き戻し・Excel を閉じるのを待つ上限はツールごと)。終わらなければ止める
-            for_exit.shutdown_all();
+            if !second {
+                for_exit.shutdown_all();
+            }
         }
     });
-}
-
-/// ブラウザ版が動いているので開かない。理由を出して終わる
-fn refuse_browser_running(app: &tauri::AppHandle, name: &str) {
-    let handle = app.clone();
-    app.dialog()
-        .message(
-            "ブラウザ版(Start.vbs / start.bat で開いたもの)が動いています。\n\n\
-             ブラウザ版とデスクトップ版は同時には使えません。\n\
-             ブラウザの画面の「終了」で閉じてから、もう一度開いてください。",
-        )
-        .title(name)
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::Ok)
-        .show(move |_| handle.exit(0));
-}
-
-/// 窓を出す前に読めないものがあった(一式の置き場所違い)。理由だけ出して終わる
-fn show_fatal_and_exit(message: &str) -> ! {
-    #[cfg(windows)]
-    {
-        let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-        let title: Vec<u16> = "日報複合ツール".encode_utf16().chain(std::iter::once(0)).collect();
-        #[link(name = "user32")]
-        extern "system" {
-            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        }
-        unsafe {
-            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10);
-        }
-    }
-    eprintln!("{message}");
-    std::process::exit(1);
+    control::finish();
+    control::exit_code()
 }

@@ -11,6 +11,10 @@
 #   - 作った exe を本当に起動し、大きなタブと4つのツールの画面が届くこと・ポートで
 #     待ち受けないこと・ブラウザ版が後から開けば止まること・止めたら Python も終わること
 #     (scripts/desktop_smoke.py)
+#   - 連携契約 v1(contract/contract_check.ps1 -Strict・stdout_probe.ps1)
+#   - 配る形のフォルダを、いまのランチャーと同じ手順で起動・確認・停止できること、「試しに起動.bat」が
+#     写しだけで動くこと(scripts/check_windows.py。成果物 "AllTools-trial")
+#   - ブラウザ版と窓(WebView2)の画面を押して動かすこと(tests/test_exe_*.py)
 name: デスクトップ版(Windows)
 
 on:
@@ -83,9 +87,10 @@ jobs:
 
       - name: Rust の試験
         working-directory: src-tauri
-        run: cargo test --release
+        run: cargo test --release --workspace
 
       - name: exe を作る
+        id: build
         working-directory: src-tauri
         run: cargo build --release
 
@@ -95,7 +100,70 @@ jobs:
         run: python scripts/desktop_smoke.py --exe src-tauri/target/release/AllTools.exe
 
       - uses: actions/upload-artifact@v4
+        if: (success() || failure()) && steps.build.outcome == 'success'
         with:
           name: AllTools-windows
           path: src-tauri/target/release/AllTools.exe
+          if-no-files-found: error
+
+      # ---- 連携契約 v1
+      - name: 配る形と試しの一式を作る
+        id: trial
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out trial
+
+      # run: の中は英数字だけ(Actions の一時スクリプトは BOM が無く、日本語が化ける)
+      - name: 標準出力がパイプと bat で取れる(契約 2・8)
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        shell: powershell
+        env:
+          ALLTOOLS_QUIET: "1"
+          ALLTOOLS_LOCAL_DIR: ${{ runner.temp }}\contract
+        run: |
+          New-Item -ItemType Directory -Force dist-probe | Out-Null
+          Copy-Item src-tauri/target/release/AllTools.exe dist-probe/
+          Copy-Item launcher_*.bat dist-probe/
+          powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir dist-probe
+          exit $LASTEXITCODE
+
+      # 原本はランチャーのリポジトリ(contract/)。直さない。-Modes は省く(窓とブラウザ版の両方)
+      - name: 連携契約 v1 の確認(-Strict)
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        shell: powershell
+        env:
+          ALLTOOLS_QUIET: "1"
+          ALLTOOLS_LOCAL_DIR: ${{ runner.temp }}\contract
+          ALLTOOLS_SHARED_DB_DIR: ${{ runner.temp }}\contract-share
+          LOCALAPPDATA: ${{ runner.temp }}\contract-local
+        run: |
+          New-Item -ItemType Directory -Force "$env:ALLTOOLS_SHARED_DB_DIR" | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe src-tauri/target/release/AllTools.exe -AppId nlm.all-tools -ReadyTimeoutSec 180 -Strict
+          exit $LASTEXITCODE
+
+      - name: いまのランチャーの手順と「試しに起動.bat」
+        if: (success() || failure()) && steps.trial.outcome == 'success'
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/check_windows.py --trial trial
+
+      # ---- 画面を押して動かす(ブラウザ版は Chromium、窓は現場と同じ WebView2)
+      - name: 画面の試験(ブラウザ版・窓・試しの写し)
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          PYTHONIOENCODING: utf-8
+          ALLTOOLS_REQUIRE_BROWSER: "1"
+          ALLTOOLS_TEST_EXE: ${{ github.workspace }}\src-tauri\target\release\AllTools.exe
+        run: |
+          python -m pip install playwright==1.49.1
+          python -m playwright install chromium
+          python -m unittest -v tests.test_exe_browser tests.test_exe_window tests.test_trial
+
+      # zip を展開して「試しに起動.bat」を押すだけの一式
+      - uses: actions/upload-artifact@v4
+        if: (success() || failure()) && steps.trial.outcome == 'success'
+        with:
+          name: AllTools-trial
+          path: trial
           if-no-files-found: error

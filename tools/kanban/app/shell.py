@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -132,7 +134,9 @@ def shell_context(active: str, *, badges: dict[str, tuple[str, str]] | None = No
         "mode_tone": mode_tone(mode),
         "read_only": mode == config.MODE_WAREHOUSE_VIEW,
         # デスクトップ版(Rust/Tauri の窓。ポートを使わない ``bridge.py``)で動いているか
-        "desktop": bool(conf.get("BRIDGE")),
+        "desktop": bool(conf.get("BRIDGE")) and os.environ.get("ALLTOOLS_VIEW") != "browser",
+        # 外枠(exe)の中で動いているか。モードを変えたとき、外枠が Python だけを起こし直せる
+        "hosted": bool(conf.get("BRIDGE")),
         "line": conf["LINE"],
         # **担当ラインは現場モードだけ。** 倉庫・倉庫参照は全ラインを見るので、
         # 設定に残っている現場の頃のラインを出すと「倉庫なのに担当 L-1」になる。

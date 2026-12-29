@@ -6,16 +6,19 @@
 //! 3. ツールへ渡す前に、Host と Origin を**単体のデスクトップ版のときと同じ形**に直す
 //!    (各ツールの Python は Host を `app.localhost` / `localhost` に限って確かめる。
 //!    カレンダーは Origin と Host の一致も見る)
-//! 4. ツールの画面(HTML)には、窓まわりの頼みごとを大きなタブ経由で外枠へ渡す
+//!    **ブラウザ版ではしない**: ブラウザが付けた Host・Origin をそのまま渡す(`browser.rs` で
+//!    自分の画面からかを確かめたあと)。合言葉も足さない
+//! 4. 窓では、ツールの画面(HTML)に、窓まわりの頼みごとを大きなタブ経由で外枠へ渡す
 //!    台本(`embed.js`)を差し込む。`X-Frame-Options` は外す(大きなタブの枠に出すため。
 //!    独自の宛先はアプリの外からは読めないので、はめ込みの心配が無い)
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::http::{Request, Response};
+use axum::http::{Request, Response};
 
-use crate::bridge::Phase;
+use crate::bridge::{Phase, Reply};
+use crate::browser;
 use crate::catalog::Tool;
 use crate::pages;
 use crate::shell::Shell;
@@ -63,13 +66,31 @@ fn versioned_static(path: &str) -> Option<String> {
 }
 
 pub fn handle(shell: &Arc<Shell>, tool: &Tool, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let uri = request.uri().clone();
-    let path = uri.path().to_string();
-    let query = uri.query().unwrap_or("").to_string();
-    let method = request.method().as_str().to_string();
     let Some(bridge) = shell.bridge(&tool.id).cloned() else {
         return json_error(404, "no_tool", "そのツールはありません");
     };
+
+    let port = shell.view.port(&tool.id);
+    if let Some(port) = port {
+        if let Err((code, why)) = browser::allowed(port, request.headers()) {
+            return json_error(403, code, why);
+        }
+        if let Some(reply) = browser::own(shell, tool, &bridge, &request) {
+            return reply;
+        }
+    }
+    let reply = answer(shell, tool, &bridge, &request);
+    if port.is_some() {
+        browser::finish(shell, tool, &bridge, &request, reply)
+    } else {
+        reply
+    }
+}
+
+fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().unwrap_or("").to_string();
+    let method = request.method().as_str().to_string();
 
     // --- 外枠が受け持つ経路(そのツールだけ起こし直す) ---
     if path == pages::RESTART_PATH {
@@ -118,6 +139,21 @@ pub fn handle(shell: &Arc<Shell>, tool: &Tool, request: Request<Vec<u8>>) -> Res
             503,
             pages::failure(&tool.name, bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &shell.log_hint(tool)),
         );
+    }
+
+    if method != "GET" && shell.is_leaving() && !path.starts_with("/api/alive") {
+        return json_error(503, "stopping", "日報複合ツールは終わるところです。");
+    }
+    if shell.view != crate::shell::View::Window {
+        let headers: Vec<_> = request
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        return match bridge.forward(&method, &path, &query, headers, request.body(), crate::bridge::REPLY_TIMEOUT) {
+            Ok(reply) => rebuild(reply, |_, _| true),
+            Err(reason) => down(shell, tool, bridge, page || path == "/", &reason),
+        };
     }
 
     // --- Host・Origin を単体のデスクトップ版と同じ形に ---
@@ -169,45 +205,44 @@ pub fn handle(shell: &Arc<Shell>, tool: &Tool, request: Request<Vec<u8>>) -> Res
                 .unwrap_or(target);
             html(200, pages::moving_to(&target))
         }
-        Ok(reply) => {
+        Ok(mut reply) => {
             let is_html = reply
                 .header("content-type")
                 .map(|v| v.to_ascii_lowercase().starts_with("text/html"))
                 .unwrap_or(false);
-            let mut builder = Response::builder().status(reply.status);
-            for (k, v) in &reply.headers {
-                // 長さと転送の方法は WebView が自分で決める
-                if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("transfer-encoding") {
-                    continue;
-                }
-                if !tool.is_portal() {
-                    // 大きなタブの枠に出す(はめ込みの守りは外す。上の説明)
-                    if k.eq_ignore_ascii_case("x-frame-options") {
-                        continue;
-                    }
-                    if k.eq_ignore_ascii_case("content-security-policy") && v.to_ascii_lowercase().contains("frame-ancestors") {
-                        continue;
-                    }
-                }
-                builder = builder.header(k.as_str(), v.as_str());
+            if is_html && !tool.is_portal() && method == "GET" {
+                reply.body = inject(&reply.body, shell.shim_for(tool).as_deref());
             }
-            let body = if is_html && !tool.is_portal() && method == "GET" {
-                inject(&reply.body, shell.shim_for(tool).as_deref())
-            } else {
-                reply.body
-            };
-            builder.body(body).unwrap_or_else(|_| json_error(500, "bad_reply", "応答を組み立てられませんでした"))
+            rebuild(reply, |k, v| {
+                // 大きなタブの枠に出す(はめ込みの守りは外す。上の説明)
+                tool.is_portal()
+                    || !(k.eq_ignore_ascii_case("x-frame-options")
+                        || (k.eq_ignore_ascii_case("content-security-policy") && v.to_ascii_lowercase().contains("frame-ancestors")))
+            })
         }
-        Err(reason) => {
-            if page || path == "/" {
-                html(
-                    503,
-                    pages::failure(&tool.name, bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &shell.log_hint(tool)),
-                )
-            } else {
-                json_error(503, "python_down", &reason)
-            }
+        Err(reason) => down(shell, tool, bridge, page || path == "/", &reason),
+    }
+}
+
+/// Python の応答を組み立て直す。`keep` が偽のヘッダーは落とす
+fn rebuild(reply: Reply, keep: impl Fn(&str, &str) -> bool) -> Response<Vec<u8>> {
+    let mut builder = Response::builder().status(reply.status);
+    for (k, v) in &reply.headers {
+        // 長さと転送の方法は送る側(WebView・Axum)が自分で決める
+        if ["content-length", "transfer-encoding", "connection"].iter().any(|n| k.eq_ignore_ascii_case(n)) || !keep(k, v) {
+            continue;
         }
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+    builder.body(reply.body).unwrap_or_else(|_| json_error(500, "bad_reply", "応答を組み立てられませんでした"))
+}
+
+/// Python が答えられなかった
+fn down(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, page: bool, reason: &str) -> Response<Vec<u8>> {
+    if page {
+        html(503, pages::failure(&tool.name, bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &shell.log_hint(tool)))
+    } else {
+        json_error(503, "python_down", reason)
     }
 }
 
@@ -215,8 +250,13 @@ pub fn handle(shell: &Arc<Shell>, tool: &Tool, request: Request<Vec<u8>>) -> Res
 /// **ツールのどの台本よりも先に**走らせるため(各ツールの `desktop.js` は読み込んだ時点で
 /// `window.__TAURI__` を見る)。
 pub fn inject(body: &[u8], shim: Option<&str>) -> Vec<u8> {
-    let Some(shim) = shim else { return body.to_vec() };
-    let tag = format!("<script>{shim}</script>");
+    match shim {
+        Some(shim) => inject_tag(body, &format!("<script>{shim}</script>")),
+        None => body.to_vec(),
+    }
+}
+
+pub fn inject_tag(body: &[u8], tag: &str) -> Vec<u8> {
     let lower: Vec<u8> = body.iter().take(4096).map(|b| b.to_ascii_lowercase()).collect();
     // `<head` のあとが `>` か空白のもの(`<header>` と取り違えない)
     let after = |needle: &[u8]| -> Option<usize> {

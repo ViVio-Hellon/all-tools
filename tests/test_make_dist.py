@@ -2,7 +2,7 @@
 
 - 配るものだけを写す(tests・src-tauri・__pycache__・.git は入れない)
 - 各ツールは、そのツールの make_dist の決まりのまま `tools\\<ツール>\\` へ
-- デスクトップ版の exe は、あれば 日報複合ツール.exe の名前で直下に入れる
+- exe は 日報複合ツール.exe の名前で直下に入れる。**無ければ作らない**(起動ファイルはどれも exe を呼ぶ)
 - 直下に何かを足したら、配るかどうかを決めさせる(一覧と食い違えば落ちる)
 - 版は親のフォルダーに入れ、作る物は版なし(既定は一式の隣の 日報複合_VER<版>\\日報複合ツール\\。
   zip の名前には版を入れるが、中の最上位は 日報複合ツール\\。ランチャーの「道を変えない」決まり)
@@ -59,13 +59,19 @@ class BuildTests(unittest.TestCase):
 
     def test_ショートカットを作るものが入り_配布メモに書く(self) -> None:
         self.assertTrue((self.out / "scripts" / "make_shortcuts.vbs").is_file())
+        for name in ("trial", "make_trial.py", "check_windows.py", "desktop_smoke.py"):
+            self.assertFalse((self.out / "scripts" / name).exists(), f"開発用のものを配っています: {name}")
         memo = (self.out / "配布メモ.txt").read_text(encoding="utf-8-sig")
         self.assertIn(r"scripts\make_shortcuts.vbs", memo)
+
+    def test_戻すときもフォルダーごとと書く(self) -> None:
+        memo = (self.out / "配布メモ.txt").read_text(encoding="utf-8-sig")
+        self.assertIn("前の版へ戻すときもフォルダーごと置き換える", memo)
 
     def test_exeは配る名前で直下に入る(self) -> None:
         self.assertEqual((self.out / make_dist.EXE_NAME).read_bytes(), b"MZ-fake")
         memo = (self.out / "配布メモ.txt").read_text(encoding="utf-8-sig")
-        self.assertIn("デスクトップ版を入れました", memo)
+        self.assertIn("exe を入れました", memo)
         self.assertIn("[看板] VER", memo)
         self.assertIn("\r\n", (self.out / "配布メモ.txt").read_bytes().decode("utf-8-sig"))
 
@@ -114,11 +120,15 @@ class RuleTests(unittest.TestCase):
             self.assertIn("日報複合ツール/sub/a.txt", names)
             self.assertEqual({n.split("/", 1)[0] for n in names}, {"日報複合ツール"})
 
-    def test_exeが無ければブラウザ版で動くと書く(self) -> None:
+    def test_exeが無ければ作らず_前に作ったものも消さない(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            out, lines = make_dist.build(Path(tmp) / "dist", exe=Path(tmp) / "無い.exe")
-            self.assertFalse((out / make_dist.EXE_NAME).exists())
-            self.assertIn("入っていません", "\n".join(lines))
+            out = Path(tmp) / "dist"
+            out.mkdir()
+            (out / "前の.txt").write_text("x", encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                make_dist.build(out, force=True, exe=Path(tmp) / "無い.exe")
+            self.assertIn(make_dist.EXE_NAME, str(caught.exception))
+            self.assertTrue((out / "前の.txt").exists())
 
     def test_一式の中には作らない_中身のある場所は作り直すと言われたときだけ(self) -> None:
         with self.assertRaises(SystemExit):
@@ -127,8 +137,11 @@ class RuleTests(unittest.TestCase):
             out = Path(tmp) / "dist"
             out.mkdir()
             (out / "前の.txt").write_text("x", encoding="utf-8")
-            with self.assertRaises(SystemExit):
-                make_dist.build(out)
+            exe = Path(tmp) / "AllTools.exe"
+            exe.write_bytes(b"MZ-fake")
+            with self.assertRaises(SystemExit) as caught:
+                make_dist.build(out, exe=exe)
+            self.assertIn("中身があります", str(caught.exception))
             self.assertTrue((out / "前の.txt").exists())
 
     def test_直下の一覧と食い違わない(self) -> None:
@@ -177,6 +190,13 @@ class _Delivered(unittest.TestCase):
     """
 
     @classmethod
+    def fake_exe(cls) -> Path:
+        """配る一式に入れる exe の代わり(この試験は Python を直に起こすので、中身は要らない)。"""
+        path = cls.tmp / "AllTools.exe"
+        path.write_bytes(b"MZ-fake")
+        return path
+
+    @classmethod
     def prepare(cls, source: Path) -> None:
         """写した一式(``source``)に、配る元で書き出した配布設定を置く。"""
         raise NotImplementedError
@@ -205,7 +225,7 @@ class _Delivered(unittest.TestCase):
             "inspection": str(share / "点検表"),
         }
         cls.prepare(source)
-        cls.dist, cls.lines = make_dist.build(cls.tmp / "配った一式", exe=cls.tmp / "無い.exe", root=source)
+        cls.dist, cls.lines = make_dist.build(cls.tmp / "配った一式", exe=cls.fake_exe(), root=source)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -761,7 +781,7 @@ class RedistributedTerminalTests(_FromSource):
         self.configure_source("2回目")
         again = self.export_all()
         self.assertTrue(again.get("ok"), again)
-        make_dist.build(self.dist, force=True, exe=self.tmp / "無い.exe", root=self.source)
+        make_dist.build(self.dist, force=True, exe=self.fake_exe(), root=self.source)
 
         second = self.values("2回目")
         expected = {tool: {k: (mine[tool] if self.CHANGED_HERE.get(tool) == k else v) for k, v in values.items()}

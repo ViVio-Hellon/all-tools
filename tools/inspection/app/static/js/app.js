@@ -94,6 +94,13 @@ window.addEventListener("message", async (event) => {
     catch { /* 親がもう居ない */ }
   };
   reply("alltools:before-close-ack");
+  if (data.silent) {                      // 外からの停止: 訊かずに置き、置けなかったものだけ答える
+    let left = [];
+    try { left = window.__remoteStopUnsaved(); }
+    catch (err) { left = ["書きかけを残せたか確かめられません"]; }
+    reply("alltools:before-close-done", { ok: !left.length, left });
+    return;
+  }
   let ok = true;
   try {
     const items = settings.unsaved();

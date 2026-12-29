@@ -14,7 +14,7 @@ import { api, tokenUrl } from "../api.js";
 import { openPage } from "../desktop.js";
 import { lineLabel } from "../line_label.js";
 import { toast, toastError } from "../toast.js";
-import { beforeLeave, go, noteKept, onSaved, pageSignal, refresh } from "../nav.js";
+import { beforeLeave, go, mayAsk, noteKept, onSaved, pageSignal, refresh } from "../nav.js";
 import { paintRibbon, showShiftMoved } from "../ribbon.js";
 import { paintOtherTerminal } from "../other_terminal.js";
 import { playKey } from "../sound.js";
@@ -2852,6 +2852,7 @@ async function keepTyped() {
   if (!unsaved() || !tabLock.mayEdit()) return true;
   const placed = await placeDraft();
   if (placed.ok) { noteKept(); return true; }
+  if (!mayAsk()) return false;
   // **直が変わっていた。** どちらへ入れるかを訊いてから移る(訊かずに移ると、
   // 打ちかけはどこにも置かれずに消えます)
   if (placed.crossed && await askShift(placed.crossed, { draft: true })) return true;

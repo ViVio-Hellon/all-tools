@@ -27,10 +27,11 @@ zip のファイル名には版が入りますが、zip の中の最上位のフ
 【中身】
 
     日報複合ツール\
-      日報複合ツール.exe          デスクトップ版(GitHub Actions の成果物 AllTools-windows の
-                              AllTools.exe。一式の直下に置いてあれば、この名前で入れる)
-      Start.vbs / start.bat / stop.bat   ブラウザ版(予備)
-      launcher_check.bat / launcher_stop.bat   業務ツール統合ランチャーの入口
+      日報複合ツール.exe          本体(窓・ブラウザ版・起動確認・停止のどれもこれが受け持つ。**必ず入れる**。
+                              GitHub Actions の成果物 AllTools-windows の AllTools.exe を
+                              一式の直下に置いてあれば、この名前で入れる)
+      Start.vbs / start.bat / stop.bat   ブラウザ版の起動・診断・停止(どれも exe を呼ぶだけ)
+      launcher_check.bat / launcher_stop.bat   業務ツール統合ランチャーの入口(同じく exe を呼ぶだけ)
       bridge.py start_app.py process_manager.py requirements.txt README.md
       config\ portal\ docs\ scripts\
       tools\<ツール>\         各ツール。**そのツールの make_dist が配るもの**を、そのツールの
@@ -78,7 +79,7 @@ INCLUDE: tuple[str, ...] = (
 #: 直下にあっても**配らないもの**(開発にしか使わない・作ったもの)。
 #: ``tools`` はツールごとに、そのツールの決まりで写す(下の ``TOOL_BUILDERS``)
 DEV_ONLY: tuple[str, ...] = (
-    "tests", "src-tauri", "crates", ".github", ".git", ".gitignore", ".gitattributes",
+    "tests", "src-tauri", "crates", "contract", ".github", ".git", ".gitignore", ".gitattributes",
     "__pycache__", "logs", "data", "tools",
 )
 
@@ -90,6 +91,8 @@ EXCLUDE_NAMES: tuple[str, ...] = (
     # その端末で書いたログと、Excel・Word で開いているあいだにできる一時ファイル
     # (点検表の data\ に点検表を置いて開いたまま作ると、~$点検表.xlsx が紛れる)
     "*.log", "~$*",
+    # 開発で使うもの(試しの一式を作る・Actions で確かめる)。現場には要らない
+    "make_trial.py", "trial", "check_windows.py", "desktop_smoke.py",
 )
 
 #: できたフォルダに**入っていてはいけない**もの(最後に確かめる)
@@ -274,15 +277,23 @@ def _build_tool(tool: dict, out: Path, *, with_settings: bool, root: Path) -> li
 
 def build(out: Path, *, with_settings: bool = True, force: bool = False,
           make_zip: bool = False, exe: Optional[Path] = None,
-          root: Path = ROOT) -> tuple[Path, list[str]]:
+          root: Path = ROOT, inside_ok: bool = False) -> tuple[Path, list[str]]:
     """配布用フォルダを作る。戻り値は (できたフォルダ, 画面に出す行)。
+
+    ``inside_ok`` は使い捨ての作業場所で作るとき(Actions の試しの一式)だけ。
 
     断るときは ``SystemExit``(理由の文つき)。
     """
     out = out.resolve()
-    if _inside(out, root):
+    if _inside(out, root) and not inside_ok:
         raise SystemExit(f"日報複合ツールのフォルダの中には作れません: {out}\n"
                          "(次に作るとき、前に作ったものまで写してしまいます)")
+    # exe が無い一式は起動も停止もできない(起動ファイルはどれも exe を呼ぶ)。作る前に断る
+    exe = exe if exe is not None else find_exe(root)
+    if exe is None or not exe.is_file():
+        raise SystemExit(f"{EXE_NAME} がありません{f'({exe})' if exe else ''}。GitHub Actions の"
+                         "「デスクトップ版(Windows)」で作った AllTools.exe を一式の直下に置くか、"
+                         "--exe で場所を指定してから作り直してください。")
     if out.exists() and any(out.iterdir()):
         if not force:
             raise SystemExit(f"{out} はもうあって、中身があります。\n"
@@ -316,15 +327,9 @@ def build(out: Path, *, with_settings: bool = True, force: bool = False,
         lines.append(f"大設定の{SETTINGS}は入れていません(共有の DB の置き場所・管理者パスワードは既定。"
                      "変えて配るときは、大設定の「配布設定を書き出す」のあと作り直してください)")
 
-    # デスクトップ版の exe(あれば)。一式の直下に置く決まり(bridge.py・config と同じ所)
-    exe = exe if exe is not None else find_exe(root)
-    if exe is not None and exe.is_file():
-        shutil.copy2(exe, out / EXE_NAME)
-        lines.append(f"デスクトップ版を入れました: {EXE_NAME}(元: {exe.name})")
-    else:
-        lines.append(f"デスクトップ版({EXE_NAME})は入っていません。GitHub Actions の"
-                     "「デスクトップ版(Windows)」で作った AllTools.exe を一式の直下に置いてから"
-                     "作り直してください(無くてもブラウザ版の Start.vbs で動きます)。")
+    # 一式の直下に置く決まり(bridge.py・config と同じ所)
+    shutil.copy2(exe, out / EXE_NAME)
+    lines.append(f"exe を入れました: {EXE_NAME}(元: {exe.name})")
 
     # 各ツール(そのツールの決まりで写す)
     try:
@@ -381,11 +386,13 @@ def _memo(lines: list[str], root: Path) -> str:
         f"  1. 共有の決まった場所の {display_name(root)}\\ に中身ごと上書きする",
         "     (フォルダー名を変えない・版の付いた名前で置かない。業務ツール統合ランチャーは",
         f"     決まった場所の {display_name(root)}\\ を起動するため。上書きする前に、",
+        "     全部の PC で日報複合ツールを終わらせておく。前の版へ戻すときもフォルダーごと置き換える。",
+        "     exe だけ・bat だけを別の版と混ぜると、起動や停止ができなくなる。",
         "     各ツールの 配布設定 フォルダを残すかどうかを先に決める)",
         "  2. Python 3.9 以降と、Flask・waitress が入っているか確かめる",
         "     (入っていなければ: python -m pip install -r requirements.txt)",
-        f"  3. {EXE_NAME} で起動する(デスクトップ版。ポートを使いません)。",
-        "     exe が無いとき・動かないときは Start.vbs(ブラウザ版)で起動できます。",
+        f"  3. {EXE_NAME} で起動する(窓で開く。ポートを使いません)。",
+        "     窓が使えない PC では Start.vbs(ブラウザ版)で起動できます(これも同じ exe を使います)。",
         "     ブラウザ版とデスクトップ版は同時には動きません(後から開いたほうが止まります)",
         "     ショートカットは scripts\\make_shortcuts.vbs をダブルクリックすると、このフォルダに",
         "     (ブラウザ版)・(デスクトップ版) の2つができます(フォルダを移したら、もう一度押す)",

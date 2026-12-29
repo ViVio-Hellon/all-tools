@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::{json, Value};
 use tauri::{DragDropEvent, State};
 
-use crate::shell::Shell;
+use alltools_core::shell::Shell;
 
 /// 渡す大きさの上限(看板の受け取りと同じ。Access の上限 2GB より手前)
 pub const LIMIT_BYTES: u64 = 1024 * 1024 * 1024;

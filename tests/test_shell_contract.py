@@ -17,10 +17,12 @@ from portal import app_config, catalog as catalog_mod, instance_guard
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST = ROOT / "src-tauri" / "src"
+CORE = ROOT / "src-tauri" / "core" / "src"      # 窓を使わない側(ブラウザ版・起動確認・停止)
 
 
 def rust(name: str) -> str:
-    return (RUST / name).read_text(encoding="utf-8")
+    path = RUST / name if (RUST / name).is_file() else CORE / name
+    return path.read_text(encoding="utf-8")
 
 
 class CatalogTests(unittest.TestCase):

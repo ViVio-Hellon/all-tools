@@ -1,7 +1,8 @@
-//! 外枠が持っている状態(全ツールの Python・窓・終わり方)。
+//! 外枠が持っている状態(全ツールの Python・画面・終わり方)。
 //!
-//! `relay.rs`(画面の要求)・`services.rs`(画面からの頼まれごと)・`closing.rs`(終わり方)が
-//! これを共有する。
+//! `relay.rs`(画面の要求)・`stopping.rs`(止め方)と、窓の側の `services.rs`(画面からの
+//! 頼まれごと)・`closing.rs`(× の終わり方)がこれを共有する。窓そのものは知らない ──
+//! 窓への頼みは、窓の側が差し込む [`Hands`] を通す(ブラウザ版には無い)。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,10 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use tauri::{AppHandle, Manager};
-
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
+use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
 /// 外枠の exe の名前(案内に出す)
@@ -74,15 +74,57 @@ pub(crate) fn wait_prepared_with(rx: &Receiver<Prepared>, limit: Duration, after
     }
 }
 
+/// どこに画面を出しているか
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    /// 窓(独自の宛先。ポートは開かない)
+    Window,
+    /// ブラウザ。ツールの名前 → 待ち受けている番号(127.0.0.1)
+    Browser(HashMap<String, u16>),
+}
+
+impl View {
+    pub fn mode(&self) -> &'static str {
+        match self {
+            View::Window => "desktop",
+            View::Browser(_) => "browser",
+        }
+    }
+
+    pub fn port(&self, id: &str) -> Option<u16> {
+        match self {
+            View::Window => None,
+            View::Browser(ports) => ports.get(id).copied(),
+        }
+    }
+}
+
+type Say = Box<dyn Fn(&str) + Send + Sync>;
+
+/// 窓の側にしかできないこと(ブラウザ版では差し込まない)
+pub struct Hands {
+    /// 大きなタブの画面へ JS を渡す
+    pub tell_shell: Say,
+    /// そのツールの帳票などの窓を全部閉じる
+    pub close_windows_of: Say,
+}
+
 pub struct Shell {
     pub root: PathBuf,
     pub catalog: Catalog,
+    pub view: View,
+    /// 開いている画面と、止める前に打ちかけを置いてもらうやりとり
+    pub screens: Screens,
     bridges: HashMap<String, Arc<Bridge>>,
-    app: OnceLock<AppHandle>,
+    hands: OnceLock<Hands>,
     /// 終わり方の途中か(× を何度押しても、確認は1つだけ)
     pub closing: AtomicBool,
     /// 全部の Python を終えているところ(標準入力を閉じた入口が「落ちた」に見えても起こし直さない)
     exiting: AtomicBool,
+    /// 終わると決めた(画面からの書き込みをもう受けない)
+    leaving: AtomicBool,
+    /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口の Python が教える)
+    first_contact_min: AtomicU64,
     /// 管理者以外停止で、確認なしに閉じているところ([`crate::closing::force_close`]。1度だけ)
     pub remote_stopping: AtomicBool,
     /// 帳票などの窓に付ける番号
@@ -96,14 +138,24 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(root: PathBuf, catalog: Catalog, demo: bool) -> Arc<Self> {
+    pub fn new(root: PathBuf, catalog: Catalog, demo: bool, view: View) -> Arc<Self> {
+        let urls: serde_json::Map<String, serde_json::Value> = catalog
+            .tools
+            .iter()
+            .filter_map(|t| Some((t.id.clone(), format!("http://127.0.0.1:{}/", view.port(&t.id)?).into())))
+            .collect();
         let mut bridges = HashMap::new();
         for tool in catalog.all() {
             let mut env = vec![
                 ("ALLTOOLS_SHELL".to_string(), "1".to_string()),
                 ("ALLTOOLS_TOOL".to_string(), tool.id.clone()),
                 ("ALLTOOLS_ROOT".to_string(), root.display().to_string()),
+                // 上の ALLTOOLS_SHELL は「標準入出力で中継している」、こちらは「窓かブラウザか」
+                ("ALLTOOLS_VIEW".to_string(), view.mode().to_string()),
             ];
+            if tool.is_portal() && !urls.is_empty() {
+                env.push(("ALLTOOLS_TOOL_URLS".to_string(), serde_json::Value::Object(urls.clone()).to_string()));
+            }
             if let Some(name) = &tool.demo_env {
                 env.push((name.clone(), if demo { "1" } else { "0" }.to_string()));
             }
@@ -121,10 +173,14 @@ impl Shell {
         Arc::new(Self {
             root,
             catalog,
+            view,
+            screens: Screens::default(),
             bridges,
-            app: OnceLock::new(),
+            hands: OnceLock::new(),
             closing: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
+            first_contact_min: AtomicU64::new(5),
             remote_stopping: AtomicBool::new(false),
             windows: AtomicU64::new(1),
             shim: Mutex::new(None),
@@ -227,12 +283,30 @@ impl Shell {
         self.exiting.load(Ordering::SeqCst)
     }
 
-    pub fn set_app(&self, app: AppHandle) {
-        let _ = self.app.set(app);
+    /// もう起こし直さない(標準入力を閉じた入口が「落ちた」に見えても)
+    pub fn set_exiting(&self) {
+        self.closing.store(true, Ordering::SeqCst); // 各ツールの「終了してよい」で、×の終わり方を始めない
+        self.exiting.store(true, Ordering::SeqCst);
     }
 
-    pub fn app(&self) -> Option<&AppHandle> {
-        self.app.get()
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst)
+    }
+
+    pub fn set_leaving(&self, on: bool) {
+        self.leaving.store(on, Ordering::SeqCst);
+    }
+
+    pub fn first_contact(&self) -> Duration {
+        Duration::from_secs(60 * self.first_contact_min.load(Ordering::SeqCst))
+    }
+
+    pub fn set_first_contact_min(&self, min: u64) {
+        self.first_contact_min.store(min.max(1), Ordering::SeqCst);
+    }
+
+    pub fn set_hands(&self, hands: Hands) {
+        let _ = self.hands.set(hands);
     }
 
     pub fn bridge(&self, id: &str) -> Option<&Arc<Bridge>> {
@@ -252,21 +326,18 @@ impl Shell {
         self.windows.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// 大きなタブの画面へ JS を渡す(そのツールのタブを読み直す・状態を知らせる)
+    /// 大きなタブの画面へ JS を渡す(そのツールのタブを読み直す・状態を知らせる)。
+    /// ブラウザ版では何もしない(画面が自分で様子を訊きに来る)
     pub fn tell_shell(&self, js: &str) {
-        if let Some(window) = self.app().and_then(|a| a.get_webview_window("main")) {
-            let _ = window.eval(js);
+        if let Some(hands) = self.hands.get() {
+            (hands.tell_shell)(js);
         }
     }
 
     /// そのツールの帳票などの窓を全部閉じる(立て直しのとき。ほかのツールの窓には触らない)
     pub fn close_windows_of(&self, tool: &str) {
-        let Some(app) = self.app() else { return };
-        let prefix = format!("report-{tool}-");
-        for (label, window) in app.webview_windows() {
-            if label.starts_with(&prefix) {
-                let _ = window.destroy();
-            }
+        if let Some(hands) = self.hands.get() {
+            (hands.close_windows_of)(tool);
         }
     }
 
@@ -334,6 +405,11 @@ impl Shell {
 
     /// 全部の Python を終える(並べて待つ。いちばん長いツールの分だけ掛かる)
     pub fn shutdown_all(&self) {
+        self.shutdown_all_within(Duration::MAX);
+    }
+
+    /// 同じ。1つのツールを待つ上限を短くできる(`--stop --force`)
+    pub fn shutdown_all_within(&self, most: Duration) {
         self.exiting.store(true, Ordering::SeqCst);
         let handles: Vec<_> = self
             .all_bridges()
@@ -341,7 +417,7 @@ impl Shell {
             .filter(|(_, b)| b.launched())
             .map(|(_, bridge)| {
                 thread::spawn(move || {
-                    let grace = bridge.exit_grace();
+                    let grace = bridge.exit_grace().min(most);
                     bridge.shutdown(grace);
                 })
             })

@@ -51,6 +51,9 @@ def bind_db(case: unittest.TestCase, conn: Optional[sqlite3.Connection] = None,
     **戻すのはここが約束する。** ``case.addCleanup`` に閉じるところまで
     積むので、呼ぶ側は受け取った接続を使うだけでよい。
     """
+    # 画面が覚える値(書きかけなど)はこの端末のファイルにある。前の試験の書きかけを持ち越さない
+    from calendar_app import app_config
+    (app_config.local_dir("data") / "ui_memory.json").unlink(missing_ok=True)
     from app import routes
 
     # **ルートのモジュールは、差し替える前に読み込んでおく。** 初めての読み込みが

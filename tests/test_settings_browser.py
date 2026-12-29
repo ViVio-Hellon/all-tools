@@ -340,6 +340,7 @@ class RowDialogTests(SettingsCase):
         page.click("#tab-settings")
         self.wait_until(page, lambda: self.held, "読み直し")
         self.hold_answered = ()
+        page.wait_for_timeout(200)              # 切り替えた直後のクリックは、前のタブの枠(別の宛先)に届くことがある
         self.open_row(page)
         page.fill("#row-pc", "P2")
         page.check("#row-tabs input[value=kanban]")

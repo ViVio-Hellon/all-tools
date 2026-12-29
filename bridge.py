@@ -42,6 +42,8 @@ WORKERS = 6
 #: 管理者以外停止で外枠に「確認なしで閉じて」と頼んでから、閉じなければ頼み直すまで(秒)
 REMOTE_STOP_FALLBACK_SEC = 30.0
 TOKEN_ENV = "ALLTOOLS_TOKEN"
+#: 外枠がどちらで動いているか(`desktop` = 窓 / `browser` = ブラウザ版)。言わなければ窓
+VIEW_ENV = "ALLTOOLS_VIEW"
 MIN_PYTHON = (3, 9)
 
 
@@ -50,23 +52,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     writer = bridge_proto.FrameWriter(proto)
     reader = sys.stdin.buffer
 
-    def fatal(message: str, hint: str) -> int:
+    def fatal(message: str, hint: str, code: str = "internal") -> int:
         try:
             from portal.logging_utils import log_dir
             where = str(log_dir())
         except Exception:                         # noqa: BLE001 - 失敗の報告で失敗しない
             where = ""
-        writer.event("fatal", message=message, hint=hint, log_dir=where)
+        writer.event("fatal", message=message, hint=hint, log_dir=where, code=code)
         return 1
 
     if sys.version_info < MIN_PYTHON:
         return fatal(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} 以上が必要です(いまは {sys.version.split()[0]})",
-                     "https://www.python.org/downloads/ から新しい Python を入れてください。")
+                     "https://www.python.org/downloads/ から新しい Python を入れてください。", "config_error")
     import importlib.util
 
     if importlib.util.find_spec("flask") is None:
         return fatal("必要なパッケージが入っていません: Flask",
-                     "コマンドプロンプトで次を実行してください:\n    python -m pip install -r requirements.txt")
+                     "コマンドプロンプトで次を実行してください:\n    python -m pip install -r requirements.txt", "config_error")
     try:
         # **受け付けを始める前に、この(主)スレッドで読み込み終えておく**
         # (2つのスレッドが werkzeug を同時に読み始めると、読みかけを掴んで落ちる)
@@ -86,8 +88,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         blocked = stop_mode.startup_block()
         if blocked:
             head, _, rest = blocked.partition("\n")
-            return fatal(head, rest.strip())
-        app = web.create_app(token=os.environ.get(TOKEN_ENV, ""), bridge=True)
+            return fatal(head, rest.strip(), "config_error")
+        view = "browser" if os.environ.get(VIEW_ENV) == "browser" else "desktop"
+        app = web.create_app(token=os.environ.get(TOKEN_ENV, ""), bridge=True, view=view)
     except Exception as exc:                      # noqa: BLE001 - 理由を外枠へ渡す
         return fatal(f"入口を組み立てられませんでした: {exc}", "ログを確認してください。")
 
@@ -119,7 +122,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         retry.start()
 
     # 管理者以外停止のお願いを見張る(各ツールが止めてよいと答える・期限で、まとめて閉じる)
-    stop_mode.install(close_for_remote_stop, desktop=True)
+    stop_mode.install(close_for_remote_stop, desktop=view == "desktop")
     # タブ表示権限を裏で読み直しておく(画面を待たせない)
     store.sync_in_background()
     pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="portal")

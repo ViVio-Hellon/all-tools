@@ -20,6 +20,9 @@ const tauri = window.__TAURI__;
 /** デスクトップ版で動いているか。 */
 export const isDesktop = Boolean(tauri && tauri.core && tauri.core.invoke);
 
+/** 外枠(exe)の中で動いているか(窓でもブラウザ版でも)。モードをその場で切り替えられる。 */
+export const isHosted = isDesktop || Boolean(window.APP && window.APP.hosted);
+
 function invoke(cmd, args, options) {
   return tauri.core.invoke(cmd, args, options);
 }
@@ -146,8 +149,14 @@ export function pickPath(kind, { start = '', title = '', extensions = [] } = {})
 // 立て直し(モードの切り替え)
 // ------------------------------------------------------------------
 /** Python だけを立て直す。前の Python は最後の書き戻しを済ませてから終わる。 */
-export function restartApp() {
-  return invoke('restart_app');
+export async function restartApp() {
+  if (isDesktop) return invoke('restart_app');
+  // ブラウザ版: 外枠に頼み、この画面を読み直す(外枠の「起動しています」の画面から新しいモードへ移る)
+  const res = await fetch('/__alltools__/restart', {
+    method: 'POST', headers: { 'X-Tool-Token': window.APP.token } });
+  if (!res.ok) throw new Error('開き直せませんでした。日報複合ツールを一度終了し、開き直してください');
+  location.href = '/';
+  return undefined;
 }
 
 /**

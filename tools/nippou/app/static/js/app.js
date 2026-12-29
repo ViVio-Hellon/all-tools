@@ -277,6 +277,16 @@ window.addEventListener("message", async (event) => {
     catch (err) { /* 親がもう居ない */ }
   };
   reply("alltools:before-close-ack");
+  if (data.silent) {                      // 外からの停止: 訊かずに置き、置けなかったものだけ答える
+    let left = [];
+    try { 
+      if (!(await nav.closing({ quiet: true }))) left.push("日報入力の打ちかけ");
+      left = left.concat(window.__remoteStopUnsaved());
+     }
+    catch (err) { left = ["書きかけを残せたか確かめられません"]; }
+    reply("alltools:before-close-done", { ok: !left.length, left });
+    return;
+  }
   let ok = true;
   try { ok = await nav.closing(); } catch (err) { ok = true; }
   // 日報入力のほか(VC計算・梱包資材・設定)は、出る前の確かめを持ちません。

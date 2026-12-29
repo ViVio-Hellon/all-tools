@@ -1,0 +1,24 @@
+# 外枠のうち、窓(Tauri)と関係の無い部分。Linux でも `cargo test` で確かめられる。
+# 起動・停止・状態(連携契約 v1)、各ツールの Python(bridge.py)との通り道、要求の振り分け(窓・Axum)
+[package]
+name = "alltools-core"
+version = "1.6.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "alltools_core"
+doctest = false
+
+# 窓を持たない同じ入口(ブラウザ版・--status・--stop)。Linux の通し試験で使う。配らない
+[[bin]]
+name = "alltools-headless"
+path = "src/bin/alltools_headless.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+open = { version = "5", features = ["shellexecute-on-windows"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+url = "2"

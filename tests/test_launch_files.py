@@ -50,12 +50,11 @@ class ContentTests(unittest.TestCase):
     def text(self, name: str) -> str:
         return (ROOT / name).read_bytes().decode("cp932")
 
-    def test_Start_vbsはpythonwでstart_appを絶対パスで起こす(self) -> None:
+    def test_Start_vbsはexeをブラウザ版で起こし_待たずに戻る(self) -> None:
         text = self.text("Start.vbs")
-        self.assertIn('fso.BuildPath(here, "start_app.py")', text)
-        self.assertIn('cmd = "pythonw " & Chr(34) & script & Chr(34)', text)
-        self.assertIn("shell.Run cmd, 0, False", text)
-        self.assertIn("日報複合ツール.exe", text, "ふだんは exe を使うと書く")
+        self.assertIn('fso.BuildPath(here, "日報複合ツール.exe")', text)
+        self.assertIn('shell.Run Chr(34) & exe & Chr(34) & " --browser", 1, False', text)
+        self.assertIn("見つかりません", text, "このファイルだけを写した PC で理由を出す")
 
     def test_ショートカットはツールのフォルダにStart_vbsとexeを指して作る(self) -> None:
         """配った先で1回押す。scripts の1つ上に (ブラウザ版)・(デスクトップ版) の2つ。"""
@@ -78,30 +77,49 @@ class ContentTests(unittest.TestCase):
         self.assertIn(f'EXE_NAMES = Array("{make_dist.EXE_NAME}"', text)
 
     def test_ランチャーの入口(self) -> None:
-        """業務ツール統合ランチャー 1.7 の入口。繰り返し・隠れて呼ばれるので pause を置かない。"""
-        check = self.text("launcher_check.bat")
-        stop = self.text("launcher_stop.bat")
-        self.assertIn("python process_manager.py --check", check)
-        self.assertIn("python process_manager.py --launcher %*", stop, "--force を渡す")
-        for text in (check, stop):
-            self.assertNotRegex(text, r"(?mi)^\s*pause\b")
-            self.assertIn('endlocal & exit /b %code%', text, "終了コードをそのまま返す")
+        """業務ツール統合ランチャーの入口。繰り返し・隠れて呼ばれるので pause も質問も置かない(連携契約 v1 §8)。"""
+        for name, args in (("launcher_check.bat", "--status --text"), ("launcher_stop.bat", "--stop %*")):
+            with self.subTest(name=name):
+                text = self.text(name)
+                self.assertIn(f'start "" /b /wait "%EXE%" {args}\r\nexit /b %errorlevel%', text,
+                              "終了を待ち、終了コードをそのまま返す")
+                self.assertNotRegex(text, r"(?mi)^\s*(pause|set /p)\b")
 
-    def test_stop_batは戻り値をそのまま返す(self) -> None:
-        """0 止めた・動いていない / 3 処理中 / 1 そのほか(デスクトップ版・Python が無い)。
-        docs/ランチャー連携.md。決まりの全体は test_stop_entries.py。"""
-        text = self.text("stop.bat")
-        self.assertIn('set "code=%errorlevel%"', text)
-        self.assertIn("endlocal & exit /b %code%", text)
-        self.assertNotIn("exit /b 3", text, "3 は処理中(Python が無いのは 1)")
-        self.assertIn("exit /b 1", text)
-
-    def test_呼ぶファイルがある(self) -> None:
-        self.assertIn("python start_app.py --check", self.text("start.bat"))
-        self.assertIn("python start_app.py %*", self.text("start.bat"))
-        self.assertIn("python process_manager.py %*", self.text("stop.bat"))
+    def test_どの起動ファイルもexeだけを呼ぶ(self) -> None:
+        """Python を直に起こす道が残ると、窓とブラウザ版の取り合いの決まりが2つになる。"""
+        for name in ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
+            with self.subTest(name=name):
+                code = "\n".join(line for line in self.text(name).splitlines()
+                                 if not re.match(r"(?i)\s*(rem\b|')", line))
+                self.assertNotRegex(code, r"(?i)pythonw?\b|\.py\b")
+                self.assertIn("日報複合ツール.exe", code)
+                self.assertIn("AllTools.exe", code, "日本語 Windows 以外で使う英字の名前")
         for name in ("start_app.py", "process_manager.py", "bridge.py", "scripts/make_dist.py"):
             self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_exeが知っている引数だけを渡す(self) -> None:
+        cli = (ROOT / "src-tauri" / "core" / "src" / "cli.rs").read_text(encoding="utf-8")
+        known = set(re.findall(r'"(--[a-z-]+|/nopause)"', cli[cli.index("const KNOWN"):cli.index("];", cli.index("const KNOWN"))]))
+        for name in ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
+            for line in self.text(name).splitlines():
+                if "%EXE%" in line and line.startswith("start ") or line.startswith("shell.Run"):
+                    self.assertLessEqual(set(re.findall(r"--[a-z-]+", line)), known, f"{name}: {line}")
+
+    def test_stop_batは止めないとき理由を見せて聞く(self) -> None:
+        """0 止めた / 3 止めなかった / 1 失敗。人が居るときだけ聞き、Y のときだけ強制。"""
+        text = self.text("stop.bat")
+        self.assertIn('start "" /b /wait "%EXE%" --stop %*\r\nset "CODE=%errorlevel%"', text)
+        asked = text.index("set /p")
+        self.assertLess(text.index('if "%NOPAUSE%"=="1" goto :end'), asked, "ランチャーからは聞かない")
+        self.assertLess(text.index("--can-ask"), asked, "キーを押せない所では聞かない")
+        self.assertLess(asked, text.index('if /i not "%ANSWER%"=="Y" goto :end'), "Enter だけなら止めない")
+        self.assertLess(text.index('if /i not "%ANSWER%"=="Y"'), text.index("--stop --force"))
+        self.assertIn('if "%STOP_NOPAUSE%"=="1" set "NOPAUSE=1"', text)
+        self.assertIn("endlocal & exit /b %CODE%", text)
+
+    def test_start_batは確かめてからブラウザ版を開く(self) -> None:
+        text = self.text("start.bat")
+        self.assertLess(text.index('"%EXE%" --check'), text.index('"%EXE%" --browser --console %*'))
 
     def test_ログの場所は手元の領域の名前と同じ(self) -> None:
         import json

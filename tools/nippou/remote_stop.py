@@ -1355,6 +1355,16 @@ def leave() -> None:
         _watcher.leave()
 
 
+def keep_for_force() -> str:
+    """外から**強制で**止める前に: お願いを受けている途中なら控えを残す。残せなければその理由(残せたら空)。
+
+    お願いを受けていない・もう控えを書いて止めると決めたあとなら、残すものは無い。
+    """
+    if _watcher is None or _watcher.request is None or _watcher.decided:
+        return ""
+    return "" if _watcher._can_force() else Watcher.KEEP_FAILED
+
+
 def screen_state() -> Optional[dict]:
     return _watcher.screen_state() if _watcher is not None else None
 

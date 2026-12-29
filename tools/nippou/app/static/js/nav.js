@@ -92,10 +92,16 @@ export function unsavedHere() {
 let kept = false;
 export function noteKept() { kept = true; }
 
+// 外からの停止(だれも画面の前に居ないかもしれない)では訊かない。置けなければ「置けない」と答える
+let asking = true;
+export function mayAsk() { return asking; }
+
 /** 閉じる・止める前の `leaving()`。置いた打ちかけがあれば、次に開いたときに知らせる印を残す */
-export async function closing() {
+export async function closing({ quiet = false } = {}) {
   kept = false;
-  const ok = await leaving();
+  asking = !quiet;
+  let ok;
+  try { ok = await leaving(); } finally { asking = true; }
   if (ok && kept) {
     uiMemory.setItem("nippou.entry.kept", "1");
     await uiMemory.settled();

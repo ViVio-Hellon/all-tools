@@ -10,11 +10,11 @@
           (ツールの画面に差し込んだ台本が、大きなタブの画面へ知らせた証拠。
            外枠(Rust)→ ツールの Python → 外枠 → 枠 → 大きなタブの画面 → 入口の Python が1周した)
     3. **どのプロセスもポートで待ち受けていない**(exe・5つの Python・WebView の子プロセス)
-    4. ブラウザ版は起動しない(後から開いたほうが止まる): 日報複合ツールのブラウザ版と、
-       各ツールのブラウザ版(tools/<ツール>/start_app.py)
-    5. **業務ツール統合ランチャーの入口**: 起動確認(`process_manager.py --check`、launcher_check.bat)が
-       「使える」と答え、終了の入口(`--launcher`、launcher_stop.bat)が窓に「閉じて」と頼む
-       (× と同じ流れ)と、exe が自分で終わる。そのあと起動確認は「動いていない」
+    4. ブラウザ版は起動しない(後から開いたほうが止まる): 同じ exe の `--browser`、前の版の Python の
+       ブラウザ版(start_app.py)、各ツールのブラウザ版(tools/<ツール>/start_app.py)
+    5. **業務ツール統合ランチャーの入口**: 起動確認(`--status`、launcher_check.bat)が
+       「使える」と答え、終了の入口(`--stop`、launcher_stop.bat)で exe が自分で終わる。
+       そのあと起動確認は「動いていない」
     6. exe が終わると Python も終わる(取り残さない)
 
 使い方:
@@ -216,7 +216,7 @@ def make_work(work: Path) -> dict[str, str]:
         "CALENDAR_PC_NAME": "SMOKE-PC",
         "INSPECTION_LOCAL_DIR": str(work / "inspection" / "local"),
         "INSPECTION_DISTRIBUTION_DIR": str(work / "inspection" / "配布設定"),
-        "PYTHONIOENCODING": "utf-8",
+        "PYTHONIOENCODING": "utf-8", "ALLTOOLS_QUIET": "1",
     }
     if os.environ.get("SMOKE_PYTHON"):
         env["ALLTOOLS_PYTHON"] = os.environ["SMOKE_PYTHON"]
@@ -239,6 +239,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=240)
     args = parser.parse_args()
 
+    exe = args.exe
     work = Path(tempfile.mkdtemp(prefix="alltools_smoke_"))
     env = dict(os.environ, **make_work(work))
     ok = True
@@ -306,11 +307,22 @@ def main() -> int:
                else f"待ち受けているプロセスがあります: {ports}")
 
         # ---- 4: ブラウザ版は起動しない(後から開いたほうが止まる) ----
+        def entry(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([str(Path(exe).resolve()), *args], env=env, cwd=str(ROOT), capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=90)
+
+        def last_line(done: subprocess.CompletedProcess) -> str:
+            lines = [line for line in done.stdout.splitlines() if line.strip()]
+            return lines[-1] if lines else ""
+
+        other = entry("--browser", "--launcher-protocol", "1")
+        result(other.returncode != 0 and "already_running_other_mode" in other.stdout,
+               f"同じ exe のブラウザ版は起動しません: {last_line(other)}")
         done = subprocess.run([sys.executable, str(ROOT / "start_app.py"), "--no-browser"],
                               env=env, cwd=str(ROOT), capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120)
         result(done.returncode != 0 and "デスクトップ版" in done.stdout + done.stderr,
-               "日報複合ツールのブラウザ版は起動しません(デスクトップ版が動いている)")
+               "前の版の Python のブラウザ版も起動しません(デスクトップ版が動いている)")
         for tool, title in TABS.items():
             tool_dir = ROOT / "tools" / tool
             done = subprocess.run([sys.executable, str(tool_dir / "start_app.py"), "--no-browser"],
@@ -321,30 +333,16 @@ def main() -> int:
                    + ("" if "日報複合ツールの窓" in said else f": {said[-300:]}"))
 
         # ---- 5: ランチャーの入口(起動確認・終了。窓の × と同じ流れで閉じる) ----
-        def entry(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run([sys.executable, str(ROOT / "process_manager.py"), *args],
-                                  env=env, cwd=str(ROOT), capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=60)
-
-        def last_line(done: subprocess.CompletedProcess) -> str:
-            lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
-            return lines[-1] if lines else ""
-
-        checked = entry("--check")
+        checked = entry("--status", "--text")
         result(checked.returncode == 0,
                f"ランチャーの起動確認: 使える(終了コード {checked.returncode}: {last_line(checked)})")
-        if checked.returncode != 0 and WINDOWS:
-            sys.path.insert(0, str(ROOT))
-            from portal import desktop_window, instance_guard
-            print("--- 日報複合ツールの exe の窓(窓, 題名, 持ち主がいるか, 見えているか):",
-                  desktop_window.exe_windows(instance_guard.DESKTOP_EXES), flush=True)
         others = [pid for pid in tree if pid != app.pid]
         # 止める前の名前を覚えておく。**終わったプロセスの番号は、Windows がすぐ別のプロセスに
         # 使い回す**(Windows の CI で、私たちの子が終わったあとの番号を svchost.exe が使っていて
         # 「残った」と言った)。最後に名前が変わっていれば、それは別のプロセス
         names_then = {pid: image_name(pid) for pid in others}
         began = time.monotonic()
-        stopped = entry("--launcher")
+        stopped = entry("--stop")
         try:
             app.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -354,7 +352,7 @@ def main() -> int:
                f"ランチャーの終了の入口で窓が閉じました({time.monotonic() - began:.1f}秒・終了コード "
                f"{stopped.returncode}: {last_line(stopped)}・exe の終了コード {app.poll()})")
         if closed:
-            after = entry("--check")
+            after = entry("--status", "--text")
             result(after.returncode == 1, f"閉じたあとの起動確認: 動いていない(終了コード {after.returncode})")
 
         # ---- 6: exe が終わると Python も終わる ----

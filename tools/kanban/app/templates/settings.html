@@ -81,10 +81,10 @@
 <div class="panel" id="panel-device" role="tabpanel" aria-labelledby="tab-device">
 <section class="card">
   <h2>この端末</h2>
-  {% if desktop %}
+  {% if hosted %}
   <p class="card__note">
     モードを変えると、開ける画面と押せるボタンが入れ替わります。
-    <b>デスクトップ版は、その場で切り替えられます</b>(窓はそのままで、
+    <b>その場で切り替えられます</b>(窓はそのままで、
     共有DBへの書き戻しを済ませてから新しいモードで開き直します)。
   </p>
   {% else %}
@@ -107,7 +107,7 @@
       {% for m in state.modes %}
       <option value="{{ m.key }}" {% if m.current %}selected{% endif %}
               {% if not m.allowed and not m.current %}disabled{% endif %}>
-        {{ m.label }}{% if not desktop %}(ポート {{ m.port }}){% endif %}{% if not m.allowed %}(権限なし){% endif %}
+        {{ m.label }}{% if not hosted %}(ポート {{ m.port }}){% endif %}{% if not m.allowed %}(権限なし){% endif %}
       </option>
       {% endfor %}
     </select>

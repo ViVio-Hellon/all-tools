@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -212,3 +213,24 @@ def screen_memory():
     from . import ui_memory
 
     return ui_memory.Memory(lambda: local_dir("data"), ("alltools.lastTab",))
+
+
+def lost_screen_values(urls: str) -> bool:
+    """ブラウザ版の宛先が変わって、前に選んだ見た目と書きかけを引き取れなかった端末か(知らせるのは1回だけ)。
+
+    1.5.139 を通った端末は `ui_memory.json` に移してある。通らずに exe のブラウザ版(ポートが毎回変わる。
+    `urls` = 外枠が渡す宛先)へ替えた端末は、元の宛先に残ったまま読めない。前から使っていたかは入口の
+    記録の始まりで見る。窓(デスクトップ版)は宛先が変わらないので、開いたときに引き取れる。
+    """
+    if not urls or screen_memory().path().exists():
+        return False
+    limit = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 300))
+    for path in (local_root() / "logs").glob("portal_*.log"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                first = fh.readline(19)
+        except OSError:
+            continue
+        if first[:2] == "20" and first < limit:
+            return True
+    return False

@@ -174,6 +174,28 @@ class CloseAskTests(ShellBrowserCase):
         page.wait_for_function("document.getElementById('toasts').textContent.includes('閉じるのをやめました')")
         self.assertFalse(page.is_visible("#ended"))
 
+    def test_静かに頼まれたら訊かずに_残せなかったものをまとめて返す(self) -> None:
+        """exe の `--stop`。`/api/close-ask` は exe が答えるので、ここでは答えを差し替える。"""
+        import json
+
+        self.tool_script["kanban"] = """
+            window.__alltoolsHandlesClose = true;
+            window.addEventListener("message", (e) => {
+              const d = e.data || {};
+              if (d.type !== "alltools:before-close") return;
+              parent.postMessage({ type: "alltools:before-close-ack", seq: d.seq }, e.origin);
+              parent.postMessage({ type: "alltools:before-close-done", seq: d.seq, ok: !d.silent,
+                                   left: d.silent ? ["コメントの書きかけ 1 件"] : [] }, e.origin);
+            });"""
+        page = self.open_shell(first="kanban")
+        self.tool_frame(page, "kanban")
+        self.ctx.route("**/api/close-ask*", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps({"seq": 9, "silent": True})))
+        self.wait_until(page, lambda: any(b.get("seq") == 9 for b in self.posts("/api/close-answer")), "返事")
+        body = next(b for b in self.posts("/api/close-answer") if b.get("seq") == 9)
+        self.assertEqual(body["left"], ["看板: コメントの書きかけ 1 件"])
+        self.assertEqual(self.dialogs, [])
+
     def test_閉じた画面は閉じたと知らせる(self) -> None:
         page = self.open_shell(first="kanban")
         # 移動ではなく本当に閉じる(新しい Chromium は、移る瞬間に試験へ知らせた分を捨てる)

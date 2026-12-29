@@ -185,6 +185,12 @@
       try { parentWin.postMessage(msg, SHELL); } catch (e) { /* 大きなタブが居ない */ }
     };
     reply("alltools:before-close-ack");
+    if (d.silent) {                       // 外からの停止: 訊かずに、残っているかだけ答える
+      var left = [];
+      try { if (dirtyHere()) left.push("この画面で保存していない入力"); } catch (e) { /* 見えなければ無い */ }
+      reply("alltools:before-close-done", { ok: !left.length, left: left });
+      return;
+    }
     var ok = true;
     try {
       // 外枠は途中の処理の確認のあとにもう一度頼んでくる。答えたあと打っていなければ2度訊かない

@@ -185,7 +185,7 @@ impl Catalog {
     }
 
     /// 画面の宛先からツールを引く(`http://kanban.localhost/…` / `kanban://localhost/…`)
-    pub fn by_url(&self, url: &tauri::Url) -> Option<&Tool> {
+    pub fn by_url(&self, url: &url::Url) -> Option<&Tool> {
         self.by_scheme(&scheme_of(url)?)
     }
 }
@@ -200,7 +200,7 @@ pub fn origin(scheme: &str) -> String {
 }
 
 /// 宛先から名前を取り出す(`origin` の逆)。アプリの外の宛先なら `None`
-pub fn scheme_of(url: &tauri::Url) -> Option<String> {
+pub fn scheme_of(url: &url::Url) -> Option<String> {
     if cfg!(windows) {
         if url.scheme() != "http" {
             return None;
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn 宛先と名前は行き来できる() {
         for name in ["portal", "kanban", "nippou"] {
-            let url: tauri::Url = format!("{}/api/x?y=1", origin(name)).parse().unwrap();
+            let url: url::Url = format!("{}/api/x?y=1", origin(name)).parse().unwrap();
             assert_eq!(scheme_of(&url).as_deref(), Some(name));
         }
         assert_eq!(scheme_of(&"https://example.com/".parse().unwrap()), None);

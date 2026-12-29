@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+import json
+import os
 import secrets
 import threading
 import time
@@ -36,6 +38,8 @@ log = get_logger("web")
 
 PORTAL_DIR = Path(__file__).resolve().parent
 
+#: ブラウザ版の外枠(exe)が各ツールの宛先を渡す環境変数
+TOOL_URLS_ENV = "ALLTOOLS_TOOL_URLS"
 TOKEN_EXEMPT = frozenset({"/api/health", "/api/alive"})
 
 # 止める前に訊くための鉤(サーバが差し込む)。`None` なら止められない
@@ -258,10 +262,21 @@ def _error(code: str, message: str, status: int):
     return jsonify({"ok": False, "error": {"code": code, "message": message}}), status
 
 
-def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
+def _tool_urls() -> dict:
+    """ブラウザ版の外枠が決めた、各ツールの宛先(`{"kanban": "http://127.0.0.1:…/"}`)。"""
+    try:
+        got = json.loads(os.environ.get(TOOL_URLS_ENV) or "{}")
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def create_app(*, token: Optional[str] = None, bridge: bool = False, view: str = "") -> Flask:
+    """`bridge` は外枠(exe)の中で動いているか。`view` はその外枠がどちらか(`desktop` / `browser`)。"""
+    view = view or ("desktop" if bridge else "browser")
     app = Flask(__name__, template_folder=str(PORTAL_DIR / "templates"),
                 static_folder=str(PORTAL_DIR / "static"), static_url_path="/static")
-    app.config.update(TOKEN=token or secrets.token_urlsafe(24), BRIDGE=bridge,
+    app.config.update(TOKEN=token or secrets.token_urlsafe(24), BRIDGE=bridge, VIEW=view,
                       JSON_AS_ASCII=False)
     app.json.ensure_ascii = False
     catalog = catalog_mod.load()
@@ -319,8 +334,8 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
     @app.get("/")
     def shell():                                  # noqa: ANN202
         me = identity_mod.current()
-        edition = "desktop" if app.config["BRIDGE"] else "browser"
-        tools = [{**t.to_dict(), "origin": app_config.origin_of(t.scheme) if app.config["BRIDGE"] else ""}
+        edition = app.config["VIEW"]
+        tools = [{**t.to_dict(), "origin": app_config.origin_of(t.scheme) if edition == "desktop" else ""}
                  for t in catalog.tools]
         from . import access_guide, user_settings
 
@@ -333,6 +348,7 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
                 "tools": tools, "statusPollMs": app_config.status_poll_ms(),
                 "healthPollMs": app_config.health_poll_ms(),
                 "themeDefault": theme,
+                "lostValues": app_config.lost_screen_values(os.environ.get(TOOL_URLS_ENV, "")),
             })
 
     # ------------------------------------------------------------------
@@ -340,12 +356,10 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
     # ------------------------------------------------------------------
     @app.get("/api/health")
     def health():                                 # noqa: ANN202
-        import os
-
         # `app_root` は外のランチャーが、止める前に「本当にこのツールか」を確かめるのに使う
         return jsonify({"app_id": app_config.app_id(), "version": app_config.version(),
                         "display_name": app_config.display_name(),
-                        "edition": "desktop" if app.config["BRIDGE"] else "browser",
+                        "edition": app.config["VIEW"],
                         "app_root": str(PORTAL_DIR.parent),
                         "pid": os.getpid(), "ready": True})
 
@@ -438,6 +452,29 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
                         "tabs": [catalog.by_id(t).to_dict() for t in decision.tabs],
                         "default_tab": decision.default_tab,
                         "decision": decision.to_dict(catalog)})
+
+    @app.get("/api/control")
+    def control():                                # noqa: ANN202
+        """外枠(exe)がたずねる: 最初に開くタブ・最初の画面を待つ時間・管理者以外停止の途中か。
+
+        最初に開くタブの決め方は画面(`shell.js` の `firstTab`)と同じ。外枠はこのツールが
+        使えるようになるまで待ってから「使えます」と知らせる。
+        """
+        from . import remote_stop
+
+        store.wait_first(shared_db.REACH_TIMEOUT_SEC + 2)
+        decision = store.decide(identity_mod.current(), catalog)
+        first = decision.default_tab if decision.default_tab in decision.tabs else ""
+        if not first:
+            try:
+                last = app_config.screen_memory().load().get("alltools.lastTab", "")
+            except OSError:
+                last = ""
+            first = last if last in decision.tabs or last == "settings" else ""
+        watcher = remote_stop.get()
+        return jsonify({"ok": True, "first": first or (decision.tabs[0] if decision.tabs else ""),
+                        "first_contact_min": user_settings.first_contact_min(),
+                        "admin_stop": bool(watcher is not None and watcher.request)})
 
     @app.get("/api/settings")
     def settings_view():                          # noqa: ANN202
@@ -875,7 +912,8 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
     # ------------------------------------------------------------------
     @app.post("/api/tools/<tool_id>/open")
     def open_tool(tool_id: str):                  # noqa: ANN202
-        if app.config["BRIDGE"] or _browser_tools is None:
+        urls = _tool_urls() if app.config["BRIDGE"] and app.config["VIEW"] == "browser" else {}
+        if not urls and (app.config["BRIDGE"] or _browser_tools is None):
             return _error("not_browser", "ブラウザ版だけの操作です", 400)
         tool = catalog.by_id(tool_id)
         if tool is None:
@@ -883,6 +921,9 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False) -> Flask:
         decision = store.decide(identity_mod.current(), catalog)
         if tool.id not in decision.tabs:
             return _error("not_allowed", "この端末では、このツールのタブは出していません", 403)
+        if urls:
+            # 外枠(exe)が待ち受けている。Python を起こすのも外枠(この返事を見て起こす)
+            return jsonify({"ok": True, "url": urls.get(tool.id, "")})
         try:
             url = _browser_tools.open(tool)
         except Exception as exc:                  # noqa: BLE001 - 理由を画面へ

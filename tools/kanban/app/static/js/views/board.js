@@ -674,6 +674,13 @@ function wireLeaving() {
       catch (e) { /* 親がもう居ない */ }
     };
     reply('alltools:before-close-ack');
+    if (data.silent) {                    // 外からの停止: 訊かずに置き、置けなかったものだけ答える
+      let left = [];
+      try { await window.__remoteStopFlush(); left = window.__remoteStopUnsaved(); }
+      catch (e) { left = ['書きかけを残せたか確かめられません']; }
+      reply('alltools:before-close-done', { ok: !left.length, left });
+      return;
+    }
     let okToClose = true;
     try {
       saveOpenDraft();
@@ -1282,7 +1289,7 @@ function wireModeSwitch() {
       btn.disabled = true;
       try {
         const r = await api.post('/api/mode', { mode });
-        if (desktop.isDesktop) {
+        if (desktop.isHosted) {
           warn(`${label}に切り替えています…(書き戻しを済ませてから開き直します)`);
           await desktop.restartApp();
           return;

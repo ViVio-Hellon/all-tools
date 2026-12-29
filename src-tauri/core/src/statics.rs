@@ -14,7 +14,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use tauri::http::Response;
+use axum::http::Response;
 
 const MAX_AGE: u32 = 7 * 24 * 60 * 60;
 

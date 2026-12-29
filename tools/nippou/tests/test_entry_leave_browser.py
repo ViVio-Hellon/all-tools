@@ -164,6 +164,26 @@ class WindowCloseTests(EntryBrowserCase):
         self.assertIs(tool.evaluate("window.__alltoolsHandlesClose"), True)
         self.assertEqual(self.errors, [])
 
+    def ask_silent(self, page, seq: int) -> dict:
+        page.evaluate("""(seq) => document.getElementById("tool").contentWindow
+            .postMessage({ type: "alltools:before-close", seq, silent: true }, "*")""", seq)
+        page.wait_for_function("(seq) => window.__replies.some(r => r.type === 'alltools:before-close-done'"
+                               " && r.seq === seq)", arg=seq, timeout=8000)
+        return next(r for r in page.evaluate("window.__replies")
+                    if r["type"] == "alltools:before-close-done" and r["seq"] == seq)
+
+    def test_外からの停止では訊かずに置き_置けなければ残っているものを答える(self) -> None:
+        page, tool = self.open_framed()
+        self.type_in(tool, "HIT1", "4")
+        self.assertEqual(self.ask_silent(page, 1)["left"], [])
+        self.assertEqual(self.saves(draft=True)[-1]["rows"]["1"].get("HIT"), "4")
+        self.type_in(tool, "HIT1", "5")
+        self.refuse["/api/entry/save"] = 500           # 置けない
+        done = self.ask_silent(page, 2)
+        self.assertFalse(done["ok"])
+        self.assertEqual(done["left"], ["日報入力の打ちかけ"])
+        self.assertEqual(self.dialogs, [], "外からの停止で画面に質問を出しています")
+
     def close_once(self, page, seq: int) -> None:
         page.evaluate(f"askClose({seq})")
         page.wait_for_function(

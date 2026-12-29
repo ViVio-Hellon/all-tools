@@ -391,7 +391,8 @@ class CancelCloseTests(unittest.TestCase):
         run = closing[closing.index("fn run("):closing.index("#[cfg(test)]")]
         self.assertNotIn("reloadTool", run, "run の中で直に読み直さない(end_then_reload を通す)")
         self.assertEqual(run.count("end_then_reload(shell, "), 4, "やめる道は4つ")
-        ends = closing[closing.index("fn end_then_reload("):closing.index("fn end_stopped(")]
+        ends = closing[closing.index("fn end_then_reload("):]
+        ends = ends[:ends.index("\n}\n")]
         self.assertLess(ends.index("end_stopped("), ends.index("reloadTool"), "終えてから読み直す")
 
 
@@ -652,6 +653,7 @@ class DistFlowTests(unittest.TestCase):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text("この端末のもの", encoding="utf-8")
         make_dist = _load("alltools_make_dist_flow", root / "scripts" / "make_dist.py")
+        (root / "AllTools.exe").write_bytes(b"MZ-fake")
         out, _lines = make_dist.build(tmp / "dist", exe=None, root=root)
         leaked = [name for name in LOCAL_LEFTOVERS if (out / name).exists()]
         self.assertEqual(leaked, [], "端末ごとのものが配布用フォルダに入った")

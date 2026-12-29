@@ -13306,6 +13306,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 
 ## 画面が覚える値を手元のファイルへ (v4.54.6)
 
-- 画面が `localStorage` に覚えていた値を、手元の領域の `runtime/ui_memory.json` へ移す(`ui_memory.py`・画面は `window.uiMemory`)。
+- 画面が `localStorage` に覚えていた値を、手元の領域の `data/ui_memory.json` へ移す(`ui_memory.py`・画面は `window.uiMemory`)。
   初めて開いたとき、ブラウザに残っている前の値を1度だけ引き取る。画面の宛先が変わっても消えない。
 - 閉じるときに置いた打ちかけがあれば、次に日報入力を開いたとき知らせる(自分からは送らない)。試験: `tests/test_shell_browser.py`・入口 `tests/test_ui_memory.py`。
+
+## 外からの停止で質問を出さない (v4.54.7)
+
+- 日報複合ツールの `stop.bat`・ランチャーの終了では、日報入力の打ちかけを黙ってこの PC に残す。残せなければ止めずに知らせる
+  (`app/static/js/app.js` の `silent`)。試験: `tests/test_entry_leave_browser.py`。

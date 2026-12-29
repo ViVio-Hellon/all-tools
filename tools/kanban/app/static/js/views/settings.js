@@ -483,9 +483,9 @@ async function onModeChange(ev) {
   try {
     const r = await api.post('/api/mode', { mode: next });
     if (!r.changed) { ok('変更はありません'); return; }
-    // **デスクトップ版はその場で切り替えられる。** ポートを使わないので、外枠が
-    // Python だけを立て直す(書き戻しを済ませてから)。窓はそのまま
-    if (desktop.isDesktop) {
+    // **外枠(exe)の中ではその場で切り替えられる。** 外枠が Python だけを
+    // 立て直す(書き戻しを済ませてから)。窓・タブはそのまま
+    if (desktop.isHosted) {
       if (await ask(`${r.label}に切り替えます。\n共有DBへの書き戻しを済ませてから、${r.label}で開き直します。\n\nいま切り替えますか？`
         + '\n(「次に開いたときから」なら、次にアプリを開いたときから切り替わります)',
         { ok: 'いま切り替える', cancel: '次に開いたときから' })) {
@@ -524,7 +524,7 @@ function showModeNotice(label, refused, switching = false) {
     ? `${label}に切り替えています…(書き戻しを済ませてから開き直します)`
     : `次にアプリを開いたときから${label}になります。`
       + 'いまの画面は開いたときのモードのままです'
-      + (desktop.isDesktop ? '。'
+      + (desktop.isHosted ? '。'
         : '(モードはポートに結びついているため、走ったままでは切り替わりません)。'));
   box.hidden = false;
 }
@@ -651,7 +651,7 @@ function renderAccess(a) {
       const m = g.modes.find((x) => x.key === o.value);
       if (!m) continue;
       const port = (state.modes.find((x) => x.key === o.value) || {}).port || '';
-      const base = labelOf(o.value) + (desktop.isDesktop ? '' : `(ポート ${port})`);
+      const base = labelOf(o.value) + (desktop.isHosted ? '' : `(ポート ${port})`);
       o.disabled = !m.allowed && o.value !== state.mode;
       o.textContent = base + (m.allowed ? '' : '(権限なし)');
     }

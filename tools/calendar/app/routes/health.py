@@ -205,6 +205,12 @@ def shutdown():
     # 「終わってよいか」を先に訊いてから、まとめて止めるために使う。1つでも
     # 処理の途中なら、ほかのツールも止めずに確認を出す(先に止めてしまわない)
     if body.get("check"):
+        # 強制で止める前の確かめ: 管理者以外停止の途中なら、控えを残せるか
+        mod = sys.modules.get("remote_stop") if force else None
+        failed = mod.keep_for_force() if mod else ""
+        if failed:
+            return jsonify({"stopped": False, "reason": "keep_failed", "running": [failed],
+                            "message": failed}), 409
         return jsonify({"stopped": False, "can_stop": True})
 
     if _shutdown_hook is None:

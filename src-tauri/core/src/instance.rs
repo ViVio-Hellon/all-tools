@@ -48,7 +48,7 @@ pub fn names(app_id: &str) -> Names {
     }
 }
 
-/// `claim_desktop` の結果
+/// `claim` の結果
 pub enum Claim {
     /// 起動してよい。握っている錠(プロセスが終わるまで持っておく)
     Claimed(Vec<sys::Held>),
@@ -56,12 +56,12 @@ pub enum Claim {
     Running(&'static str),
 }
 
-/// デスクトップ版として動いてよいかを決め、よければ錠を握る。
-pub fn claim_desktop(app_id: &str, local: &Path) -> std::io::Result<Claim> {
+/// その種類([`DESKTOP`] / [`BROWSER`])として動いてよいかを決め、よければ錠を握る。
+pub fn claim(kind: &str, app_id: &str, local: &Path) -> std::io::Result<Claim> {
     let n = names(app_id);
     let ctx = sys::Context::new(local);
     let mut held = Vec::new();
-    if let Some(marker) = ctx.create(&n.desktop, false)? {
+    if let Some(marker) = ctx.create(if kind == BROWSER { &n.browser } else { &n.desktop }, false)? {
         held.push(marker); // 1. 自分の目印を先に
     }
     match ctx.create(&n.instance, true)? {
@@ -70,8 +70,8 @@ pub fn claim_desktop(app_id: &str, local: &Path) -> std::io::Result<Claim> {
             Ok(Claim::Claimed(held))
         }
         None => {
+            drop(held); // 自分の目印を相手のものと取り違えない
             let running = if ctx.exists(&n.browser) { BROWSER } else { DESKTOP };
-            drop(held);
             Ok(Claim::Running(running))
         }
     }
@@ -234,15 +234,15 @@ mod tests {
         // ブラウザ版の代わり: 目印と本体を握る
         let browser_marker = ctx.create(&n.browser, false).unwrap().unwrap();
         let browser_instance = ctx.create(&n.instance, true).unwrap().unwrap();
-        assert!(matches!(claim_desktop(&app, &local).unwrap(), Claim::Running(BROWSER)));
+        assert!(matches!(claim(DESKTOP, &app, &local).unwrap(), Claim::Running(BROWSER)));
         assert_eq!(running(&app, &local), BROWSER);
         drop(browser_instance);
         drop(browser_marker);
 
         // 空いたら取れる。2つ目のデスクトップ版は「デスクトップ版が居る」
-        let first = claim_desktop(&app, &local).unwrap();
+        let first = claim(DESKTOP, &app, &local).unwrap();
         assert!(matches!(first, Claim::Claimed(_)));
-        assert!(matches!(claim_desktop(&app, &local).unwrap(), Claim::Running(DESKTOP)));
+        assert!(matches!(claim(DESKTOP, &app, &local).unwrap(), Claim::Running(DESKTOP)));
         assert_eq!(running(&app, &local), DESKTOP);
         drop(first);
         assert_eq!(running(&app, &local), "");

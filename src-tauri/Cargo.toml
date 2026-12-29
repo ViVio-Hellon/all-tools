@@ -2,9 +2,12 @@
 # ここが持つのは: 1つの窓・大きなタブに載せる各ツールの Python の起動と監視・宛先ごとの振り分け・
 # 画面の部品を返すこと・別窓・保存/選択の標準ダイアログ・多重起動とブラウザ版との同時起動の防止・
 # まとめた終了の確認。詳しくは docs/デスクトップ版.md
+[workspace]
+members = ["core"]
+
 [package]
 name = "all-tools-desktop"
-version = "1.5.139"
+version = "1.6.0"
 edition = "2021"
 publish = false
 
@@ -21,6 +24,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# 窓と関係の無い部分(起動・停止・状態・振り分け・Python との通り道)
+alltools-core = { path = "core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"

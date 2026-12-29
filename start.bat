@@ -3,75 +3,56 @@ rem  --- keep this file in CP932 (Shift-JIS) with CRLF line endings ---
 rem  Everything above the chcp line must stay ASCII. cmd.exe parses a .bat
 rem  with the *console* code page, so the page has to be set before the
 rem  first non-ASCII byte - including the bytes in these comments.
-rem  In CP932 a trail byte can be 0x5C or 0x40, so some characters turn
-rem  into a literal backslash or at-sign under a different code page.
+rem  In CP932 a trail byte can be 0x5C or 0x40, so U+8868 / U+30BD / U+30A1
+rem  turn into a literal backslash or at-sign under a different code page.
 rem  tests/test_launch_files.py enforces the encoding and this ordering.
 chcp 932 >nul 2>&1
 rem ===================================================================
-rem  日報複合ツール ブラウザ版(予備)診断起動
+rem  日報複合ツール (ブラウザ版) 診断起動
 rem
-rem  普段は 日報複合ツール.exe(デスクトップ版)、exe が使えないときは
-rem  Start.vbs を使ってください。こちらは「起動しないとき」に原因を
-rem  見るためのもので、コンソールを開いたまま経過を表示します。
+rem  普段は Start.vbs を使ってください。こちらは「起動しないとき」に
+rem  原因を見るためのもので、コンソールを開いたまま経過を表示します。
+rem  中身は 日報複合ツール.exe の呼び出しだけです。
 rem
-rem  引数はそのまま start_app.py へ渡します。よく使うのは次の2つ:
-rem      start.bat            そのまま起動する
-rem      start.bat --check    環境の確認だけして終わる
+rem      start.bat                    環境を確かめてから、ブラウザ版を開く
+rem      start.bat --check            環境の確認だけして終わる
 rem ===================================================================
 setlocal
-
-rem  共有フォルダ(\\サーバ\...)は現在地にできないので pushd を使う。
-rem  pushd は一時的にドライブ文字を割り当てるため、共有に置いても動く
-pushd "%~dp0" || (
-    echo [エラー] このフォルダに移動できませんでした: %~dp0
-    pause
-    exit /b 1
-)
-title 日報複合ツール - 診断起動 (この窓は閉じないでください)
-
-python --version >nul 2>&1
-if errorlevel 1 (
-    echo.
-    echo [エラー] Python が見つかりません。
-    echo.
-    echo   https://www.python.org/downloads/ からインストールしてください。
-    echo   インストーラの最初の画面で
-    echo   「Add python.exe to PATH」に必ずチェックを入れてください。
-    echo.
-    goto :failed
-)
+title 日報複合ツール - 診断起動
+set "EXE=%~dp0日報複合ツール.exe"
+if not exist "%EXE%" set "EXE=%~dp0AllTools.exe"
+if not exist "%EXE%" goto :noexe
 
 echo === 実行環境の確認 ===
-python start_app.py --check
-if errorlevel 1 (
-    echo.
-    echo 上のメッセージを確認してください。
-    goto :failed
-)
+start "" /b /wait "%EXE%" --check
+if errorlevel 1 goto :failed
+if /i "%~1"=="--check" goto :done
 
 echo.
 echo === 起動 ===
-echo この窓を閉じるとアプリも終了します。
 echo 終了するときは stop.bat を実行するか、画面の「終了」を押してください。
 echo.
-python start_app.py %*
-if errorlevel 1 (
-    echo.
-    echo [エラー] 起動に失敗しました。上のメッセージを確認してください。
-    echo          ログ: %LOCALAPPDATA%\AllTools\logs の最新ファイル
-    echo.
-    goto :failed
-)
+start "" /b /wait "%EXE%" --browser --console %*
+if errorlevel 1 goto :failed
 
 echo.
 echo 終了しました。この窓は閉じてかまいません。
+:done
 pause
-popd
 endlocal
 exit /b 0
 
-:failed
+:noexe
+echo [エラー] 日報複合ツール.exe が見つかりません: "%~dp0"
+echo          アプリ一式が入ったフォルダの中から実行してください。
 pause
-popd
+endlocal
+exit /b 1
+
+:failed
+echo.
+echo [エラー] 起動できませんでした。上のメッセージを確認してください。
+echo          ログ: %LOCALAPPDATA%\AllTools\logs の最新ファイル
+pause
 endlocal
 exit /b 1

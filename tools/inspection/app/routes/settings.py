@@ -168,7 +168,7 @@ def diagnostics():
         "app": {"app_id": config["APP_ID"], "version": config["VERSION"], "pid": os.getpid(),
                 "python": sys.version.split()[0], "app_root": str(app_config.APP_ROOT),
                 "port": config["PORT"], "started_at": config["STARTED_AT"], "demo": biz.demo,
-                "edition": "desktop" if config.get("BRIDGE") else "browser"},
+                "edition": os.environ.get("ALLTOOLS_VIEW", "desktop") if config.get("BRIDGE") else "browser"},
         "paths": {"local_root": str(app_config.local_root()),
                   "logs": logging_utils.status(),
                   "cache": str(app_config.local_dir("cache"))},

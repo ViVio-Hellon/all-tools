@@ -29,8 +29,8 @@ use tauri::{AppHandle, Manager, State, Webview, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::catalog::Tool;
-use crate::shell::{Prepared, Shell};
+use alltools_core::catalog::Tool;
+use alltools_core::shell::{Prepared, Shell};
 
 /// 頼んできたツール。大きなタブの窓(`main`)からなら `tool` の名前(大きなタブの画面が
 /// 送り元を確かめてある)、別窓からなら窓の宛先で決める(名乗りは信じない)。
@@ -187,11 +187,18 @@ pub fn shell_bring_front(app: AppHandle) {
 
 /// 終える前の「打ちかけを置いて」の返事(大きなタブの画面の `prepareClose` から)。
 /// `waiting: true` は「待っています」(本人に訊いている・ツールの画面の返事を待っている)。
-/// これを受けたら、外枠は短い上限で見切らない([`crate::shell::wait_prepared`])
+/// これを受けたら、外枠は短い上限で見切らない([`alltools_core::shell::wait_prepared`])
 #[tauri::command]
 pub fn shell_prepared(shell: State<'_, Arc<Shell>>, ok: bool, waiting: Option<bool>) {
     let answer = if waiting.unwrap_or(false) { Prepared::Waiting } else { Prepared::Done(ok) };
     shell.screens_prepared(answer);
+}
+
+/// `--stop` の前に打ちかけを黙って残した、大きなタブの画面からの答え(`keepDrafts` から)。
+/// `left` は残せなかったものの呼び名
+#[tauri::command]
+pub fn shell_kept(shell: State<'_, Arc<Shell>>, seq: u64, left: Vec<String>) {
+    alltools_core::stopping::window_kept(shell.inner(), seq, left);
 }
 
 /// そのツールの Python を起こし直す(大設定・止まった知らせの「もう一度開く」)。
@@ -255,7 +262,7 @@ pub fn open_window(
             if url.as_str().starts_with(&own_origin) {
                 return true;
             }
-            if matches!(url.scheme(), "http" | "https") && crate::catalog::scheme_of(url).is_none() {
+            if matches!(url.scheme(), "http" | "https") && alltools_core::catalog::scheme_of(url).is_none() {
                 let _ = opener.opener().open_url(url.as_str(), None::<&str>);
             }
             false
@@ -273,7 +280,7 @@ pub fn open_window(
 /// 新しい窓を開こうとした(`window.open`・`target="_blank"`)。アプリの中ならそのツールの別窓、
 /// 外なら既定のブラウザ。WebView に任せない(独自の宛先を持たない窓になってしまう)
 pub fn route_new_window(shell: &Arc<Shell>, url: &tauri::Url, from: Option<&Tool>) {
-    let Some(app) = shell.app() else { return };
+    let Some(app) = crate::app() else { return };
     match shell.catalog.by_url(url) {
         Some(tool) if !tool.is_portal() => {
             // 名乗った宛先と頼んだ窓のツールが違うときは開かない(ツールは自分の宛先だけ開ける)
@@ -306,7 +313,7 @@ pub fn route_download(shell: &Arc<Shell>, webview: Webview, event: tauri::webvie
                 None => url.path().to_string(),
             };
             let shell = shell.clone();
-            if let Some(app) = shell.app().cloned() {
+            if let Some(app) = crate::app().cloned() {
                 tauri::async_runtime::spawn(async move {
                     let _ = save_url(&app, &shell, &webview, &tool, &path, None).await;
                 });
@@ -322,7 +329,7 @@ pub fn open_external(app: &AppHandle, url: &str) -> Result<(), String> {
         return Err("http(s) のアドレスだけ開けます".into());
     }
     if let Ok(parsed) = url.parse::<tauri::Url>() {
-        if crate::catalog::scheme_of(&parsed).is_some() {
+        if alltools_core::catalog::scheme_of(&parsed).is_some() {
             return Err("アプリの中の宛先は既定のブラウザでは開けません".into());
         }
     }

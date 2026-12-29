@@ -29,8 +29,9 @@ from portal import browser_tools, instance_guard, proc_identity
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: 止める入口(起動ファイルの名前・置き場所は変えない)
-STOP_ENTRIES = ("stop.bat", "launcher_stop.bat", "tools/nippou/stop.bat", "tools/kanban/stop.bat",
+#: 各ツールだけを止める入口(Python を呼ぶ)。一式の入口(stop.bat・launcher_stop.bat)は
+#: exe を呼ぶ ── 決まりは test_launch_files.py、動きは test_exe_browser.py
+STOP_ENTRIES = ("tools/nippou/stop.bat", "tools/kanban/stop.bat",
                 "tools/calendar/stop.bat", "tools/inspection/stop.bat")
 
 
@@ -45,7 +46,7 @@ def commands(text: str) -> list[str]:
 
 class BatContractTests(unittest.TestCase):
     def test_起動ファイルの名前と置き場所は変えない(self) -> None:
-        for name in STOP_ENTRIES + ("Start.vbs", "start.bat", "launcher_check.bat"):
+        for name in STOP_ENTRIES + ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
             self.assertTrue((ROOT / name).is_file(), name)
         for tool in ("nippou", "kanban", "calendar", "inspection"):
             for name in ("Start.vbs", "start.bat", "stop.bat"):
@@ -68,7 +69,7 @@ class BatContractTests(unittest.TestCase):
         for name in STOP_ENTRIES:
             with self.subTest(name=name):
                 text = bat(name)
-                self.assertRegex(text, r"(?m)^python process_manager\.py( --all| --launcher)? %\*\r?$")
+                self.assertRegex(text, r"(?m)^python process_manager\.py( --all)? %\*\r?$")
                 self.assertIn('set "code=%errorlevel%"', text)
                 self.assertIn("endlocal & exit /b %code%", text)
                 self.assertNotRegex(text, r"(?mi)^\s*if errorlevel 1 \(\s*\r?\n\s*echo\.",
@@ -82,9 +83,6 @@ class BatContractTests(unittest.TestCase):
                           and "NOPAUSE" not in line.upper().replace("IF NOT DEFINED NOPAUSE PAUSE", "")]
                 for line in pauses:
                     self.assertEqual(line.lower(), "if not defined nopause pause", f"飛ばせない pause: {line}")
-                if name == "launcher_stop.bat":
-                    self.assertEqual(pauses, [], "ランチャーの入口は pause を置かない")
-                    continue
                 self.assertTrue(pauses, "失敗したら理由を読ませてから閉じる(手で実行したとき)")
                 text = "\n".join(lines)
                 self.assertIn('if /i "%STOP_NOPAUSE%"=="1" set "NOPAUSE=1"', text)
@@ -135,7 +133,7 @@ class BatContractTests(unittest.TestCase):
             with self.subTest(name=name):
                 head = bat(name).split("setlocal", 1)[0]
                 self.assertIn("3 = 処理中", head)
-                self.assertIn("1行目が理由" if name != "launcher_stop.bat" else "理由の1行だけ", head)
+                self.assertIn("1行目が理由", head)
                 self.assertIn("--force", head)
                 self.assertIn("STOP_NOPAUSE=1", head)
 

@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn 理由と次の一手と出力が出て_タグは無害化される() {
-        let f = Failure { message: "<b>だめ</b>".into(), hint: "pip で入れる".into(), log_dir: "C:\\logs".into() };
+        let f = Failure { message: "<b>だめ</b>".into(), hint: "pip で入れる".into(), log_dir: "C:\\logs".into(), code: String::new() };
         let html = failure("看板", Some(&f), "python.exe", &["Traceback <x>".into()], "");
         assert!(html.contains("&lt;b&gt;だめ&lt;/b&gt;"));
         assert!(html.contains("pip で入れる"));

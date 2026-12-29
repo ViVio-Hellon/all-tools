@@ -39,7 +39,7 @@ const STDERR_LINES: usize = 60;
 /// **ここの待ちは全部、PC が眠っていたあいだを数えない**(`waiting::Deadline`)。
 /// 起動の途中・× で閉じている途中・要求の途中に蓋を閉じても、起きた瞬間に
 /// 「起動を終えません」「応答がありません」にしない・Python を孫ごと止めない
-const REPLY_TIMEOUT: Duration = Duration::from_secs(600);
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Python が1行目(started / fatal)を言うまで待つ上限。読み込みが詰まって
 /// 黙ったままのとき、「起動しています」を出し続けないため
@@ -63,6 +63,8 @@ pub struct Failure {
     pub message: String,
     pub hint: String,
     pub log_dir: String,
+    /// 連携契約の理由の種類(`config_error` など)。Python が言わなければ空
+    pub code: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -268,7 +270,7 @@ impl Bridge {
 
     fn fail(&self, message: String, hint: String) {
         crate::places::shell_log_for(&self.spec, &format!("{message} / {}", hint.replace('\n', " ")));
-        self.set_phase(Phase::Ended, Some(Failure { message, hint, log_dir: String::new() }));
+        self.set_phase(Phase::Ended, Some(Failure { message, hint, log_dir: String::new(), code: String::new() }));
     }
 
     /// Python を探して起動する。**見つかるまで候補を順に試す。**
@@ -341,19 +343,7 @@ impl Bridge {
 
     /// 試す Python の順番。指定(`<ツール>_PYTHON` → `ALLTOOLS_PYTHON`)があればそれだけ。
     fn python_candidates(&self) -> Vec<(String, Vec<String>)> {
-        for name in &self.spec.python_envs {
-            if let Ok(path) = std::env::var(name) {
-                if !path.trim().is_empty() {
-                    return vec![(path.trim().to_string(), vec![])];
-                }
-            }
-        }
-        let mut list = default_pythons();
-        if let Some(found) = PREFERRED.lock().unwrap().clone() {
-            list.retain(|c| *c != found);
-            list.insert(0, found);
-        }
-        list
+        python_candidates(&self.spec.python_envs)
     }
 
     fn spawn(self: &Arc<Self>, program: &str, args: &[String], script: &Path) -> std::io::Result<()> {
@@ -486,7 +476,7 @@ impl Bridge {
                 let text = |key: &str| head.get(key).and_then(Value::as_str).unwrap_or("").to_string();
                 self.set_phase(
                     Phase::Ended,
-                    Some(Failure { message: text("message"), hint: text("hint"), log_dir: text("log_dir") }),
+                    Some(Failure { message: text("message"), hint: text("hint"), log_dir: text("log_dir"), code: text("code") }),
                 );
             }
             "quit" => {
@@ -523,13 +513,32 @@ impl Bridge {
         body: &[u8],
         limit: Duration,
     ) -> Result<Reply, String> {
+        let mut headers = headers;
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("x-tool-token"));
+        headers.push(("X-Tool-Token".into(), self.token.clone()));
+        self.forward(method, path, query, headers, body, limit)
+    }
+
+    /// その合言葉は、このツールの画面に渡したものか(ブラウザ版の、外枠が自分で答える口)
+    pub fn token_is(&self, given: &str) -> bool {
+        !self.token.is_empty() && given.len() == self.token.len() && given.bytes().zip(self.token.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0
+    }
+
+    /// 要求を1件、**ヘッダーを足さずに**渡す。ブラウザ版の画面からの要求はこれで渡す ──
+    /// 127.0.0.1 へはほかのプログラムも来られるので、合言葉を足すと誰の要求でも通ってしまう
+    pub fn forward(
+        &self,
+        method: &str,
+        path: &str,
+        query: &str,
+        headers: Vec<(String, String)>,
+        body: &[u8],
+        limit: Duration,
+    ) -> Result<Reply, String> {
         if self.phase() != Phase::Started {
             return Err("Python が動いていません".into());
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let mut headers = headers;
-        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("x-tool-token"));
-        headers.push(("X-Tool-Token".into(), self.token.clone()));
         let head = json!({
             "id": id,
             "method": method,
@@ -617,6 +626,23 @@ impl Bridge {
         }
     }
 
+    /// 標準入力を閉じて、**自分で終わるのを待つだけ**(止めない)。終わっていれば `true`。
+    /// ふつうの `--stop` で使う(書き戻しの途中でも、最後まで済ませてもらう)
+    pub fn close_gently(&self, limit: Duration) -> bool {
+        self.stdin.lock().unwrap().take();
+        let mut deadline = self.deadline(limit);
+        loop {
+            match self.child.lock().unwrap().as_mut().map(|c| c.try_wait()) {
+                None | Some(Ok(Some(_))) => return true,
+                _ => {}
+            }
+            if deadline.passed() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn close_and_wait(&self, grace: Duration) {
         self.stdin.lock().unwrap().take(); // 閉じる = 「もう要求は来ない」
         let mut child = self.child.lock().unwrap();
@@ -666,6 +692,23 @@ fn kill_tree(child: &mut Child) {
             .status();
     }
     let _ = child.kill();
+}
+
+/// 試す Python の順番。環境変数(`names` の順)で決めてあれば、それだけ
+pub fn python_candidates(names: &[String]) -> Vec<(String, Vec<String>)> {
+    for name in names {
+        if let Ok(path) = std::env::var(name) {
+            if !path.trim().is_empty() {
+                return vec![(path.trim().to_string(), vec![])];
+            }
+        }
+    }
+    let mut list = default_pythons();
+    if let Some(found) = PREFERRED.lock().unwrap().clone() {
+        list.retain(|c| *c != found);
+        list.insert(0, found);
+    }
+    list
 }
 
 fn default_pythons() -> Vec<(String, Vec<String>)> {

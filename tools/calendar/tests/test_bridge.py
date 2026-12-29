@@ -451,7 +451,7 @@ class IntegratedShellTests(unittest.TestCase):
 
     def test_外枠が渡す宛先名を受け付ける(self) -> None:
         from calendar_app import app_config
-        relay = (INTEGRATED / "src-tauri" / "src" / "relay.rs").read_text(encoding="utf-8")
+        relay = (INTEGRATED / "src-tauri" / "core" / "src" / "relay.rs").read_text(encoding="utf-8")
         self.assertIn('pub const TOOL_HOST: &str = "app.localhost";', relay)
         self.assertIn("app.localhost", app_config.BRIDGE_HOSTS)
 

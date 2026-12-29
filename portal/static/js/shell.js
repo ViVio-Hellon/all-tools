@@ -395,6 +395,11 @@ async function start() {
   document.getElementById("panel-starting").hidden = true;
   // ツールのタブが1つも無い端末は、大設定を開く(登録のしかたと、この端末の ID・PC名が出る)
   const first = ids.length ? firstTab(body) : SETTINGS;
+  if (S.lostValues) {                  // 1回だけ(このあとタブを開くと、覚えのファイルができる)
+    toast("新しい版になりました。画面の色などの選びと、送っていない書きかけは、"
+      + "今回だけ引き継げていないことがあります(押すと閉じます)", "ok", 0);
+    report("info", "前の版の画面の値を引き取れない端末です(1回だけ知らせました)");
+  }
   report("info", `大きなタブの画面がつながりました(${desktop ? "デスクトップ版" : "ブラウザ版"}): `
     + `${ids.join(",") || "ツールのタブなし"} / ${(decision && decision.source) || ""}`
     + ` [確認ダイアログ: ${dialogsKind()}]`);
@@ -466,7 +471,7 @@ window.addEventListener("message", async (event) => {
   }
   if (data.type === "alltools:before-close-ack" || data.type === "alltools:before-close-done") {
     const wait = closeWaits.get(`${id}:${data.seq}`);
-    if (wait) wait(data.type, data.ok !== false);
+    if (wait) wait(data.type, data.ok !== false, Array.isArray(data.left) ? data.left.map(String) : []);
     return;
   }
   if (data.type === "alltools:ready") {
@@ -781,6 +786,41 @@ function askFrameToSave(id, win) {
 }
 
 /**
+ * 外からの停止(ランチャー・`stop.bat`): **だれにも訊かずに**打ちかけを置いてもらい、
+ * 置けなかったものの呼び名を返す(空なら全部置けた・無かった)。
+ */
+const QUIET_MS = 8000;          // 「受けた」のあと置き終わるのを待つ上限(外枠は10秒で見切る)
+function keepFrame(id, win) {
+  const seq = ++closeSeq;
+  const key = `${id}:${seq}`;
+  const title = TOOLS.get(id)?.title || id;
+  return new Promise((resolve) => {
+    const finish = (left) => { closeWaits.delete(key); clearTimeout(timer); resolve(left.map((t) => `${title}: ${t}`)); };
+    let timer = setTimeout(() => finish([]), ACK_MS);      // 受けない画面(起動の途中など)には置くものが無い
+    closeWaits.set(key, (type, ok, left) => {
+      if (type === "alltools:before-close-ack") {
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(["画面が答えません"]), QUIET_MS);
+      } else {
+        finish(left.length || ok ? left : ["保存していない入力"]);
+      }
+    });
+    try { win.postMessage({ type: "alltools:before-close", seq, silent: true }, originOf(id)); }
+    catch (err) { finish([]); }
+  });
+}
+
+async function keepAllDrafts() {
+  const asks = [];
+  for (const [id, entry] of frames) {
+    const win = entry.iframe && entry.iframe.contentWindow;
+    if (win && originOf(id)) asks.push(keepFrame(id, win));
+  }
+  const left = (await Promise.all(asks)).flat();
+  return left.concat(settingsView.unsaved().map((text) => `大設定: ${text}`));
+}
+
+/**
  * 閉じる前に、打ちかけを置いてもらう(大設定と、各ツールの画面)。
  *
  * 大設定(この画面そのもの)の打ちかけ ── 反映していない共有の DB の置き場所・保存して
@@ -825,6 +865,12 @@ window.__shell = {
     let ok = true;
     try { ok = await prepareFrames(); } catch (err) { ok = true; }
     invoke("shell_prepared", { ok }).catch(() => {});
+  },
+  /** 外からの停止(`--stop`)の前。訊かずに打ちかけを置き、置けなかったものを外枠へ答える */
+  async keepDrafts(seq) {
+    let left;
+    try { left = await keepAllDrafts(); } catch (err) { left = ["書きかけを残せたか確かめられません"]; }
+    invoke("shell_kept", { seq, left }).catch(() => {});
   },
   /**
    * 終わり方の途中で、もう一度 × ・「終了」が押された(外枠が呼ぶ)。
@@ -1044,7 +1090,10 @@ function every(fn, ms) {
   timers.push(setInterval(fn, ms));
 }
 
+let isEnded = false;
 function ended() {
+  if (isEnded) return;
+  isEnded = true;
   quitting = true;
   timers.forEach(clearInterval);
   timers.length = 0;
@@ -1113,14 +1162,37 @@ function heartbeat() {
  */
 let closeAsked = 0;
 let closeAnswered = 0;
+let askAgainNow = false;
 async function watchCloseAsk() {
   if (desktop || closeAsked) return;
   let body;
-  try { body = await api.get(`/api/close-ask?page=${encodeURIComponent(PAGE_ID)}`); }
+  // 外枠(exe)は、頼みが来るまで最長20秒この問い合わせを持っている(裏のタブはタイマーが1分に1回まで
+  // 間引かれるので、毎秒たずねるのでは止める頼みに間に合わない)。Python の入口はすぐ答える
+  try { body = await api.get(`/api/close-ask?page=${encodeURIComponent(PAGE_ID)}&wait=20`); }
   catch (err) { return; }
+  if (body.ended) {
+    const box = document.getElementById("ended-text");
+    if (box && body.message) box.textContent = body.message;
+    ended();
+    return;
+  }
   const seq = Number(body.seq || 0);
   if (!seq || seq === closeAnswered) return;
   closeAsked = seq;
+  if (body.silent) {
+    try {
+      let left;
+      try { left = await keepAllDrafts(); } catch (err) { left = ["書きかけを残せたか確かめられません"]; }
+      await api.post("/api/close-answer", { page: PAGE_ID, seq, left }).catch(() => {});
+      closeAnswered = seq;
+      askAgainNow = true;               // 「終了しました」をすぐ受け取れるように、間を空けずにたずねる
+      report("info", left.length ? `外からの停止: 残せない入力があるので止めません: ${left.join("、")}`
+        : "外からの停止: 打ちかけを残しました");
+    } finally {
+      closeAsked = 0;
+    }
+    return;
+  }
   try {
     report("info", `外から閉じるよう頼まれました(${seq})。打ちかけを置いてもらいます`);
     await api.post("/api/close-answer", { page: PAGE_ID, seq, state: "working" }).catch(() => {});
@@ -1181,6 +1253,14 @@ every(guideCheck, 60_000);
 pollStatus();
 every(pollStatus, desktop ? (S.statusPollMs || 2000) : 5000);
 if (!desktop) {
-  watchCloseAsk();
-  every(watchCloseAsk, 1000);
+  // 前の問い合わせが返ってから次をたずねる(外枠は返事を持って待つ)。外枠はすぐ次をたずねる
+  (async () => {
+    while (!isEnded) {
+      const at = Date.now();
+      await watchCloseAsk();
+      const rest = askAgainNow ? 0 : 1000 - (Date.now() - at);
+      askAgainNow = false;
+      if (rest > 0) await new Promise((r) => setTimeout(r, rest));
+    }
+  })();
 }
