@@ -284,7 +284,7 @@
 │   └─ static\manual\       操作説明書(index・portal・各ツールの HTML と img\ の画面写真)
 ├─ tools\                  4つのツール(それぞれ今までどおりの一式。単体のブラウザ版も動く)
 │   ├─ nippou\ kanban\ calendar\ inspection\
-├─ src-tauri\              外枠(Rust)。core\ = 窓を知らない部品、src\ = 窓(Tauri)
+├─ src-tauri\              外枠(Rust)。core\ = 窓を知らない部品、src\ = 窓(Tauri)、biz\ = 業務の処理の土台(まだ exe に入れていない)
 ├─ scripts\                make_dist(配布用フォルダ)・desktop_smoke(exe を起動して確かめる)・アイコン
 ├─ tests\                  入口・外枠との取り決め・起動ファイル・配布の試験
 └─ docs\                   統合_事前確認.md・デスクトップ版.md・ランチャー連携.md
@@ -347,7 +347,8 @@ cd tools\nippou     && python -m unittest discover -s tests       # 日報(3,789
 cd tools\kanban     && python -m unittest discover -s tests       # 看板(866 件)
 cd tools\calendar   && python -m unittest discover -s tests -t .  # カレンダー(720 件)
 cd tools\inspection && python -m unittest discover -s tests -t .  # 点検表(245 件)
-cd src-tauri && cargo test --workspace && cargo build --release   # 外枠・exe
+cd src-tauri && cargo test --workspace && cargo build --release   # 外枠・exe・業務の処理の土台
+python scripts/rust_golden.py                                      # Python の計算を直したら、Rust が比べる見本を作り直す
 python scripts\desktop_smoke.py --exe src-tauri\target\release\AllTools.exe   # exe を起動して確かめる
 ```
 

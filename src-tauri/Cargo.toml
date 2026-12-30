@@ -3,7 +3,7 @@
 # 画面の部品を返すこと・別窓・保存/選択の標準ダイアログ・多重起動とブラウザ版との同時起動の防止・
 # まとめた終了の確認。詳しくは docs/デスクトップ版.md
 [workspace]
-members = ["core"]
+members = ["core", "biz"]
 
 [package]
 name = "all-tools-desktop"

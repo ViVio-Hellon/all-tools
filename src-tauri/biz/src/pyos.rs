@@ -1,0 +1,99 @@
+//! ファイルの扱いを Python と同じにする小さな道具(道・行の終わり・エラーの文・置き換え)
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+/// 名前の後ろに足した道(`x.db` → `x.db-wal`)
+pub fn with_suffix(path: &Path, extra: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(extra);
+    s.into()
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// 絶対の道。`..` は文字の上でたたむ(共有には問い合わせない)。Python の `os.path.abspath`
+pub fn abspath(path: &Path) -> PathBuf {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for part in full.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// 開かれていて書けない(Windows の共有違反 32・33 も。Python はどれも PermissionError にする)
+pub fn is_held(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
+/// Python の `str(OSError)`(`[Errno 13] Permission denied: '道'`)
+pub fn error_text(e: &io::Error, path: &Path) -> String {
+    let Some(code) = e.raw_os_error() else {
+        return e.to_string();
+    };
+    let label = if cfg!(windows) { "WinError" } else { "Errno" };
+    format!("[{label} {code}] {}: '{}'", strerror(e), path.display())
+}
+
+/// Python の `exc.strerror`
+pub fn strerror(e: &io::Error) -> String {
+    let text = e.to_string();
+    text.split(" (os error").next().unwrap_or(&text).to_string()
+}
+
+/// 行の終わりをその PC の形にする(Python の文字の書き込み。Windows は CRLF)
+pub fn os_text(text: &str) -> String {
+    if cfg!(windows) { text.replace('\n', "\r\n") } else { text.into() }
+}
+
+/// Python の `read_text`(行の終わりを \n にそろえる)。UTF-8 でなければ `InvalidData`
+pub fn read_text(path: &Path) -> io::Result<String> {
+    Ok(std::fs::read_to_string(path)?.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// 書いて、ディスクまで届かせる
+pub fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(os_text(text).as_bytes())?;
+    f.sync_all()
+}
+
+/// 置き換え。ほかが開いているあいだだけ、待ってやり直す
+pub fn replace(from: &Path, to: &Path, tries: u32, wait: Duration) -> io::Result<()> {
+    let mut left = tries;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if is_held(&e) && left > 1 => {
+                left -= 1;
+                std::thread::sleep(wait);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// 無ければ作らずに成功(Python の `unlink(missing_ok=True)`)
+pub fn unlink(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// この PC の中で重ならない字
+pub fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}.{nanos:x}.{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}

@@ -1,0 +1,30 @@
+# Rust の土台(src-tauri/biz)が、いまの Python と同じ答えを出すか
+#
+# 1. 置いてある見本が、いまの Python の答えのままか(直し忘れを見つける)
+# 2. 乱数でたくさん作った入力(およそ90万件)で、Python と Rust の答えが全件同じか
+# Windows では、同じ見本との照合を「デスクトップ版(Windows)」の Rust の試験で流す。
+name: Rust の土台
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  same-answers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    name: Python と同じ答えか
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 見本がいまの Python と同じ
+        run: python scripts/rust_golden.py --check
+      - name: たくさんの入力で比べる
+        run: |
+          python scripts/rust_golden.py --many --out "$RUNNER_TEMP/golden"
+          cd src-tauri
+          ALLTOOLS_GOLDEN_DIR="$RUNNER_TEMP/golden" cargo test --locked --release -p alltools-biz -- --nocapture

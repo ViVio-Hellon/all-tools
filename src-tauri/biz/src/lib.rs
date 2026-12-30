@@ -1,0 +1,38 @@
+//! 日報複合ツールの業務の処理の土台(Rust 版)。
+//!
+//! `docs/Rust移行台帳.md` の 土1〜土5・土7。**まだ exe に組み込んでいない**(画面は Python のまま)。
+//! 同じかどうかは、Python の答えを固めた見本(`tests/golden/`。`scripts/rust_golden.py` が作る)と全件比べて確かめる。
+//!
+//! 名前(欄・関数)は、読み比べやすいように Python の元と同じにしてある。
+
+// 土1 丸め・文字
+pub mod calculations;
+mod fold_table;
+mod nd_table;
+pub mod numeric;
+pub mod pynum;
+pub mod pystr;
+// 土2 共有の読み方
+pub mod calendar_source_db;
+pub mod source_db;
+// 土3 手元DB
+pub mod connection;
+pub mod pyjson;
+pub mod pyos;
+pub mod sqlite_toolkit;
+// 土4 ログ
+pub mod log;
+mod action_labels;
+pub mod event_log;
+pub mod log_names;
+pub mod text_log;
+// 土5 設定・配布設定・管理者パスワードの照合・アクセス権限
+pub mod access_rights;
+pub mod admin_password;
+pub mod distribution;
+mod distribution_items;
+pub mod line_names;
+pub mod user_settings;
+// 土7 画面の覚え・フォルダーへ直接書く
+pub mod save_out;
+pub mod ui_memory;

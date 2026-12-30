@@ -1,0 +1,889 @@
+# -*- coding: utf-8 -*-
+"""Python の答えを「見本」に固める(Rust 版の業務の処理が同じ答えを出すかを確かめるため)
+
+    python scripts/rust_golden.py            見本を作り直す(src-tauri/biz/tests/golden/)
+    python scripts/rust_golden.py --check    いまの Python の答えと、置いてある見本が同じかを見る(違えば 1)
+    python scripts/rust_golden.py --many --out <フォルダ>
+                                             乱数の入力をたくさん足した見本を別の所へ作る(CI と手元の大きい照合)
+                                             → 環境変数 ALLTOOLS_GOLDEN_DIR=<フォルダ> で cargo test -p alltools-biz
+
+**計算を直したら見本も作り直す。** `tests/test_rust_golden.py` が、直し忘れ(見本と Python の食い違い)を見つける。
+
+共有フォルダ・この PC の手元DB・設定には触らない。使うのは、一時フォルダに作った作り物だけ。
+名前・PC名・合言葉も、全部ここで作った作り物。
+
+値の書き方: 小数は {"f": "repr"}、バイト列は {"b": "16進"}、例外で止まるものは {"err": true}。
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.util
+import json
+import logging
+import logging.handlers
+import os
+import random
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unicodedata
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "src-tauri" / "biz" / "tests" / "golden"
+PLACE = "<場所>"
+
+# 手元の設定・DB・ログをいつもの場所に作らせない(読み込む前に決める)
+WORK = Path(tempfile.mkdtemp(prefix="alltools-golden-")).resolve()
+for _name in [n for n in os.environ if n.startswith(("NIPPOU_", "ALLTOOLS_", "CALENDAR_", "KANBAN_"))]:
+    del os.environ[_name]
+os.environ["LOCALAPPDATA"] = os.environ["XDG_DATA_HOME"] = str(WORK / "local")
+os.environ["NIPPOU_LOCAL_DIR"] = str(WORK / "local" / "nippou")
+sys.path.insert(0, str(ROOT / "tools" / "nippou"))
+
+
+def load(name: str, *parts: str):
+    """ツールの部品を1つだけ読む(ツールどうしで同じ名前の部品があるため、道で指す)。"""
+    path = ROOT.joinpath(*parts)
+    inside = [str(path.parent)] if path.name == "__init__.py" else None
+    spec = importlib.util.spec_from_file_location(name, path, submodule_search_locations=inside)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def enc(value):
+    """JSON に入れる形へ。"""
+    if isinstance(value, bool) or value is None or isinstance(value, (int, str)):
+        return value
+    if isinstance(value, float):
+        return {"f": repr(value)}
+    if isinstance(value, bytes):
+        return {"b": value.hex()}
+    if isinstance(value, dict):
+        return {k: enc(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [enc(v) for v in value]
+    raise TypeError(type(value))
+
+
+def answer(fn, *args, **kwargs):
+    """答え。例外なら {"err": true}。"""
+    try:
+        return enc(fn(*args, **kwargs))
+    except Exception:                               # noqa: BLE001 - 何の例外でも「断った」
+        return {"err": True}
+
+
+def said(fn, *args, **kwargs):
+    """答え。例外なら、その文を {"err": 文}。"""
+    try:
+        return enc(fn(*args, **kwargs))
+    except Exception as exc:                        # noqa: BLE001
+        return {"err": str(exc)}
+
+
+def no_place(value, *roots):
+    """道の違い(実行のたびに変わる場所・区切り)を消す。"""
+    if isinstance(value, (str, Path)):
+        value = str(value)
+        for root in roots:
+            value = value.replace(str(root), PLACE)
+        return value.replace("\\", "/")
+    if isinstance(value, dict):
+        return {k: no_place(v, *roots) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [no_place(v, *roots) for v in value]
+    return value
+
+
+def tree(root: Path) -> dict:
+    """フォルダの中のファイルぜんぶ(相対の道 → 中身)。行の終わりは \\n にそろえる。"""
+    return {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def plant(root: Path, files: dict) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+
+
+_COUNT = [0]
+
+
+def fresh(name: str) -> Path:
+    _COUNT[0] += 1
+    path = WORK / f"{name}{_COUNT[0]}"
+    path.mkdir(parents=True)
+    return path
+
+
+# ==================================================================
+# 土1 丸め・文字
+# ==================================================================
+FLOATS = [0.0, -0.0, 0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5, 0.8, 43.7, 107.8, 1e14, 1e15, 1e16, 1e17, 123456789012345.6,
+          562949953421312.5, 106.475, 304.05, 8.444999999999999, 1e-4, 1e-5, 1.5e-7, 9.995, 0.05, 0.005, 1.005, 2.675,
+          1160.5, 1e22, 1e27, 1.7e308, 5e-324, 3.5e38, float("inf"), float("-inf"), float("nan"), 0.1 + 0.2, 100.0,
+          99999.5, 999999999999999.0, 0.82, 0.8200000001, 0.49999999999999994, 4503599627370497.5]
+TEXTS = ["", " ", "\u3000", "0", "00", "12", "-12", "+12", "12abc", "abc", ".5", "5.", ".", "-", "+", "1.2.3", "1e3", "1e",
+         "1E-2", "1,234", "1 234", " 12 ", "\t12", "12", "12.5", "-5", "1_000", "_1", "1_", "1__0",
+         "inf", "-Infinity", "nan", "NaN", "0x10", "1e999", "-1e999", "12\n", "\x1c7", "٣٤", "0.8mm", "+-1", "1.", "1.e2",
+         "₅", "½", "Ⅴ", "㎏", "アイウ", "ガ", "¥5", "True", "106.475", "-0", "-0.001", "0.0", "9" * 40, "Straße", "İı", "ΣΑΣ",
+         "DŽ", "ffi", "コイル", "㈱テスト", "①②", "L-1", "LVC", "a\u3000b\x1fc\u2003d", "\u200b12", "\ufeffx"]
+
+
+def random_floats(rng: random.Random, n: int) -> list:
+    out = []
+    for _ in range(n):
+        k = rng.randrange(6)
+        if k == 0:
+            out.append(rng.randrange(1, 40000) / rng.choice([2, 4, 8, 10, 20, 100, 200, 1000]))
+        elif k == 1:
+            out.append(rng.randrange(1, 30000) / (rng.randrange(1, 9999) / 100))
+        elif k == 2:
+            out.append(rng.uniform(-1, 1) * 10 ** rng.randrange(-8, 20))
+        elif k == 3:
+            out.append(rng.randrange(1, 10 ** 6) / 1000 + 0.0005)
+        elif k == 4:
+            out.append(rng.randrange(1, 60) * (rng.randrange(1, 99999) / 100))
+        else:
+            out.append(-rng.randrange(1, 10 ** 5) / 100 - 0.005)
+    return out
+
+
+def random_texts(rng: random.Random, n: int) -> list:
+    pool = list("0123456789") * 2 + list("..,+-eE_ \u3000\t") + ["1", "2", "0", ".", "a", "無"]
+    return ["".join(rng.choice(pool) for _ in range(rng.randrange(1, 9))) for _ in range(n)]
+
+
+def cell(rng: random.Random) -> str:
+    """実績の欄に入っていそうな字。"""
+    return rng.choice(["", "", "0", "0.0", " ", "12", "3", "5", "12", " 7 ", "1.5", "abc", "-3", "1e3", "0.05",
+                       str(rng.randrange(1, 500)), f"{rng.randrange(1, 99999) / 100:.2f}", f"{rng.randrange(1, 9999) / 10:.1f}"])
+
+
+def rounding(rng, many):
+    from nippou.logic import calculations as calc, numeric as num
+    floats = FLOATS + random_floats(rng, 40000 if many else 260)
+    texts = TEXTS + random_texts(rng, 20000 if many else 140)
+    values = [None, True, False, 0, 1, -7, 123456789012] + floats + texts
+
+    def simple(name, count):
+        fn = getattr(calc, name)
+        rows = [[cell(rng) for _ in range(count)] for _ in range(20000 if many else 250)]
+        return [[row, answer(fn, *row)] for row in rows]
+    pages = []
+    for _ in range(6000 if many else 120):
+        numbers = list(range(1, rng.randrange(2, 9)))
+        rng.shuffle(numbers)
+        page = {n: {k: cell(rng) for k in ("UNI", "MAI", "TUT", "WEI", "CON") if rng.random() < 0.85}
+                for n in numbers if rng.random() < 0.9}
+        before = [[n, dict(r)] for n, r in page.items()]
+        asks = [[n, k, answer(calc.weight_needs_asking, page, n, k), answer(calc.weight_if_recalculated, page, n),
+                 answer(calc.previous_unit_weight, page, n)] for n in range(0, 9) for k in ("MAI", "TUT", "UNI")]
+        whole = answer(calc.totals, page)
+        done = answer(calc.apply_weights, page, row_count=8)
+        pages.append([before, asks, whole, done, None if done == {"err": True} else [[n, dict(r)] for n, r in page.items()]])
+    weights = []
+    for _ in range(20000 if many else 250):
+        con, mai, tut, wei = (cell(rng) for _ in range(4))
+        unit = rng.choice([0.0, -1.0, 12.35, rng.randrange(1, 9999) / 100])
+        weights.append([[con, enc(unit), mai, tut, wei], answer(calc.work_weight, con=con, unit=unit, mai=mai, tut=tut, wei=wei)])
+    # 文字: 古い Unicode にもある字だけ(Python の版で答えが変わらないもの)
+    old = unicodedata.ucd_3_2_0
+    letters = [chr(c) for c in range(0x20, 0x30000) if not 0xD800 <= c < 0xE000 and old.category(chr(c)) not in ("Cn", "Co")]
+    letters = letters if many else rng.sample([c for c in letters if c < "\u2000" or "\u3000" <= c < "\u3400" or "\uf900" <= c < "\U00010000"], 700)
+    strings = texts + letters + ["".join(rng.choice(letters) for _ in range(5)) for _ in range(20000 if many else 200)]
+    from nippou.logic import access_rights
+    fold = access_rights.fold
+    return {
+        "values": [[enc(v), num.is_numeric(v), answer(num.to_float, v)] for v in values],
+        "floats": [[enc(v)] + [answer(num.vba_round_half_away_from_zero, v, n) for n in range(4)]
+                   + [answer(num.format_fixed, v, n) for n in range(4)] for v in floats],
+        "unit_weight": simple("unit_weight", 4), "package_count": simple("package_count", 2),
+        "package_total": simple("package_total", 2), "tons": simple("tons", 1), "work_weight": weights, "pages": pages,
+        "strings": [[t, unicodedata.normalize("NFKC", t), t.casefold(), fold(t), " ".join(t.split()), t[:3]] for t in strings],
+    }
+
+
+# ==================================================================
+# 土2 共有の読み方
+# ==================================================================
+def random_db(rng: random.Random) -> list:
+    """作り物の表(文と値の並び)。"""
+    out = []
+    for t in rng.sample(["品名マスタ", "作業者", "x\"y", "空の表", "T1"], rng.randrange(1, 5)):
+        cols = rng.sample(["ID", "名称", "値", "備考 欄", "a\"b"], rng.randrange(1, 5))
+        name = '"' + t.replace('"', '""') + '"'
+        kinds = [rng.choice(["", "TEXT", "INTEGER", "REAL", "BLOB"]) for _ in cols]
+        out.append([f"CREATE TABLE {name} (" + ", ".join('"' + c.replace('"', '""') + f'" {k}' for c, k in zip(cols, kinds)) + ")"])
+        for _ in range(0 if t == "空の表" else rng.randrange(0, 6)):
+            row = [rng.choice([None, 1, -3, 1.5, 2.0, "あ", "", "007", b"\x00\xff", "1.50", 10 ** 12]) for _ in cols]
+            out.append([f"INSERT INTO {name} VALUES (" + ",".join("?" * len(cols)) + ")"] + row)
+    if rng.random() < 0.4:
+        out.append(["CREATE VIEW 見る AS SELECT 1 AS n"])
+    return out
+
+
+def make_db(path: Path, statements) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        for sql, *values in statements:
+            conn.execute(sql, values)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def rows_of(rows) -> list:
+    return [[[k, enc(v)] for k, v in r.items()] for r in rows]
+
+
+TABLE = [["CREATE TABLE \"表\" (\"番号\" INTEGER PRIMARY KEY, \"名\" TEXT UNIQUE, \"値\")"],
+         ["CREATE INDEX \"値の印\" ON \"表\" (\"値\")"],
+         ["INSERT INTO \"表\" VALUES (1, 'あ', 1.5)"], ["INSERT INTO \"表\" VALUES (2, 'い', NULL)"],
+         ["INSERT INTO \"表\" VALUES (3, 'う', 1.5)"]]
+
+
+def random_ops(rng: random.Random) -> list:
+    val = lambda: {rng.choice(["番号", "名", "値", "無い列"] if rng.random() < 0.15 else ["番号", "名", "値"]):     # noqa: E731
+                   rng.choice([None, 1, 2, 7, 1.5, "あ", "い", "え", ""]) for _ in range(rng.randrange(0, 3))}
+    table = lambda: "表" if rng.random() < 0.93 else "無い表"                                                    # noqa: E731
+    out = []
+    for _ in range(rng.randrange(3, 9)):
+        how = rng.choice(["insert", "update", "delete", "execute", "query"])
+        if how in ("insert", "delete"):
+            out.append([how, table(), val()])
+        elif how == "update":
+            out.append([how, table(), val(), val()])
+        elif how == "execute":
+            out.append(["execute", rng.choice(["DELETE FROM \"表\" WHERE \"番号\" > ?", "UPDATE \"表\" SET \"値\" = 1 WHERE \"番号\" = ?"]), [2]])
+        else:
+            out.append(["query", "SELECT * FROM \"表\" WHERE \"番号\" >= ? ORDER BY \"番号\"", [rng.randrange(0, 4)]])
+    return out
+
+
+def do_op(conn, op):
+    how, *a = op
+    if how == "query":
+        return rows_of(conn.query(*a))
+    return getattr(conn, how)(*a)
+
+
+def sources(rng, many):
+    from nippou import source_db as ns
+    load("golden_calendar_dbkit", "tools", "calendar", "calendar_app", "dbkit", "__init__.py")
+    cs = importlib.import_module("golden_calendar_dbkit.source_db")
+    times = 400 if many else 12
+    paths = ["/共有/マスタ/品名.sqlite3", "/a/b.db", "/a/no_ext", "/a/x.y.z.sqlite3", "/A/B.DB", "/あ い/う%#?.sqlite3"]
+
+    # ---- 読む
+    reads = []
+    for i in range(times):
+        root = fresh("読む")
+        db, statements = root / f"元{i}.sqlite3", random_db(rng)
+        make_db(db, statements)
+        tables = ns.list_tables(db, strict=True)
+        with cs.connect(db) as conn:
+            cal = [conn.way, conn.table_names(), [[t, conn.columns(t), rows_of(conn.query(f"SELECT * FROM {cs.quote_identifier(t)}")),
+                                                  conn.has_table(t), conn.has_index(t)] for t in conn.table_names() if '"' not in t], conn.has_table("無い表")]
+        p, c = ns.probe(db), cs.probe(db)
+        reads.append([db.name, statements, {
+            "tables": tables, "counts": list(ns.table_counts(db).items()),
+            "each": [[t, ns.columns(db, t), rows_of(ns.read_table(db, t))] for t in tables],
+            "missing": [ns.columns(db, "無い表"), no_place(said(ns.read_table, db, "無い表"), root)],
+            "query": [rows_of(ns.read_query(db, "SELECT ? AS a, ? AS b, 1 AS a", ("あ", None))), said(ns.read_query, db, "壊れた文")],
+            "probe": [p.exists, p.is_sqlite, p.sidecars, p.journal, p.tables, p.error, p.ok],
+            "calendar": cal, "calendar_probe": [c.ok, c.is_sqlite, c.sidecars, c.journal, c.opened_by, c.tables, c.error, c.hint()],
+            "calendar_missing": said(lambda: cs.connect(db).query("SELECT * FROM 無い表")),
+        }])
+
+    # ---- 開けないもの(中身 → 断り方)
+    bad = []
+    for name, data in [("無い.sqlite3", None), ("文字.sqlite3", b"hello"), ("空.sqlite3", b""), ("頭だけ.db", b"SQLite format 3\0" + b"x" * 200)]:
+        root = fresh("壊")
+        path = root / name
+        if data is not None:
+            path.write_bytes(data)
+        with mock.patch.object(ns.time, "sleep"):
+            p = ns.probe(path)
+            got = [said(ns.read_table, path, "表"), ns.table_counts(path), ns.list_tables(path),
+                   [p.exists, p.is_sqlite, p.sidecars, p.journal, p.tables, p.error, p.ok]]
+        c = cs.probe(path)
+        # sqlite の断り方の文は、版で変わらないものだけがここに出る
+        bad.append([name, enc(data), no_place(got, root), no_place([said(cs.connect, path) if data is None else None,
+                                                                  c.ok, c.is_sqlite, c.opened_by, c.hint()], root)])
+
+    # ---- 書く
+    writes = []
+    for _ in range(times * 2):
+        ops = random_ops(rng)
+        got = []
+        for kit, ways in ((ns, {}), (cs, {"read_only": False})):
+            db = fresh("書く") / "元.sqlite3"
+            make_db(db, TABLE)
+            with kit.connect(db, **ways) as conn:
+                out = [said(do_op, conn, op) for op in ops]
+                out.append(rows_of(conn.query("SELECT * FROM \"表\" ORDER BY \"番号\"")))
+            got.append(out)
+        writes.append([ops] + got)
+    groups = []
+    for ops in [[["insert", "表", {"名": "か"}], ["delete", "表", {"番号": 1}]], [["insert", "表", {"名": "か"}], ["insert", "表", {"名": "あ"}]]]:
+        db = fresh("組") / "元.sqlite3"
+        make_db(db, TABLE)
+        with ns.connect(db) as conn:
+            def together():
+                with conn.transaction() as tx:
+                    for how, table, values in ops:
+                        tx.execute(*(cs.build_insert if how == "insert" else cs.build_delete)(table, values))
+            groups.append([ops, said(together), rows_of(conn.query("SELECT * FROM \"表\" ORDER BY \"番号\""))])
+    unless = []
+    db = fresh("無ければ") / "元.sqlite3"
+    make_db(db, TABLE)
+    with cs.connect(db, read_only=False) as conn:
+        for values, exists in [({"名": "お"}, "お"), ({"名": "お"}, "お"), ({"名": "あ"}, "無い")]:
+            unless.append([values, exists, said(conn.insert_unless, "表", values, "SELECT COUNT(*) FROM \"表\" WHERE \"名\" = ?", (exists,))])
+        end = rows_of(conn.query("SELECT * FROM \"表\" ORDER BY \"番号\""))
+    with cs.connect(db) as conn:
+        readonly = [said(conn.insert, "表", {"名": "x"}), said(conn.insert_unless, "表", {"名": "x"}, "SELECT 0")]
+
+    # ---- 文と断り方
+    names = ["表", "x\"y", "a b", "x]y", "", " ", "a;b", "[x]", "あ\0", "a\nb"]
+    builds = []
+    for table in ("表", "x\"y", ""):
+        for values in ({}, {"a": 1}, {"a": None, "b\"c": "x"}, {"": 1}):
+            builds.append([table, values, said(cs.build_insert, table, values), said(cs.build_delete, table, values),
+                           said(cs.build_delete_one, table, values), said(cs.build_update, table, {"v": 2.5}, values),
+                           said(cs.build_update, table, values, {"k": 1})])
+    marks = ["database is locked", "DATABASE TABLE IS LOCKED", "database is busy", "UNIQUE constraint failed: t.a", "no such column: x",
+             "no such table: t", "table t has no column named z", "disk I/O error", "unable to open database file", "file is not a database",
+             "attempt to write a readonly database", "PRIMARY KEY must be unique", "column a is not unique", "NOT NULL constraint failed: t.a",
+             "interrupted", "cannot commit", "database schema has changed", "network name is no longer available"]
+    kinds = [cs.is_lock_error, cs.is_duplicate_error, cs.is_missing_column_error, cs.is_missing_table_error, cs.is_transient_error]
+    messages = [[m] + [fn(sqlite3.OperationalError(m)) or fn(sqlite3.IntegrityError(m)) for fn in kinds] for m in marks]
+
+    # ---- 探す
+    finds = []
+    pool = ["品名.sqlite3", "品名.db", "作業者.DB", "作業者.db", "x.pending_1.sqlite3", "読む.txt", "Master.SQLITE3", "master.db", "下/中.db", "拡張なし"]
+    for _ in range(times):
+        root = fresh("探す")
+        files = sorted(rng.sample(pool, rng.randrange(0, 7)))
+        # 大文字小文字だけが違う名前は、Windows では同じファイルになる
+        files = [f for i, f in enumerate(files) if f.lower() not in {g.lower() for g in files[:i]}]
+        for f in files:
+            (root / f).parent.mkdir(exist_ok=True)
+            (root / f).write_bytes(b"x")
+        asks = rng.sample(["品名", "品名.accdb", "作業者", "MASTER.accdb", "無い", "中"], 3)
+        finds.append([files, asks, no_place([ns.find(root, *asks), [cs.find(root, a) for a in asks],
+                                             [p.name for p in cs.list_source_files(root)],
+                                             [cs.file_checked(root / f) for f in ("品名.db", "無い/無い.db")],
+                                             cs.confirmed_absent(root / "無い" / "a"), cs.list_source_files_checked(root / "無い")], root)])
+    asks = ["品名", "無い"]
+    return enc({"copy_names": [[p, ns._copy_name(Path(p))] for p in paths], "reads": reads, "bad": bad, "table": TABLE, "writes": writes,
+            "groups": groups, "unless": [unless, end, readonly], "builds": builds, "messages": messages,
+            "quotes": [[n, ns.quote_identifier(n), said(cs.quote_identifier, n)] for n in names], "finds": finds, "asks": asks,
+            "unreadable": cs.unreadable_message("X:/共有", OSError("つながらない"))})
+
+
+# ==================================================================
+# 土3 手元DB
+# ==================================================================
+def random_json(rng, depth=0):
+    k = rng.randrange(9 if depth < 3 else 7)
+    if k <= 1:
+        return "".join(rng.choice(["あ", "A", "\"", "\\", "\n", "\t", "\x01", "/", " ", "é", "😀", "\u2028", "\x7f", "<", ",", "'", "\u3000"])
+                       for _ in range(rng.randrange(0, 6)))
+    if k <= 6:
+        return [rng.randrange(-10 ** 6, 10 ** 12), rng.randrange(-9999, 9999) / 100, True, None, False][k - 2]
+    if k == 7:
+        return [random_json(rng, depth + 1) for _ in range(rng.randrange(0, 4))]
+    return {rng.choice(["あ", "b", "c", "名", "10", "2"]): random_json(rng, depth + 1) for _ in range(rng.randrange(0, 4))}
+
+
+def local_store(rng, many):
+    from dbkit import sqlite_toolkit as kit
+    from nippou.db import connection as con
+    first = ["CREATE TABLE t (id INTEGER PRIMARY KEY, 名 TEXT UNIQUE, 値 REAL)", "INSERT INTO t VALUES (1, 'あ', 1.5)",
+             "INSERT INTO t VALUES (2, 'い', NULL)"]
+    R = dict(max_retry=0, retry_wait_sec=0)
+    pick = rng.choice
+
+    def random_op():
+        values = lambda: {pick(["名", "値", "id", "無い列"] if rng.random() < 0.1 else ["名", "値", "id"]):          # noqa: E731
+                          pick([None, 1, 5, 2.5, "あ", "う", "え", "xyz"]) for _ in range(rng.randrange(1, 3))}
+        return pick([["insert", values()], ["key", pick(["id", "名"]), pick([1, 2, 3, "あ", "無い"]), values()],
+                     ["where", "値 > ?", [pick([0, 1, 5])], values()], ["exec", "DELETE FROM t WHERE 名 = ?", [pick(["あ", "え"])]],
+                     ["all", "SELECT * FROM t ORDER BY id", []], ["one", "SELECT 名, 値 FROM t ORDER BY id DESC", []]])
+    fixed = [["insert", {"名": "う", "値": 3}], ["insert", {"名": "う", "値": 3}], ["insert", {"無い列": 1}], ["key", "id", 99, {"値": 1}],
+             ["where", "無い = 1", [], {"値": 0}], ["exec", "CREATE TABLE u (x)", []], ["exec", "壊れた文", []],
+             ["all", "SELECT * FROM t WHERE id > 50", []], ["all", "SELECT * FROM 無い", []], ["one", "SELECT 名 FROM t WHERE 0", []]]
+    runs = []
+    for ops in [fixed] + [[random_op() for _ in range(8)] for _ in range(3000 if many else 40)]:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        for sql in first:
+            conn.execute(sql)
+        conn.commit()
+        got = []
+        for how, *a in ops:
+            if how in ("insert", "exec"):
+                r = kit.insert_record(conn, "t", a[0], **R) if how == "insert" else kit.execute_with_retry(conn, a[0], a[1], **R)
+                got.append([r.ok, r.rowcount, r.error])
+            elif how in ("key", "where"):
+                u = kit.update_record(conn, "t", a[0], a[1], a[2], **R) if how == "key" else \
+                    kit.update_record(conn, "t", "", None, a[2], where_clause=a[0], where_params=a[1], **R)
+                got.append([u.ok, u.rowcount, u.reason, u.error])
+            elif how == "all":
+                rows = kit.fetch_all(conn, a[0], a[1], **R)
+                got.append(None if rows is None else rows_of([dict(r) for r in rows]))
+            else:
+                row = kit.fetch_one(conn, a[0], a[1], **R)
+                got.append(None if row is None else rows_of([dict(row)])[0])
+        conn.close()
+        runs.append([enc(ops), enc(got)])
+
+    # ---- 開き方(読めない ≠ 無い)
+    opens = []
+    for files, target, create, base in [
+            ([], "手元.db", False, None), ([], "手元.db", True, None), ([], "無い/手元.db", True, None), ([], "無い/深い/手元.db", True, "."),
+            ([], "手元.db", True, "."), (["手元.db"], "手元.db", False, None), (["手元.db"], "手元.db", True, None),
+            ([], "無い/手元.db", False, None), ([], "無い/手元.db", True, "無い")]:
+        root = fresh("開く")
+        for f in files:
+            (root / f).write_bytes(b"")                    # 0 バイト = 書きかけ
+        path = root / target
+
+        def go():
+            conn = con.open_rw(path, create=create, base=None if base is None else root / base)
+            n = conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+            conn.close()
+            return n
+        opens.append([files, target, create, base, answer(con.file_state, path), no_place(said(go), root),
+                      sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())])
+
+    def broken(make):
+        """わざと起こした失敗を、壊れていると見るか。"""
+        try:
+            make()
+        except sqlite3.Error as exc:
+            return con.is_broken_db_error(exc)
+        return None
+    junk = fresh("壊") / "a.db"
+    junk.write_bytes(b"x" * 5000)
+    memory = lambda *sql: [c.execute(s) for c in [sqlite3.connect(":memory:")] for s in sql]        # noqa: E731
+    judged = {"壊れた中身": broken(lambda: sqlite3.connect(str(junk)).execute("SELECT * FROM t")),
+              "無い表": broken(lambda: memory("SELECT * FROM 無い")), "重なり": broken(lambda: memory(
+                  "CREATE TABLE t (a UNIQUE)", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (1)")),
+              "開けない": broken(lambda: sqlite3.connect(str(junk.parent / "無い" / "a.db")))}
+    values = [random_json(rng) for _ in range(4000 if many else 100)]
+    return {"first": first, "runs": runs, "opens": opens, "judged": judged,
+            "locks": [[m, kit.is_lock_error(sqlite3.OperationalError(m))] for m in
+                      ["database is locked", "DATABASE IS BUSY", "no such table: t", "database table is locked: t"]],
+            "sanitize": [[t, kit.sanitize_for_db(t)] for t in (" a\tb\r\nc\n", "\u3000x\u3000", "\r\r\n", "")],
+            "json": [[v, json.dumps(v, ensure_ascii=False), json.dumps(v, ensure_ascii=False, sort_keys=True),
+                      json.dumps(v, ensure_ascii=False, indent=2), json.dumps(v, ensure_ascii=False, indent=1), str(v)] for v in values]}
+
+
+# ==================================================================
+# 土4 ログ・出来事
+# ==================================================================
+def random_event(rng: random.Random, rule, at: datetime) -> dict:
+    pick = rng.choice
+    kind = pick(["error", "client", "warn", "refused", "op", "info"])
+    fields = {"terminal": pick(["PC-01", "PC-02", ""]), "screen": pick(["日報入力", "設定", ""]),
+              "action": pick(["POST /api/entry/save", "GET /records", "POST /api/知らない", "/だけ", ""]),
+              "status": pick([200, 400, 500, "", None]), "message": pick(["", "保存できません", "エラー番号 E1", "あ", "長い" * 251 if rng.random() < 0.2 else "x"]),
+              "cause": pick(["", "OSError: 書けない", "ValueError: x"]), "where": pick(["", "a.py:10 (f)"]), "line": pick(["L-1", ""]),
+              "key": pick(["2026/12/01 L-1 1直", ""]), "recall": pick([True, False]), "admin": pick([True, False]),
+              "tab": pick(["t1", "t2", ""]), "ms": pick([12, 3.5, ""]), "version": pick(["4.55.0", ""]), "logger": pick(["nippou.x", ""]),
+              "input": pick([{"a": "1", "b[0]": "x,y"}, {}, ""]), "crumbs": pick([["押した", "開いた"], [], ""]), "trace": pick(["", "x\ny\"z"]),
+              "count": pick(["", "前の1分に同じものがほか 3 件"]), "知らない欄": 1}
+    if rng.random() < 0.3:
+        fields["label"] = pick(["保存", ""])
+    fields = {k: v for k, v in fields.items() if rng.random() < 0.8}
+    ident = f"{pick('ECWROI')}{at:%m%d}-{at:%H%M}-{rng.randrange(999):03d}"
+    return [kind, at.isoformat(timespec="milliseconds"), ident, fields, rule.make(kind, at=at, id=ident, **fields)]
+
+
+def logs(rng, many):
+    from nippou import log_names as names
+    from nippou.logic import event_log as rule
+    from nippou.services import event_log as svc
+    pick, big = rng.choice, 30 if many else 1
+    terms = ["PC-01", "a b/c:d", "", "///", "端末 1号", "_x_", "コン\\ピュ*タ", "a\u3000\tb"]
+    day = datetime(2026, 12, 3, 4, 5, 6, 789000)
+    named = [[t, names.safe(t), names.text_log_name(t), names.launch_log_name("launcher.log", t), names.launch_log_name("guard.log", t),
+              names.launch_log_name("ほか.log", t), names.event_name(day.date(), t), names.note_name(t)] for t in terms]
+    dates = [[n, (lambda d: d and d.isoformat())(names.event_date(n))] for n in
+             ["nippou_出来事_2026-12-03_PC.jsonl", "出来事_2026-12-03_PC.jsonl", "出来事_2026-13-03_PC.jsonl", "nippou_なぜなぜ_PC.jsonl",
+              "出来事_2026-1-3_PC.jsonl", "nippou_出来事_2026-12-03.jsonl", "x出来事_2026-12-03_P.jsonl", "出来事_0000-01-01_P.jsonl"]]
+
+    # ---- 動作の記録(書き方・送り)
+    texts = []
+    for size, keep in [(200, 5), (90, 2), (10 ** 6, 5)]:
+        root = fresh("記録")
+        h = logging.handlers.RotatingFileHandler(root / "a.log", maxBytes=size, backupCount=keep, encoding="utf-8")
+        h.setFormatter(logging.Formatter("%(asctime)s\t%(levelname)s\t%(name)s\t%(message)s"))
+        lines = []
+        for i in range(40):
+            level, name, text = pick(["DEBUG", "INFO", "WARNING", "ERROR"]), pick(["nippou", "nippou.db"]), "あa1"[:rng.randrange(1, 4)] * rng.randrange(1, 20)
+            at = day + timedelta(milliseconds=rng.randrange(10 ** 7))
+            rec = logging.LogRecord(name, getattr(logging, level), "x.py", 1, text, None, None)
+            rec.created, rec.msecs = at.timestamp(), at.microsecond // 1000
+            h.emit(rec)
+            lines.append([at.isoformat(timespec="milliseconds"), level, name, text])
+        h.close()
+        texts.append([size, keep, lines, tree(root)])
+
+    # ---- 決まり
+    methods = ["GET", "POST", "post", "PUT", "DELETE", "HEAD"]
+    urls = sorted({p for _, p in rule.ACTION_LABELS} | {"/", "/favicon.ico", "/static/a.js", "/api/health", "/api/知らない", "/gwx", "/records/1",
+                                                      "/api/entry/save", "/api/settings/admin", "/sv/x", "/api/log/list"})
+    calls = [[m, u, rule.label_of(m, u), [rule.should_record(m, u, s, quiet=q) for s in (200, 404, 500) for q in (False, True)]]
+             for m in methods for u in urls + [u + "/x" for u in urls]]
+    bodies = [{"draft": True}, {"draft": 0}, {"enable": 1}, {"enable": ""}, {}, None, [1], "x"]
+    labels = [[m, u, b, rule.request_label(m, u, b)] for m, u in [("POST", "/api/entry/save"), ("POST", "/api/settings/admin"), ("GET", "/")]
+              for b in bodies]
+    inputs = [{"password": "作り物", "x": {"token": "", "y": None}}, {"a": list(range(13)), "b": [], "c": [1, [2, [3, [4, [5]]]]]}, "x", 3, None,
+              {f"k{i}": i for i in range(50)}, {"長い": "あ  い\n" * 40}, {"新しいパスワード": "x", "Secret_Key": 5, "deep": {"a": {"b": {"c": {"d": 1}}}}}]
+    inputs += [random_json(rng) for _ in range(150 * big)]
+    events = [random_event(rng, rule, day.replace(hour=8) + timedelta(seconds=rng.randrange(7200))) for _ in range(50 * big)]
+    records = [e[4] for e in events]
+    notes = [rule.clean_analysis(b) for b in [{}, {"whys": ["a", "  b ", None, 3, "e", "f"], "status": "done", "by": "x" * 60, "measure": "あ" * 500},
+                                              {"whys": "abc", "status": "無い"}, {"status": "doing", "measure": " 直す "}] if not isinstance(b.get("whys"), str)]
+    raws = [{}, {"whys": ["a", "  b ", None, 3, "e", "f"], "status": "done", "by": "x" * 60, "measure": "あ" * 500}, {"status": "doing", "measure": " 直す "}]
+    each = []
+    for i, r in enumerate(records):
+        note = pick([None] + notes)
+        steps = rule.timeline(records[max(0, i - 20):i + 20], r)
+        each.append([note, [s["id"] for s in steps], rule.step_text(r), rule.headline(r), rule.why_hint(r), rule.sheet(r, steps, note),
+                     rule.csv_row(r, note), rule.list_row(r, note)])
+    selects = [[scope, term, text, limit, [r["id"] for r in rule.select(records, scope=scope, terminal=term, text=text, limit=limit)]]
+               for scope in ("errors", "problems", "all", "知らない") for term in ("", "PC-01") for text in ("", "保存", " OSERROR ", "無い字")
+               for limit in (500, 5)]
+    times = ["2026-12-03T04:05:06.789", "2026-12-03T04:05:06", "2026-12-03", "", "x", "2026-13-01T00:00:00", "2026-12-03T04:05"]
+
+    # ---- 置き場所と読み書き
+    stores = []
+    today = date(2026, 12, 3)
+    for i in range(6 * big):
+        root = fresh("出来事")
+        want, local, term = root / "共有", root / "手元", "PC 01"
+        blocked = i % 3 == 2                               # 決めた所に書けない(同じ名前のファイルがある)
+        before = {f"共有/{d}{p}{day}_{t}.jsonl": '{"id": "E1203-0800-OLD", "at": "2026-12-03T08:00:00", "kind": "error"}\n壊れた行\n[1]\n\n{"at": "x"}\n'
+                  for d, p, day, t in [("", "出来事_", "2026-12-03", "PC_01"), ("nippou/", "nippou_出来事_", "2026-01-01", "PC_01"),
+                                      ("nippou/", "nippou_出来事_", "2026-01-01", "PC_02"), ("nippou/", "nippou_出来事_", "2026-12-02", "PC_01")]
+                  if rng.random() < 0.7} if not blocked else {"共有": "x"}
+        plant(root, before)
+        put = [pick(records) for _ in range(6)]
+        with mock.patch.object(svc, "configured_dir", lambda: want), mock.patch.object(svc, "default_dir", lambda: local), \
+                mock.patch.object(svc, "terminal_name", lambda: term):
+            svc.reset()
+            for r in put:
+                svc.record(r)
+            svc.flush()
+            fell = bool(svc._fallback["reason"])
+            wrote = [[r["id"], raws[1]] for r in put[:2]]
+            with mock.patch.object(svc, "datetime", mock.Mock(now=lambda: day)):
+                for ident, body in wrote:
+                    svc.save_analysis(ident, body)
+            files = tree(root)
+            loaded = [r.get("id") for r in svc.load(today - timedelta(days=1), today)]
+            errors = svc.open_errors(2, today=today)
+            found = svc.find(put[0]["id"], around=today)[0]
+            kept = svc.analyses()
+            whole = svc.load(today - timedelta(days=1), today)
+            svc.export_csv(whole, kept, now=day)
+            out = tree(root)
+            csv = {k: v for k, v in out.items() if k not in files}
+            gone = svc.purge(today)
+            stores.append([before, put, wrote, {"fell": fell, "files": files, "loaded": loaded, "errors": errors, "found": found,
+                                                "notes": sorted(kept), "csv": csv, "gone": gone, "left": sorted(tree(root)),
+                                                "terminals": svc.terminals(whole)}])
+            svc.reset()
+    ids = []
+    for seed in range(20):
+        order, r = [], random.Random(seed)
+        rule._ISSUED.clear()
+        with mock.patch.object(rule.random, "choice", lambda text: order.append(r.randrange(len(text) if seed else 1)) or text[order[-1]]):
+            got = [rule.new_id(pick(["error", "op", "無い"]) if seed else "op", day) for _ in range(3)]
+        ids.append([order, got])
+    return {"named": named, "dates": dates, "export": names.export_name(day), "texts": texts, "calls": calls, "labels": labels,
+            "inputs": [[v, rule.summarize_input(v)] for v in inputs], "status": [[s, rule.kind_of_status(s)] for s in (200, 302, 399, 400, 499, 500, 503)],
+            "keys": [[a, rule.key_text(recall=a[0], report_date=a[1], line=a[2], shift=a[3], page=a[4])] for a in
+                     [[True, "2026/12/01", "L-1", "1直", 2], [False, "2026/12/01", "L-1", "", 2], [True, "", "", "", 2], [True, "", "HVC", "", None]]],
+            "events": events, "each": each, "selects": selects, "raws": [[b, rule.clean_analysis(b)] for b in raws],
+            "times": [[t, (lambda d: d and d.isoformat())(rule.parse_at(t))] for t in times], "stores": stores, "ids": ids}
+
+
+# ==================================================================
+# 土5 設定・配布設定・管理者パスワード・アクセス権限
+# ==================================================================
+def settings(rng, many):
+    from nippou import admin_password as ap, config, distribution as dist, user_settings as us
+    from nippou.logic import access_rights as ar, line_names as ln
+    pick, times = rng.choice, 1500 if many else 60
+
+    def value():
+        return pick(["", " ", None, True, False, 0, 3, 1.5, "あ", "X:\\共有", ["a"], {"b": 1}])
+    keys = ["report_out_dir", "terminal_line", "terminal_maru_sub", "time_split_enabled", "time_split_shift_enabled", "sound_dir", "自由"]
+    stored = []
+    for i in range(times):
+        root = fresh("設定")
+        path = root / "data" / "user_settings.json"
+        before = pick([None, "{}", "", "壊れ{", "[1]", json.dumps({k: value() for k in rng.sample(keys, 4)}, ensure_ascii=False)])
+        if before is not None:
+            plant(root, {"data/user_settings.json": before})
+        ops = [["forget", pick(keys)] if rng.random() < 0.3 else ["save", {k: value() for k in rng.sample(keys, rng.randrange(1, 3))}]
+               for _ in range(rng.randrange(1, 4))]
+        shared = {k: v for k, v in ((k, value()) for k in keys) if us._is_set(v)}
+        if before is None:                                 # Python は 0 と False、1 と 1.0 と True を同じ値とみなす
+            ops, shared = [["save", dict(zip(keys, (0, False, 1, True, 1.0, [0])))]], dict(zip(keys, (False, 0, 1.0, 1, 2, [False])))
+        with mock.patch.object(config, "USER_CONFIG_PATH", path), \
+                mock.patch.object(dist, "value", shared.get):
+            for how, a in ops:
+                us.forget(a) if how == "forget" else us.save_many(a)
+            data = us.load_checked()
+            stored.append([before, ops, tree(root), shared, [[k, us.get(k), us.terminal_value(k, data), us.origin(k)] for k in keys]])
+
+    # ---- 管理者パスワード(作り物)
+    default = "見本の合言葉"
+    fixed = [ap._encode(p, s, n) for p, s, n in [("たんご1234", b"0123456789abcdef", 1000), ("x", b"\xff" * 16, 7), ("", b"", 1)]]
+    matches = [[p, s, ap._matches(p, s)] for p in ("たんご1234", "x", "", "違う") for s in
+               fixed + ["", "pbkdf2$1000$x", "md5$1$eA==$eA==", "pbkdf2$abc$eA==$eA==", fixed[0][:-4] + "AAA=", "pbkdf2$7$!!$x"]]
+    changes = []
+    for mine, shared, how, args in [
+            (None, None, "change", (default, "あたらしい", "あたらしい")), (None, None, "change", ("違う", "あたらしい", "あたらしい")),
+            (None, None, "change", (default, "短い", "短い")), (None, None, "change", (default, "あたらしい", "あたらしく")),
+            (None, None, "change", (default, default, default)), (fixed[0], None, "change", ("たんご1234", "12345", "12345")),
+            (fixed[0], None, "change", (default, "12345", "12345")), (None, fixed[0], "change", ("たんご1234", "12345", "12345")),
+            (fixed[1], fixed[0], "reset", ("x",)), (fixed[1], None, "reset", ("x",)), (fixed[1], None, "reset", ("違う",)),
+            ("", None, "reset", (default,)), (5, None, "reset", (default,)), ("壊れた値", None, "change", (default, "12345", "12345"))]:
+        root = fresh("合言葉")
+        path = root / "u.json"
+        if mine is not None:
+            plant(root, {"u.json": json.dumps({"admin_password": mine, "残る": 1}, ensure_ascii=False)})
+        with mock.patch.object(config, "USER_CONFIG_PATH", path), mock.patch.object(dist, "value", lambda k: shared), \
+                mock.patch.object(ap, "SETTINGS", SimpleNamespace(admin_password=default)), \
+                mock.patch.object(ap.os, "urandom", lambda n: b"salt" * (n // 4)):
+            r = getattr(ap, how)(*args)
+        changes.append([mine, shared, how, list(args), [r.ok, r.message, r.reason], tree(root)])
+
+    # ---- ラインの名前
+    words = ["L-1", "L1", "l-1", "L-1", "LVC", "lvc", "HVC", "機側", "LS", "ls", "NS1", "AIM", "トット", "トット", "TOT", "バランサー", "BALA",
+             "中板", "中板3", "中板3", "中板0", "中板8", "中板 3", "中板12", "MARU", "maru3", "MARU:3", "中板:3", "L1:2", "", " ", "知らない", "3",
+             "L 1", "中板a", "x中板3", "NS1:", "H-V-C", "中板٣"]
+    words += ["".join(pick(["L", "-", "1", "中板", "3", " ", "V", "C", "MARU", ":", "機側", "8"]) for _ in range(rng.randrange(1, 4))) for _ in range(times * 3)]
+    lines = [[w, ln.same(w), ln.upgrade(w), ln.upgrade_key(w), ln.label(w, "3"), (lambda r: [r.code or "", str(r.number or ""), r.problem])(ln.read(w)),
+              ln.hint(w), ln.check(w)] for w in words]
+
+    # ---- アクセス権限
+    people, pcs = ["user01", "USER02", "山 太郎", "会社\\user01"], ["PC-01", "pc-02", "PC-01"]
+    rights = ["L-1", "中板3", "中板", "L-1,HVC", "Administrator", "administrator・中板2", "mode: fullaccess", "閲覧;L1", "", "MARU3/知らない", "L-1、L-1", "中板9", None]
+    tables = [[], [{"名": "x"}], [{"権限": "L-1", "名前": "user01"}]]
+    for _ in range(times * 4):
+        cols = pick([["管理番号", "ログインID", "PC名", "権限", "有効"], ["ログイン名", "権限"], ["PC名", "権限", "有効"], ["だれ", "権限"], ["ユーザーID", "コンピュータ名", "権限"]])
+        make = {"管理番号": lambda i: i + 10, "権限": lambda i: pick(rights), "有効": lambda i: pick([None, "", 1, 0, "いいえ", "×", True, False, "有効", 1.0])}
+        tables.append([{c: make.get(c, lambda i, c=c: pick([None, ""] + (pcs if "PC" in c or "コン" in c else people)))(i) for c in cols}
+                       for i in range(rng.randrange(1, 6))])
+    who = [("user01", "PC-01", ""), ("user02", "PC-09", "山 太郎"), ("", "", ""), ("USER01", "pc-02", ""), ("", "PC-01", "")]
+    decided = []
+    for rows in tables:
+        got = []
+        for me in rng.sample(who, 2):
+            d = ar.decide(rows, ar.Identity(*me))
+            got.append([list(me), [d.admin, d.full_access, d.line, d.number or "", list(d.lines),
+                                   [[r.number, r.matched_by, r.matched_value, r.rights] for r in d.rows], list(d.ignored), d.problem,
+                                   d.applied_key, d.summary()]])
+        decided.append([[[[k, enc(v)] for k, v in r.items()] for r in rows], got, [[f.number, f.key, f.message, f.describe()] for f in ar.inspect(rows)]])
+
+    # ---- 配布設定
+    all_keys = [k for i in dist.ITEMS for k in i.setting_keys]
+
+    def some(n):
+        return {k: pick([True, False, 0, 1]) if "time_split" in k or "enabled" in k else pick(["あ", "い", "", "X:\\共有", fixed[0] if k == "admin_password" else 3])
+                for k in rng.sample(all_keys, min(n, len(all_keys)))}
+    shares = []
+    for i in range(times * 3):
+        root = fresh("配布")
+        launch = root / "tools" / "nippou"
+        launch.mkdir(parents=True)
+        files, own = {}, launch / "配布設定"
+        dump = lambda v: json.dumps(v, ensure_ascii=False, indent=2)                                               # noqa: E731
+        if rng.random() < 0.75:
+            files["config/tools.json"] = "{}"
+        stamp = lambda: pick(["2026-12-01 08:00", "2026-12-02 09:30", "2026-12-02 09:30:10", "", "x"])             # noqa: E731
+        meta = lambda: {"format": pick([1, 1, 1, 1, 2, "1"]), "created_at": stamp(), "created_on": "PC-01",         # noqa: E731
+                        "settings": pick([some(5), some(8), {}, {"知らない": 1}])}
+        if rng.random() < 0.7:
+            files["tools/nippou/配布設定/設定.json"] = pick(["", "\ufeff"]) + pick([dump(meta()), dump(meta()), dump(meta()), "[1]"])
+        if rng.random() < 0.3:
+            files["tools/nippou/配布設定/音/押す.wav"] = "wav1"
+            files["tools/nippou/配布設定/音/鳴る.wav"] = "wav2"
+        if rng.random() < 0.5:
+            files["配布設定/日報複合ツール.json"] = dump({"tools": pick([{"nippou": meta()}, {"nippou": meta()}, {}, [1]])})
+        if rng.random() < 0.2:
+            files["tools/nippou/配布先/設定.json"] = dump(some(4))
+        if rng.random() < 0.2:
+            files["tools/nippou/config/site.json"] = dump(some(4))
+        plant(root, files)
+        first = {**some(6), **({"distribution_values": some(4)} if rng.random() < 0.5 else {}),
+                 **({"sound_dir": pick(["", "D:\\音"])} if rng.random() < 0.4 else {})}
+        if rng.random() < 0.8:
+            plant(root, {"手元/u.json": dump(first)})
+            files["手元/u.json"] = dump(first)
+        overwrite = rng.random() < 0.3
+        with mock.patch.object(config, "USER_CONFIG_PATH", root / "手元" / "u.json"), mock.patch.object(dist, "launch_dir", lambda: launch), \
+                mock.patch.object(dist, "terminal_sound_dir", lambda: root / "手元" / "音声"), mock.patch.object(dist, "_now", lambda: "2026-12-03 04:05"):
+            bundle, error = dist._read()
+            got = {"error": bool(error)}
+            if not error and bundle is not None:
+                reading = dist.reading(bundle)
+                got.update(settings=bundle.settings, sounds=[p.name for p in bundle.sounds], at=bundle.created_at, on=bundle.created_on,
+                           legacy=bundle.legacy, integrated=bundle.integrated, file=str(bundle.file or ""), source=str(bundle.source),
+                           contents=[[c["label"], c["value"]] for c in dist.contents(bundle)], reading=[reading["applied"], reading["kept"]],
+                           values=[[k, dist.value(k)] for k in ("sound_dir", "report_out_dir", "terminal_line")])
+                r = dist._apply(bundle, overwrite=overwrite)
+                got.update(applied=r.applied, kept=r.kept, text=r.as_text())
+                got["after"] = tree(root / "手元")
+                r = dist._apply(bundle, overwrite=False)            # もう1度読んでも変わらない
+                got["again"] = [r.applied, r.kept, tree(root / "手元")]
+        got = no_place(got, str(root).replace("\\", "\\\\"), root)
+        shares.append([files, overwrite, got])
+    stamps = ["2026-12-01 08:00", "", "2026", "20261201", "2026/12/01 08:00:05.123456", "x2026-12-01"]
+    return {"keys": keys, "stored": stored, "default": default, "matches": matches, "changes": changes, "lines": lines, "decided": decided,
+            "tokens": [[t, ar.tokens(t)] for t in ["a,b、c/d/e・f;g;h", " , ", "", "a , b"]],
+            "shares": shares, "stamps": [[t, dist.stamp(t)] for t in stamps],
+            "encoded": [["たんご1234", b"0123456789abcdef".hex(), 1000, fixed[0]], ["x", (b"\xff" * 16).hex(), 7, fixed[1]], ["", "", 1, fixed[2]]]}
+
+
+# ==================================================================
+# 土7 画面の覚え・フォルダーへ直接書く
+# ==================================================================
+def screens(rng, many):
+    ui = load("golden_ui_memory", "tools", "nippou", "ui_memory.py")
+    so = load("golden_save_out", "tools", "kanban", "save_out.py")
+    pick, times = rng.choice, 1500 if many else 60
+    names, prefixes = ["色", "文字の大きさ"], ["書きかけ:", "欄:"]
+    memories = []
+    for _ in range(times):
+        root = fresh("覚え")
+        key = lambda: pick(names + ["書きかけ:1", "書きかけ:2", "欄:</script>", "知らない"] if rng.random() < 0.2 else names + ["書きかけ:1", "欄:a"])  # noqa: E731
+        val = lambda: pick(["", "dark", "あ<b>\"\\\n", "😀\x7f", "1"] if rng.random() < 0.95 else [3, None])      # noqa: E731
+        before = pick([None, None, "{}", "壊れ{", "[]", json.dumps({"色": "x", "知らない": "y", "欄:z": 3}, ensure_ascii=False)])
+        if before is not None:
+            plant(root, {ui.FILENAME: before})
+        bodies = []
+        for _ in range(rng.randrange(1, 5)):
+            body = {k: v for k, v in {"set": {key(): val() for _ in range(rng.randrange(0, 3))}, "take": {key(): val() for _ in range(rng.randrange(0, 2))},
+                                      "remove": [key() for _ in range(rng.randrange(0, 2))]}.items() if rng.random() < 0.7}
+            bodies.append(pick([body] * 12 + [None, [], {"set": []}, {"set": [1]}, {"remove": "x"}, {"remove": 0}, {"take": "a"}]))
+        memory = ui.Memory(lambda: root, names, prefixes, theme_key="色")
+        got = []
+        for body in bodies:
+            got.append(said(memory.apply, body))
+        tag = memory.tag("印") if not memories else None
+        files = {("脇へ" if "壊れていた" in k else k): v for k, v in tree(root).items()}
+        memories.append([before, bodies, got, files, tag])
+    theme = []
+    for text in (None, "{}", '{"theme_default": "dark"}', '\ufeff{"theme_default": "light"}', '{"theme_default": 3}', "[1]", "壊"):
+        root = fresh("色")
+        if text is not None:
+            plant(root, {"u.json": text})
+        with mock.patch.dict(os.environ, ALLTOOLS_PORTAL="1", ALLTOOLS_SETTINGS_PATH=str(root / "u.json")):
+            theme.append([text, ui.shell_theme()])
+
+    words = ["集計.csv", "a/b:c*.CSV", " x.txt ", "x.txt. .", "x.exe", "", "con.csv", "COM1.txt", "com10.csv", "conx.csv", "a\x00b.csv", ".csv", "あ" * 146 + ".csv",
+             "あ" * 147 + ".csv", "nul", "lpt9.a.csv", "\u3000名\u3000.csv", "..csv", "aux .csv"]
+    words += ["".join(pick(["a", "あ", ".", " ", "/", "\\", ".csv", ".txt", "con", "com", "1", "?"]) for _ in range(rng.randrange(1, 6))) for _ in range(times * 2)]
+    saves = []
+    for _ in range(times):
+        root = fresh("書出")
+        plant(root, {f: "前" for f in rng.sample(["a.csv", "a (2).csv", "b.txt", "下/c.csv"], rng.randrange(0, 4))})
+        before, got = tree(root), []
+        for i in range(rng.randrange(1, 4)):
+            ask = [pick(["", "", "下", "無い", "無い/深い"]), pick(["a.csv", "b.txt", "c/d.csv", "x"]), f"中身{i}", rng.random() < 0.4]
+            try:
+                answer_ = no_place(so.save(root / ask[0] if ask[0] else root, ask[1], ask[2].encode(), create=ask[3]), root)
+            except so.Refused as exc:
+                answer_ = {"err": [exc.code, no_place(str(exc), root), exc.status]}
+            got.append([ask, answer_])
+        saves.append([before, got, tree(root)])
+    dirs = []
+    for files, text in [(["b/x", "A/x", "c.txt"], ""), ([], ""), ([], "無い"), (["あ/x", "い/深い/x"], "い")]:
+        root = fresh("選ぶ")
+        plant(root, {f: "x" for f in files})
+        r = so.folders(str(root / text if text else root))
+        dirs.append([files, text, no_place([r["path"], r["parent"], [[d["name"], d["path"]] for d in r["dirs"]], r["message"]], root, root.parent)])
+    memory, sizes = ui.Memory(lambda: fresh("覚え"), names), []
+    for n in (60000, 60001):
+        sizes.append([n, said(lambda: len(memory.apply({"set": {"色": "長" * n}})["色"]))])
+    return {"names": names, "prefixes": prefixes, "sizes": sizes, "memories": memories, "theme": theme,
+            "clean": [[w, said(so.clean_name, w)] for w in words], "saves": saves, "folders": dirs, "empty": so.folders(" ")["path"]}
+
+
+# ==================================================================
+PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
+         "土5_設定.json": settings, "土7_画面.json": screens}
+
+
+def text_of(data) -> str:
+    """読み比べやすいように、まとまり(上の2段)ごとに改行した JSON。"""
+    def dump(v):
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    out = []
+    for key, value in data.items():
+        if isinstance(value, list) and value:
+            out.append(f"{dump(key)}:[\n" + ",\n".join(dump(v) for v in value) + "\n]")
+        else:
+            out.append(f"{dump(key)}:{dump(value)}")
+    return "{\n" + ",\n".join(out) + "\n}\n"
+
+
+def build(many: bool) -> dict:
+    out = {}
+    for name, make in PARTS.items():
+        out[name] = text_of(make(random.Random(f"{name} 20261203"), many))
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--many", action="store_true")
+    ap.add_argument("--out", type=Path, default=OUT)
+    args = ap.parse_args()
+    if args.many and args.out == OUT:
+        ap.error("--many は --out で別のフォルダに作ってください")
+    logging.disable(logging.CRITICAL)                   # 見本を作る間は、何も記録しない
+    try:
+        texts = build(args.many)
+    finally:
+        shutil.rmtree(WORK, ignore_errors=True)
+    if args.check:
+        stale = [n for n, t in texts.items()
+                 if not (args.out / n).is_file() or (args.out / n).read_text(encoding="utf-8") != t]
+        for n in stale:
+            old = (args.out / n).read_text(encoding="utf-8") if (args.out / n).is_file() else ""
+            at = next((i for i, (a, b) in enumerate(zip(old, texts[n])) if a != b), min(len(old), len(texts[n])))
+            print(f"{n} の {at} 文字目から\n  見本   {old[max(0, at - 80):at + 80]!r}\n  Python {texts[n][max(0, at - 80):at + 80]!r}")
+        print("見本と Python の答えが違います: " + "・".join(stale) if stale else f"見本 {len(texts)} 本は Python の答えと同じです")
+        return 1 if stale else 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, text in texts.items():
+        (args.out / name).write_text(text, encoding="utf-8", newline="\n")
+        print(f"{name}: {len(text.encode('utf-8')) // 1024} KB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
+    sys.exit(main())

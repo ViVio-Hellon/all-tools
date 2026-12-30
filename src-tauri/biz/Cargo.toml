@@ -1,0 +1,25 @@
+# 業務の処理の Rust 版の土台(docs/Rust移行台帳.md の 土1〜土5・土7)。
+# **まだどの exe にも組み込まない。** 画面・現場の動きは Python のまま。Python の答えを見本にして試験で比べるだけ
+[package]
+name = "alltools-biz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "alltools_biz"
+doctest = false
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# bundled: SQLite を中に持つ(ラインPC に何も足さない)
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+# preserve_order: 設定の JSON の並びを変えない(Python の json と同じ)
+# float_roundtrip: 小数を1の位まで正しく読む
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
