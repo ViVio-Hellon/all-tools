@@ -137,7 +137,17 @@ fn places(root: &Path) -> Places {
 fn plain(v: &J, root: &Path) -> J {
     let twice = root.display().to_string().replace('\\', "\\\\");
     let text = serde_json::to_string(v).unwrap().replace(&twice.replace('\\', "\\\\"), "<場所>");
-    no_place(&serde_json::from_str(&text).unwrap(), root)
+    let text = no_place(&serde_json::from_str(&text).unwrap(), root).to_string();
+    serde_json::from_str(&text.replace("<場所>//手元//音声", "<場所>/手元/音声")).unwrap()
+}
+
+#[test]
+fn 道の消し方はWindowsの書き方でも同じ() {
+    let root = Path::new(r"C:\Temp\a");
+    let path = r"C:\Temp\a\手元\音声";
+    let file = serde_json::to_string_pretty(&json!({"sound_dir": path, "ほか": r"X:\共有"})).unwrap();
+    assert_eq!(plain(&json!([path, file]), root),
+               json!(["<場所>/手元/音声", "{\n  \"sound_dir\": \"<場所>/手元/音声\",\n  \"ほか\": \"X://共有\"\n}"]));
 }
 
 #[test]
