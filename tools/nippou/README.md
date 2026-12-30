@@ -13314,3 +13314,12 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 
 - 日報複合ツールの `stop.bat`・ランチャーの終了では、日報入力の打ちかけを黙ってこの PC に残す。残せなければ止めずに知らせる
   (`app/static/js/app.js` の `silent`)。試験: `tests/test_entry_leave_browser.py`。
+
+## 集計CSVを裏で Rust の部品と比べる (v4.55.0)
+
+- `services/csv_check.py`。`day_csv.write_day` と `csv_import._write_csv` が3本を書いた直後に `note()`(明細を写し取るだけ)。
+  裏のスレッドが `ALLTOOLS_EXE`(外枠が渡す)を `--csv-check` で起こし、`crates/nippou-core` の答えと1バイトずつ比べる。
+- 正式に書くのは Python だけ。例外は外へ出さない。exe から起こしていなければ何もしない。設定 `csv_check_enabled`(既定は比べる)。
+- 集計が明細より古い日は、Python の計算で作り直したものとも違うので「比べていない」にする(部品のせいにしない)。
+- 停止の名前は、保存した時点のもの(`packing_stop_detail`)を直ごとに渡す。
+- 試験: `tests/test_csv_check.py`・入口 `tests/test_exe_csv_check.py`(本物の exe)。

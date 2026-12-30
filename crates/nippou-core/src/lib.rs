@@ -5,6 +5,9 @@
 //!
 //! 置き場所・設定・除く人は**すべて引数**で受け取ります。共有のフォルダもマスタも見に行きません。
 
+/// この部品の版。比べた記録に、どの版で比べたかを残すために使う
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod breaks;
 pub mod csv;
 pub mod date;

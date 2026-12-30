@@ -7,6 +7,7 @@
 //!
 //! 実物のブックは読むだけです。画面には冊数だけを出し、中身は出しません。
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use nippou_core::day::{names_of, Day, DaySummary, Exclude, Lot, Options, Stop};
@@ -43,6 +44,8 @@ struct Given {
     /// 除く人は名前で書かず、「この直の作業者」で指す
     exclude_worker_of: Vec<String>,
     exclude_team_of: Vec<String>,
+    /// ブックに出てこなくても書き出す月とライン
+    months: Vec<(csv::Month, String)>,
 }
 
 fn args() -> Result<Args, Fail> {
@@ -200,6 +203,19 @@ fn given_of(option: &Value, input: &Path) -> Result<Given, Fail> {
         line: option["line"].as_str().unwrap_or("").to_string(),
         exclude_worker_of: strings(&option["exclude_worker_of"]),
         exclude_team_of: strings(&option["exclude_team_of"]),
+        months: option["months"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let number = |at: usize| row[at].as_u64().unwrap_or(0) as u32;
+                let month = csv::Month {
+                    year: number(0),
+                    month: number(1),
+                };
+                (month, row[2].as_str().unwrap_or("").to_string())
+            })
+            .collect(),
         master: Category::ALL.map(|category| rows_of(&option["stop_master"][category.name()])),
         ..Given::default()
     };
@@ -307,6 +323,7 @@ fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize
     let options = Options {
         stops: picked.labels(),
         exclude: exclude_of(given, &pages),
+        ..Options::default()
     };
     let mut days: Vec<DaySummary> = Day::group(pages)
         .iter()
@@ -322,6 +339,14 @@ fn one(books: Vec<(String, PathBuf)>, given: &Given, out: &Path) -> Result<usize
 
     for day in &days {
         csv::write_day(&out.join("csv"), day)?;
+    }
+    let mut months: BTreeSet<(csv::Month, String)> = given.months.iter().cloned().collect();
+    months.extend(
+        days.iter()
+            .map(|d| (csv::Month::of(d.date), d.line.clone())),
+    );
+    for (month, line) in months {
+        csv::write_month(&out.join("month"), &days, month, &line)?;
     }
     dump(out, "1_cells.json", &json!(cells_out))?;
     dump(out, "2_pages.json", &json!(pages_out))?;

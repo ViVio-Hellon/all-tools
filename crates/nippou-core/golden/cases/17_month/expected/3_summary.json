@@ -1,0 +1,262 @@
+[
+ {
+  "work_date": "2026年8月10日",
+  "line_name": "LVC",
+  "shift": "1直",
+  "pages": 1,
+  "worker_name": "作業者1",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1437.0,
+  "operating_rate": 99.79166666666667,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 3.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.04175365344467641,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A000003",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "E",
+      "stop_reason": "反転",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 3.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年8月31日",
+  "line_name": "HVC",
+  "shift": "1直",
+  "pages": 1,
+  "worker_name": "作業者1",
+  "operation_time": 1410.0,
+  "work_time": 60.0,
+  "operating_time": 1405.0,
+  "operating_rate": 97.56944444444444,
+  "equipment_stop_total": 30.0,
+  "setup_stop_total": 5.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.042704626334519574,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 30.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "タ",
+      "stop_reason": "段取り",
+      "stop_kind": "突発停止",
+      "stop_minutes": 5.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年8月31日",
+  "line_name": "HVC",
+  "shift": "3直",
+  "pages": 1,
+  "worker_name": "作業者3",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1428.0,
+  "operating_rate": 99.16666666666667,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 12.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.04201680672268907,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "C000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 23,
+    "start_minute": 30,
+    "end_hour": 0,
+    "end_minute": 40,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "G",
+      "stop_reason": "クレーン待ち",
+      "stop_kind": "ハンドリング停止",
+      "stop_minutes": 12.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年8月3日",
+  "line_name": "HVC",
+  "shift": "2直",
+  "pages": 1,
+  "worker_name": "作業者2",
+  "operation_time": 1402.0,
+  "work_time": 60.0,
+  "operating_time": 1402.0,
+  "operating_rate": 97.36111111111111,
+  "equipment_stop_total": 30.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 8.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.042796005706134094,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "B000001",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 15,
+    "start_minute": 0,
+    "end_hour": 16,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": [
+     {
+      "stop_no": 1,
+      "stop_code": "99",
+      "stop_kind": "その他停止",
+      "stop_minutes": 8.0
+     },
+     {
+      "stop_no": 2,
+      "stop_code": "0",
+      "stop_reason": "休憩食事",
+      "stop_kind": "管理ロス停止",
+      "stop_minutes": 30.0
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "work_date": "2026年9月1日",
+  "line_name": "HVC",
+  "shift": "1直",
+  "pages": 1,
+  "worker_name": "作業者1",
+  "operation_time": 1440.0,
+  "work_time": 60.0,
+  "operating_time": 1440.0,
+  "operating_rate": 100.0,
+  "equipment_stop_total": 0.0,
+  "setup_stop_total": 0.0,
+  "handling_stop_total": 0.0,
+  "other_stop_total": 0.0,
+  "total_lot_count": 1,
+  "coefficient_lot_count": 0.0,
+  "total_quantity": 10.0,
+  "total_weight": 1000.0,
+  "productivity": 0.041666666666666664,
+  "lots": [
+   {
+    "page": 1,
+    "row_no": 1,
+    "lot_no": "A000002",
+    "material_condition": "52S- O",
+    "dimension": "1.500×195.0×ｺｲﾙ",
+    "incoming_quantity": 12.0,
+    "start_hour": 7,
+    "start_minute": 0,
+    "end_hour": 8,
+    "end_minute": 0,
+    "worker_count": 1.0,
+    "packing_quantity": 10.0,
+    "packing_package_count": 1.0,
+    "actual_quantity": 10.0,
+    "actual_weight": 1000.0,
+    "work_time": 60.0,
+    "unit_weight": 100.0,
+    "coefficient_lot_count": 0.0,
+    "stops": []
+   }
+  ]
+ }
+]

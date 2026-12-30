@@ -153,6 +153,10 @@ impl Shell {
                 // 上の ALLTOOLS_SHELL は「標準入出力で中継している」、こちらは「窓かブラウザか」
                 ("ALLTOOLS_VIEW".to_string(), view.mode().to_string()),
             ];
+            // 日報が裏で集計CSV を比べるとき、この exe を `--csv-check` で起こす
+            if let Ok(exe) = std::env::current_exe() {
+                env.push(("ALLTOOLS_EXE".to_string(), exe.display().to_string()));
+            }
             if tool.is_portal() && !urls.is_empty() {
                 env.push(("ALLTOOLS_TOOL_URLS".to_string(), serde_json::Value::Object(urls.clone()).to_string()));
             }

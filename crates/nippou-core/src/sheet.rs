@@ -37,6 +37,15 @@ macro_rules! detail {
                 vec![$((stringify!($name), self.$name.as_str()),)*]
             }
 
+            /// 欄の名前で入れる([`Detail::fields`] と同じ名前)。知らない名前なら入れずに `false`
+            pub fn set(&mut self, name: &str, value: &str) -> bool {
+                match name {
+                    $(stringify!($name) => self.$name = value.to_string(),)*
+                    _ => return false,
+                }
+                true
+            }
+
             fn from_row(row_no: u32, row: &Row) -> Self {
                 Detail { row_no, $($name: at(row, $column).to_string(),)* }
             }

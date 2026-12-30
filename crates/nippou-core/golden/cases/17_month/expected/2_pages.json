@@ -1,0 +1,200 @@
+[
+ {
+  "book": "1.xlsx",
+  "head": {
+   "report_date": "2026年8月31日",
+   "line_text": "HVC",
+   "worker": "班長1",
+   "sheet_name": "a"
+  },
+  "line": "HVC",
+  "pages": [
+   {
+    "shift": "1直",
+    "page": 1,
+    "worker": "作業者1",
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "A000001",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "kz": "07",
+      "kh": "00",
+      "sz": "08",
+      "sh": "00",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "s": "0",
+      "th": "30",
+      "ss": "タ",
+      "ths": "5",
+      "con": "10",
+      "wei": "1000",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   },
+   {
+    "shift": "3直",
+    "page": 1,
+    "worker": "作業者3",
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "C000001",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "kz": "23",
+      "kh": "30",
+      "sz": "0",
+      "sh": "40",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "s": "G",
+      "th": "12",
+      "con": "10",
+      "wei": "1000",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   }
+  ],
+  "notes": [],
+  "problems": []
+ },
+ {
+  "book": "2.xlsx",
+  "head": {
+   "report_date": "2026年8月3日",
+   "line_text": "HVC",
+   "worker": "班長1",
+   "sheet_name": "a"
+  },
+  "line": "HVC",
+  "pages": [
+   {
+    "shift": "2直",
+    "page": 1,
+    "worker": "作業者2",
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "B000001",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "kz": "15",
+      "kh": "00",
+      "sz": "16",
+      "sh": "00",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "s": "99",
+      "th": "8",
+      "ss": "0",
+      "ths": "30",
+      "con": "10",
+      "wei": "1000",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   }
+  ],
+  "notes": [],
+  "problems": []
+ },
+ {
+  "book": "3.xlsx",
+  "head": {
+   "report_date": "2026年9月1日",
+   "line_text": "HVC",
+   "worker": "班長1",
+   "sheet_name": "a"
+  },
+  "line": "HVC",
+  "pages": [
+   {
+    "shift": "1直",
+    "page": 1,
+    "worker": "作業者1",
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "A000002",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "kz": "07",
+      "kh": "00",
+      "sz": "08",
+      "sh": "00",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "con": "10",
+      "wei": "1000",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   }
+  ],
+  "notes": [],
+  "problems": []
+ },
+ {
+  "book": "4.xlsx",
+  "head": {
+   "report_date": "2026年8月10日",
+   "line_text": "LVC",
+   "worker": "班長1",
+   "sheet_name": "a"
+  },
+  "line": "LVC",
+  "pages": [
+   {
+    "shift": "1直",
+    "page": 1,
+    "worker": "作業者1",
+    "test": false,
+    "details": [
+     {
+      "row_no": 1,
+      "lot": "A000003",
+      "zai": "52S- O",
+      "siz": "1.500×195.0×ｺｲﾙ",
+      "ken": "12",
+      "kz": "07",
+      "kh": "00",
+      "sz": "08",
+      "sh": "00",
+      "hit": "1",
+      "mai": "10",
+      "tut": "1",
+      "s": "E",
+      "th": "3",
+      "con": "10",
+      "wei": "1000",
+      "tim": "60",
+      "uni": "100"
+     }
+    ]
+   }
+  ],
+  "notes": [],
+  "problems": []
+ }
+]

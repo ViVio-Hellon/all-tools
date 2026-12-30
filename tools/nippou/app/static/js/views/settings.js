@@ -1411,6 +1411,28 @@ export function start() {
     });
   }
 
+  // ---- 集計CSVを裏で比べるか(v4.55.0)。管理者モードだけ ----
+  for (const btn of document.querySelectorAll("#csv-check-choices [data-csv-check]")) {
+    btn.addEventListener("click", async () => {
+      const box = document.getElementById("csv-check-note");
+      try {
+        const body = await api.post("/api/settings/csv-check", { enabled: btn.dataset.csvCheck === "1" });
+        for (const b of document.querySelectorAll("#csv-check-choices [data-csv-check]")) {
+          b.classList.toggle("btn--primary", (b.dataset.csvCheck === "1") === body.enabled);
+        }
+        document.getElementById("csv-check-now").textContent = body.enabled ? "比べる" : "比べない";
+        toast(body.message, body.remembered === false ? "warn" : "ok");
+        if (box) box.hidden = true;
+      } catch (err) {
+        if (box) {
+          box.hidden = false;
+          box.textContent = err.message;
+          box.className = "msg msg--error";
+        }
+      }
+    });
+  }
+
   // ---- GW計算の記録の形式(v4.44.1)── CSV / JSON Lines / 両方。管理者モードだけ ----
   for (const btn of document.querySelectorAll("#gw-record-choices [data-gw-record-format]")) {
     btn.addEventListener("click", async () => {

@@ -11,6 +11,8 @@
 //! --status [--text]   状態。0 = 使える / 2 = 準備中 / 1 = 動いていない
 //! --stop [--force]    停止。0 = 止めた / 3 = 処理中・未保存なので止めない / 1 = 止められない
 //! --check             実行環境の確認だけして終わる(start.bat --check)
+//! --csv-check         標準入力の日報1日ぶんから集計CSV 3本を作り、標準出力へ返す(日報が裏で使う。
+//!                     何も開かず、どこにも書かず、動いている画面にも触らない。`csv_check.rs`)
 //! --can-ask           人が答えられる窓から呼ばれたか(0 = はい。stop.bat が質問の前に使う)
 //! ```
 
@@ -71,6 +73,9 @@ fn unknown(args: &[String]) -> Option<String> {
 }
 
 pub fn run(args: &[String], desktop: Option<Desktop>) -> i32 {
+    if args == ["--csv-check"] {
+        return crate::csv_check::run();
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let mode = if has("--browser") { BROWSER } else { DESKTOP };
     process::keep_std_handles_private();

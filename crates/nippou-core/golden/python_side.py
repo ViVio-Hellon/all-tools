@@ -132,6 +132,18 @@ def _plain(record, skip=()) -> dict:
     return out
 
 
+def _months(days: list, option: dict) -> list[tuple[int, int, str]]:
+    """書き出す月。ブックに出てきた月と、`months`(1日も無い月を確かめるときに足す)。"""
+    from nippou.logic.shift import parse_business_date
+
+    found = {(int(y), int(m), line) for y, m, line in option.get("months", [])}
+    for report_date, line in days:
+        day = parse_business_date(report_date)
+        if day is not None:
+            found.add((day.year, day.month, line))
+    return sorted(found)
+
+
 def _put_master(work: Path, option: dict, base: Path) -> None:
     """停止内訳(CSV と表)を一時フォルダへ置く。前の回のものは消す。"""
     ref = work / "ref"
@@ -178,7 +190,7 @@ def run(books: list[Path], option: dict, base: Path, work: Path, out: Path, *,
     from nippou.db.repository import NippouRepository
     from nippou.logic import nippou_sheet, stop_csv, xlsx_sheet
     from nippou.logic.aggregation import stop_kind_of
-    from nippou.reporting import csv_export
+    from nippou.reporting import csv_export, month_export
     from nippou.services import agg_exclude, summary
 
     _put_master(work, option, base)
@@ -235,6 +247,8 @@ def run(books: list[Path], option: dict, base: Path, work: Path, out: Path, *,
                     **_plain(report),
                     "lots": [{**_plain(d, ("stops",)), "stops": [_plain(s) for s in d.stops]}
                              for d in repo.packing_details(report.id)]})
+        for year, month, line in _months(days, option):
+            month_export.write_month(repo, year=year, month=month, line=line, base_dir=out / "month")
     finally:
         conn.close()
         agg_exclude.load = real_load

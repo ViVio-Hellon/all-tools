@@ -111,6 +111,8 @@ def index():
         # GW計算の記録の形式(v4.44.1)
         gw_record_format=_gw_record_format(),
         gw_record_formats=_gw_record_formats(),
+        # 集計CSVを裏で Rust の部品と比べた結果(v4.55.0)
+        csv_check=_csv_check(),
         # 「ログ」の面の書いている先 = ログの出力パスの下の nippou(v4.44.4)
         log_write_dir=_log_write_dir(),
         paths=state["paths"],
@@ -668,6 +670,29 @@ def _gw_record_format() -> str:
 def _gw_record_formats() -> dict:
     from nippou.services import gw_record
     return dict(gw_record.FORMATS)
+
+
+def _csv_check() -> dict:
+    from nippou.services import csv_check
+    return csv_check.status()
+
+
+@bp.post("/api/settings/csv-check")
+def csv_check_save():
+    """集計CSVを裏で比べるか(v4.55.0)。**変えるのは管理者モードだけ。**"""
+    from nippou import user_settings
+    from nippou.config import KEY_CSV_CHECK
+
+    ctx = work_context.get_context()
+    if not ctx.admin:
+        return jsonify(error_body("not_admin", "集計CSVを裏で比べるかは管理者モードでのみ変えられます")), 403
+    wanted = (request.get_json(silent=True) or {}).get("enabled") is True
+    remembered = user_settings.save(KEY_CSV_CHECK, wanted)
+    log_button_click("csv_check_on" if wanted else "csv_check_off", line=ctx.line)
+    return jsonify({"enabled": _csv_check()["enabled"], "remembered": remembered,
+                    "message": (_not_remembered("集計CSVを裏で比べるか") if not remembered
+                                else "集計CSVを裏で比べます" if wanted
+                                else "集計CSVを裏で比べるのをやめました(集計CSVはいままでどおり書きます)")})
 
 
 def _log_write_dir() -> str:

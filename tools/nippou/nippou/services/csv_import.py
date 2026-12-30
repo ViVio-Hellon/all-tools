@@ -509,6 +509,7 @@ def _write_csv(repo: NippouRepository, result: Result,
     from ..reporting import csv_export
 
     from .. import job_progress
+    from . import csv_check
 
     for done, (report_date, line) in enumerate(days, start=1):
         job_progress.step(done=done, label=f"{report_date} {line_names.label(line)}")
@@ -521,6 +522,7 @@ def _write_csv(repo: NippouRepository, result: Result,
             continue
         result.csv_days += 1
         result.csv_files += len(written.files)
+        csv_check.note(repo, report_date, line, {kind: path for kind, (path, _) in written.files.items()})
 
 
 def _extra_dirs(base: Path) -> list[Path]:

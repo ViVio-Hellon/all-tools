@@ -24,6 +24,9 @@ pub struct Day {
 pub struct Options {
     /// 停止の記号 → 名前([`crate::stops::Picked::labels`])
     pub stops: Labels,
+    /// 直ごとに名前が違うとき、直 → 名前。**ここにある直は `stops` を見ない**
+    /// (日報は、保存した時点の名前を直ごとに残している)
+    pub stops_of: HashMap<String, Labels>,
     /// 除く人。**空なら誰も除かない**
     pub exclude: Exclude,
 }
@@ -243,7 +246,10 @@ impl Day {
             line: self.line.clone(),
             shifts: shifts
                 .values()
-                .map(|pages| summarize_shift(pages, &options.stops))
+                .map(|pages| {
+                    let labels = options.stops_of.get(&pages[0].shift);
+                    summarize_shift(pages, labels.unwrap_or(&options.stops))
+                })
                 .collect(),
             excluded_pages,
         }
@@ -450,6 +456,27 @@ mod tests {
         options.exclude.roster.insert("連名の人".into(), "1".into());
         assert_eq!(day.summarize(&options).excluded_pages, 2);
         assert_eq!(day.summarize(&Options::default()).excluded_pages, 0);
+    }
+
+    #[test]
+    fn 停止の名前は直ごとに替えられる() {
+        let of = |shift| {
+            let mut page = page(shift, 1, "A");
+            assert!(page.details[0].set("s", "0") && page.details[0].set("th", "5"));
+            assert!(!page.details[0].set("知らない欄", "5"));
+            page
+        };
+        let mut options = Options::default();
+        options.stops.insert("0".into(), "休憩".into());
+        let labels = Labels::from_iter([("0".to_string(), "前の名前".to_string())]);
+        options.stops_of.insert("2直".into(), labels);
+        let found = Day::group([of("1直"), of("2直")])[0].summarize(&options);
+        let names: Vec<_> = found
+            .shifts
+            .iter()
+            .map(|s| &*s.lots[0].stops[0].reason)
+            .collect();
+        assert_eq!(names, ["休憩", "前の名前"]);
     }
 
     #[test]

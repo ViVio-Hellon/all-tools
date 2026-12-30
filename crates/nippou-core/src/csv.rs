@@ -1,4 +1,4 @@
-//! CSV 3本と、年月のフォルダの説明2つ
+//! CSV 3本と、年月のフォルダの説明2つ。月の書き出し([`write_month`])の3本と説明1つ
 //!
 //! どれも **BOM 付き UTF-8・CRLF** のバイト列です。ファイルに書くかどうかは呼ぶ側が決めます
 //! ([`write_day`] は、日報と同じ置き場所へ書く近道)。
@@ -97,6 +97,9 @@ pub const STOP_FIELDS: [&str; 15] = [
     "休憩の時刻",
 ];
 
+/// 月の `_停止集計` の見出し。行は日ごとの [`STOP_FIELDS`] と同じで、列だけを減らしたもの
+pub const MONTH_STOP_FIELDS: [&str; 5] = ["記号", "内訳", "分類", "回数", "時間(分)"];
+
 const BOM: &str = "\u{feff}";
 
 /// Python の `csv.writer`(既定)と同じ書き方。引用符は要るときだけ
@@ -129,9 +132,13 @@ fn write<const N: usize>(
 
 /// `集計_<日付>_<ライン>.csv`
 pub fn aggregate(day: &DaySummary) -> Vec<u8> {
+    aggregate_of(&day.shifts)
+}
+
+fn aggregate_of<'a>(shifts: impl IntoIterator<Item = &'a ShiftSummary>) -> Vec<u8> {
     write(
         &AGGREGATE_FIELDS,
-        day.shifts.iter().map(|s| {
+        shifts.into_iter().map(|s| {
             [
                 s.report_date.clone(),
                 s.line.clone(),
@@ -174,10 +181,14 @@ fn clock(value: Option<i64>) -> String {
 
 /// `集計明細_<日付>_<ライン>.csv`
 pub fn detail(day: &DaySummary) -> Vec<u8> {
+    detail_of(&day.shifts)
+}
+
+fn detail_of<'a>(shifts: impl IntoIterator<Item = &'a ShiftSummary>) -> Vec<u8> {
     write(
         &DETAIL_FIELDS,
-        day.shifts
-            .iter()
+        shifts
+            .into_iter()
             .flat_map(|shift| shift.lots.iter().map(move |lot| detail_row(shift, lot))),
     )
 }
@@ -405,6 +416,126 @@ pub fn write_day(base: &Path, day: &DaySummary) -> io::Result<Paths> {
         if std::fs::read(path).ok().as_deref() != Some(&body) {
             std::fs::write(path, body)?;
         }
+    }
+    Ok(paths)
+}
+
+// ------------------------------------------------------------------
+// 月の書き出し
+// ------------------------------------------------------------------
+/// 書き出す月
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Month {
+    pub year: u32,
+    /// 1〜12
+    pub month: u32,
+}
+
+impl Month {
+    pub fn of(date: Date) -> Month {
+        Month {
+            year: date.year,
+            month: date.month,
+        }
+    }
+}
+
+/// 月の書き出しの4つの置き場所。すべて月別の出力先の下の道
+///
+/// ```text
+/// <出力先>/<ライン>/2026.08/2026年08月_<ライン>_集計.csv・_停止集計.csv・_明細.csv
+/// <出力先>/<ライン>/2026.08/CSVの読み方.txt
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthPaths {
+    pub aggregate: PathBuf,
+    pub stops: PathBuf,
+    pub detail: PathBuf,
+    pub legend: PathBuf,
+}
+
+/// その月の4つの置き場所
+pub fn month_paths(base: &Path, month: Month, line: &str) -> MonthPaths {
+    let line = safe_name(line);
+    let folder = base
+        .join(&line)
+        .join(format!("{:04}.{:02}", month.year, month.month));
+    let file = |kind: &str| {
+        let Month { year, month } = month;
+        folder.join(format!("{year:04}年{month:02}月_{line}_{kind}.csv"))
+    };
+    MonthPaths {
+        aggregate: file("集計"),
+        stops: file("停止集計"),
+        detail: file("明細"),
+        legend: folder.join("CSVの読み方.txt"),
+    }
+}
+
+/// 月の中身4つ(どれもバイト列)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonthFiles {
+    pub aggregate: Vec<u8>,
+    pub stops: Vec<u8>,
+    pub detail: Vec<u8>,
+    pub legend: Vec<u8>,
+}
+
+/// その月ぶんを作る。`days` のうち、月とラインが合う日だけを使う。**1日も無くても見出しだけは作る**
+///
+/// 直は始まりの日に付く(月末の3直が翌月へまたいでも、始めた月のもの)。
+pub fn month_files<'a>(
+    days: impl IntoIterator<Item = &'a DaySummary>,
+    month: Month,
+    line: &str,
+) -> MonthFiles {
+    let mut days: Vec<&DaySummary> = days
+        .into_iter()
+        .filter(|day| day.line == line && Month::of(day.date) == month)
+        .collect();
+    days.sort_by_key(|day| day.date);
+    let shifts = || days.iter().flat_map(|day| &day.shifts);
+    let stops = shifts().flat_map(stop_rows).map(|row| {
+        let [_, _, _, _, kind, code, reason, _, _, _, _, times, minutes, _, _] = row;
+        [code, reason, kind, times, minutes]
+    });
+    MonthFiles {
+        aggregate: aggregate_of(shifts()),
+        stops: write(&MONTH_STOP_FIELDS, stops),
+        detail: detail_of(shifts()),
+        legend: month_legend(month, line),
+    }
+}
+
+/// 月のフォルダの `CSVの読み方.txt`
+pub fn month_legend(month: Month, line: &str) -> Vec<u8> {
+    let Month { year, month } = month;
+    with_crlf(
+        &include_str!("texts/legend_month.txt")
+            .replace("{題}", &format!("{year}年{month}月 / {line}"))
+            .replace("{頭}", &format!("{year:04}年{month:02}月_{line}")),
+    )
+}
+
+/// その月の4つを `base` の下へ書く。説明は、無いか中身が違うときだけ書く
+pub fn write_month<'a>(
+    base: &Path,
+    days: impl IntoIterator<Item = &'a DaySummary>,
+    month: Month,
+    line: &str,
+) -> io::Result<MonthPaths> {
+    let (paths, files) = (
+        month_paths(base, month, line),
+        month_files(days, month, line),
+    );
+    if let Some(folder) = paths.aggregate.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(&paths.aggregate, files.aggregate)?;
+    std::fs::write(&paths.stops, files.stops)?;
+    std::fs::write(&paths.detail, files.detail)?;
+    if std::fs::read(&paths.legend).ok().as_deref() != Some(&files.legend) {
+        std::fs::write(&paths.legend, files.legend)?;
     }
     Ok(paths)
 }

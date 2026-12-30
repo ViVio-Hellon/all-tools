@@ -205,6 +205,10 @@ def write_day(repo, report_date: str, line: str, base=None):
             owe(repo, report_date, line, str(exc))
             raise
         paid(repo, report_date, line)
+        if base is None:
+            # 裏で部品(nippou-core)でも作って比べる。**明細を写し取るだけで、待たない・落ちない**
+            from . import csv_check
+            csv_check.note(repo, report_date, line, {kind: path for kind, (path, _) in written.files.items()})
     if base is None:
         note_output_dir(line, out_dir)
     return written

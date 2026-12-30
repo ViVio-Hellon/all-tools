@@ -65,7 +65,7 @@ class 正解と日報(TempCase):
             with self.subTest(name):
                 expected = CASES / name / "expected"
                 self.assertEqual(sorted(p.name for p in expected.iterdir()),
-                                 ["1_cells.json", "2_pages.json", "3_summary.json", "4_stops.json", "csv"])
+                                 ["1_cells.json", "2_pages.json", "3_summary.json", "4_stops.json", "csv", "month"])
 
     def test_集計のCSVはBOMとCRLFのまま置いてある(self) -> None:
         """git の改行の変換が効くと、ここで落ちる。"""
@@ -116,7 +116,7 @@ class 見本は作り物だけ(TempCase):
         for path in CASES.glob("*/input/option.json"):
             option = json.loads(path.read_text(encoding="utf-8"))
             self.assertLessEqual(set(option), {"title", "books", "stop_csv", "line", "shift_starts", "stop_master",
-                                               "exclude_worker_of", "exclude_team_of"}, path)
+                                               "exclude_worker_of", "exclude_team_of", "months"}, path)
             for key in ("exclude_worker_of", "exclude_team_of"):
                 self.assertLessEqual(set(option.get(key, [])), {"1直", "2直", "3直"})
 

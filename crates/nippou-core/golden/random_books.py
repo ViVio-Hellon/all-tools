@@ -109,6 +109,8 @@ def case(rng: random.Random, folder: Path) -> None:
         option["shift_starts"] = {s: rng.choice((0, 420, 900, 1320, 1370, 1410)) for s in ("1直", "2直", "3直")}
     if rng.random() < 0.3:
         option["line"] = rng.choice(("HVC", "A/B", "機側", " "))
+    if rng.random() < 0.3:
+        option["months"] = [[rng.choice((2026, 2027)), rng.randrange(1, 13), rng.choice(("HVC", "A/B"))]]
     for key in ("exclude_worker_of", "exclude_team_of"):
         if rng.random() < 0.2:
             option[key] = [rng.choice(("1直", "2直", "3直"))]

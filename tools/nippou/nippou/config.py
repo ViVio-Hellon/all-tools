@@ -185,6 +185,10 @@ KEY_TIME_SPLIT_FACTORS = "time_split_factors"
 # GW計算の記録の形式(v4.44.1。`services/gw_record`)。"csv"(既定)/ "jsonl" / "both"。変えるのは管理者モードだけ
 KEY_GW_RECORD_FORMAT = "gw_record_format"
 
+# 集計CSVを、裏で Rust の部品でも作って比べるか(v4.55.0。`services/csv_check`)。既定は比べる。
+# 正式に書くのはいつも Python の方で、切っても出力は変わらない。変えるのは管理者モードだけ
+KEY_CSV_CHECK = "csv_check_enabled"
+
 # CSV と印刷用HTMLの書き出し先。**どこに出たのか分からない**という
 # 声があったので、設定できるようにした(既定はローカル領域の `work`)。
 # 共有のフォルダを指せば、出したCSVを他の人がそのまま開ける
