@@ -49,7 +49,7 @@ fn 動作の記録が1バイトも違わない() {
             let level = [Level::Debug, Level::Info, Level::Warning, Level::Error].into_iter().find(|x| x.name() == s(&l[1])).unwrap();
             log.write(&text_log::line(at(s(&l[0])), level, s(&l[2]), s(&l[3]))).unwrap();
         }
-        if cfg!(windows) && n < 2 {
+        if cfg!(windows) && n != 2 {
             continue;                                   // 送る場所が行の終わりの分だけずれる
         }
         d.same(|| format!("記録 {n}"), &t[3], &json!(tree(&root.0)));

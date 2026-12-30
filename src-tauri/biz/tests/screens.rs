@@ -94,12 +94,16 @@ fn フォルダーへの書き出しが全件同じ() {
         }
         let path = if s(&x[1]).is_empty() { root.0.clone() } else { root.0.join(s(&x[1])) };
         let r = so::folders(&path.display().to_string());
-        let got = no_place(&no_place(&json!([r.path, r.parent, r.dirs, r.message]), &root.0), root.0.parent().unwrap());
+        let above = root.0.parent().unwrap().display().to_string();
+        let parent = if r.parent == above { "<場所>".into() } else { r.parent };
+        let got = no_place(&json!([r.path, parent, r.dirs, r.message]), &root.0);
         d.same(|| format!("選ぶ {}", x[0]), &x[2], &got);
     }
     let none = SaveOut::default();
     assert_eq!(none.may_open(std::path::Path::new("/")).unwrap_err().code, "not_written");
     assert_eq!(none.save(std::path::Path::new("相対"), "a.csv", vec![], false).unwrap_err().code, "no_folder");
     assert_eq!(so::folders(" ").path, s(&g["empty"]));
+    let slow = so::reason(std::path::Path::new("x"), &std::io::Error::from(std::io::ErrorKind::TimedOut));
+    assert_eq!(slow, "フォルダーから返事がありません(共有フォルダーに届いていないようです): x");
     d.end("土7 フォルダーへの書き出し");
 }

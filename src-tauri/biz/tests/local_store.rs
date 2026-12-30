@@ -145,8 +145,11 @@ fn 他が使っているときだけ待ってやり直す() {
     let (a, b) = (Connection::open(&path).unwrap(), Connection::open(&path).unwrap());
     b.busy_timeout(Duration::ZERO).unwrap();
     a.execute_batch("CREATE TABLE t (x); BEGIN IMMEDIATE; INSERT INTO t VALUES (1)").unwrap();
-    let r = kit::execute_with_retry(&b, "INSERT INTO t VALUES (2)", &[], "試験", Retry { max: 1, wait_sec: 0.0 });
+    let begin = std::time::Instant::now();
+    let r = kit::execute_with_retry(&b, "INSERT INTO t VALUES (2)", &[], "試験", Retry { max: 1, wait_sec: 0.4 });
     assert_eq!((r.ok, r.error.as_deref()), (false, Some("database is locked")));
+    let took = begin.elapsed().as_secs_f64();
+    assert!((0.4..1.2).contains(&took), "やり直しは決めた回数だけ(1回なら 0.4 秒待って1度): {took}");
     let free = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         a.execute_batch("COMMIT").unwrap();

@@ -87,7 +87,7 @@ jobs:
 
       - name: Rust の試験
         working-directory: src-tauri
-        run: cargo test --release --workspace
+        run: cargo test --release --workspace --no-fail-fast
 
       - name: exe を作る
         id: build

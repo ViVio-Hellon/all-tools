@@ -528,7 +528,8 @@ def logs(rng, many):
 
     # ---- 動作の記録(書き方・送り)
     texts = []
-    for size, keep in [(200, 5), (90, 2), (10 ** 6, 5)]:
+    even = len("2026-12-03 04:05:06,789\tINFO\tnippou\tabc\n")
+    for size, keep in [(200, 5), (90, 2), (10 ** 6, 5), (even * 2, 3)]:     # 最後は、ちょうど上限に届く長さ
         root = fresh("記録")
         h = logging.handlers.RotatingFileHandler(root / "a.log", maxBytes=size, backupCount=keep, encoding="utf-8")
         h.setFormatter(logging.Formatter("%(asctime)s\t%(levelname)s\t%(name)s\t%(message)s"))
@@ -536,6 +537,8 @@ def logs(rng, many):
         for i in range(40):
             level, name, text = pick(["DEBUG", "INFO", "WARNING", "ERROR"]), pick(["nippou", "nippou.db"]), "あa1"[:rng.randrange(1, 4)] * rng.randrange(1, 20)
             at = day + timedelta(milliseconds=rng.randrange(10 ** 7))
+            if size == even * 2:
+                level, name, text = "INFO", "nippou", "abc"
             rec = logging.LogRecord(name, getattr(logging, level), "x.py", 1, text, None, None)
             rec.created, rec.msecs = at.timestamp(), at.microsecond // 1000
             h.emit(rec)
