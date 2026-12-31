@@ -1,0 +1,10 @@
+
+<div class="tools no-print">
+  <button type="button" id="go" class="go">🖨 印刷する</button>
+  <button type="button" id="reset">元に戻す</button>
+  <span>印刷する行: <span class="n" id="n">0</span></span>
+  <span class="hint">
+    マスを押すと直せます(紙だけ。看板のデータは変わりません)。
+    左のチェックを外した行は印刷されません。
+  </span>
+</div>

@@ -466,7 +466,7 @@ pub fn dummy_pdf() -> Vec<u8> {
 }
 
 pub fn dummy_svg(title: &str) -> String {
-    let title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    let title = crate::pystr::html_escape(title);
     let rows: String = (0..22).map(|i| {
         let (y, fill) = (150 + i * 38, if i % 2 == 1 { "#f4f6f8" } else { "#fff" });
         format!("<rect x=\"60\" y=\"{y}\" width=\"674\" height=\"38\" fill=\"{fill}\" stroke=\"#c9ced6\"/>\

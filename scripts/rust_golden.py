@@ -845,9 +845,9 @@ def screens(rng, many):
 # ==================================================================
 @contextlib.contextmanager
 def tool_modules(folder):
-    """日報にも `app` があるので、使う間だけそのツールのフォルダを先に見る。"""
+    """ほかのツールにも `app` `dbkit` があるので、使う間だけそのツールのフォルダを先に見る。"""
     def mine():
-        return [n for n in sys.modules if n.split(".")[0] in ("app", "core")]
+        return [n for n in sys.modules if n.split(".")[0] in ("app", "core", "dbkit")]
     aside = {n: sys.modules.pop(n) for n in mine()}
     try:
         with mock.patch.object(sys, "path", [str(ROOT / "tools" / folder), *sys.path]):
@@ -1966,7 +1966,7 @@ FIELDS = ("want", "unwant", "ordered_at", "shipped", "confirmed_at", "permanent"
 
 
 def kanban_parts():
-    with mock.patch.object(sys, "path", [str(ROOT / "tools" / "kanban"), *sys.path]):
+    with tool_modules("kanban"):
         names = ("closed_day", "config", "keys", "domain.events", "domain.models", "domain.printing", "domain.state", "presenters.stats", "trace")
         return SimpleNamespace(**{n.split(".")[-1]: importlib.import_module(f"kanban.{n}") for n in names})
 
@@ -2037,10 +2037,75 @@ def kanban_rules(rng, many):
             "kinds": list(k.events.ALL_KINDS), "now": k.models.now_string(now), "unknown": k.config.display_name("無い")}
 
 
+# ==================================================================
+# 看2 看板: 集計(画面・CSV)と帳票
+# ==================================================================
+SIZES = ["", "2200 × 50M : 3本", "1030×1520:2", "A:0.5巻", "幅 : １２ 本", "x: 本", "x:3\n本", "x:3本\nあ", ":4", "x:1:2", "x: 2.50 kg", "x:7.", "\"引用\", <b>&'字' : 10枚", "x:1e3"]
+MATERIALS = ["ハードボード(大板棚)", "PPバンド", "緩衝材, 白", "<紙>&\"箱\"", "", "とても長い資材の名前でマスに入りきらないもの ABC-123"]
+
+
+def kanban_reports(rng, many):
+    k = kanban_parts()
+    st, now = k.stats, datetime(2026, 7, 14, 9, 5, 3)
+    codes = [*k.config.all_line_codes(), "無いライン"]
+
+    def history():
+        """看板履歴の行。ふつうの流れに、抜け・順の入れ替わり・時計のずれ・読めない行をまぜる。"""
+        rows = []
+        for _ in range(rng.randint(0, 12)):
+            line, no = rng.choice(codes), rng.choice(["1", "2", "10", "1.0", "A-3", ""])
+            at, material = datetime(2026, rng.randint(1, 7), rng.randint(1, 28), rng.randint(0, 23), rng.randint(0, 59), rng.choice([0, 0, 30])), rng.choice(MATERIALS)
+            for _ in range(rng.randint(1, 5)):
+                ordered, size, moment = at, rng.choice(SIZES), at
+                for kind in rng.choice([["出した", "倉庫に表示", "発送", "届いた"], ["出した", "注文中", "注文中解除", "発送", "届いた"], ["出した", "取消"], ["出した", "倉庫に表示", "倉庫に表示"],
+                                        ["出した", "注文中"], ["出した", "発送", "発送取消", "取消"], ["出した", "発送", "取消"], ["発送", "届いた"], ["注文中", "発送"],
+                                        rng.choices(["出した", "発送", "届いた", "取消", "注文中", "注文中解除", "発送取消", "倉庫に表示", "知らない"], k=rng.randint(1, 6))]):
+                    rows.append({"ID": rng.choice(["", None, *[f"i{rng.randint(0, 10 ** 6)}"] * 8]), "日時": moment.strftime("%Y/%m/%d %H:%M:%S") if rng.random() < .97 else "?", "ライン": line,
+                                 "管理番号": no, "出来事": kind, "資材": material, "サイズ": size, "端末": rng.choice(["PC-1", None]),
+                                 "出した日時": rng.choice(["", None, *[ordered.strftime("%Y/%m/%d %H:%M:%S")] * 6])})
+                    moment += rng.choice([timedelta(seconds=40), timedelta(minutes=5), timedelta(minutes=15), timedelta(hours=7, minutes=33), timedelta(days=2), timedelta(minutes=-3)])
+                at = moment + timedelta(days=rng.randint(0, 40))
+        if rng.random() < .3 and rows:
+            rows.append(dict(rng.choice(rows)))
+        if rng.random() < .3:
+            rng.shuffle(rows)
+        return rows
+
+    stats = []
+    for n in range(700 if many else 24):
+        rows = history() if n else []
+        data = st.Dataset(available=True, events=st.parse_events(rows), history_rows=rows, history_path="h",
+                          totals={c: rng.randint(0, 9) for c in rng.sample(k.config.all_line_codes(), rng.randint(0, 5))})
+        data.comments = [{"at": datetime(2026, rng.randint(1, 7), rng.randint(1, 28), 8, rng.randint(0, 59)), "line": e.line, "mgmt_no": e.mgmt_no, "side": rng.choice(["現場", "倉庫"]),
+                          "body": rng.choice(["急ぎ", "あと2本, まだ", "改行\nあり"])} for e in rng.sample(data.events, min(4, len(data.events)))]
+        a, b = rng.choice([("2026-01", "2026-07"), ("2026-07", "2026-02"), ("2026-03", "2026-03"), ("2025-08", "2026-07")])
+        months, line, minutes = st.months_between(a, b), rng.choice(["", "", "", "LVC", "NS1", "コイル"]), rng.choice([5, 5, 0, -1, 60])
+        with mock.patch.object(st, "datetime", SimpleNamespace(now=lambda: now, min=datetime.min, max=datetime.max)):
+            view = json.dumps(st.view(data, months, line, minutes), ensure_ascii=False)
+        stats.append([rows, data.totals, [[c["at"].isoformat(), c["line"], c["mgmt_no"], c["side"], c["body"]] for c in data.comments], [a, b], months, line, minutes, view,
+                      [[kind, st.csv_file_name(kind, months, line), st.build_csv(kind, data, months, line, minutes)] for kind in st.CSV_KINDS]])
+    quantities = [[t, *enc(st.parse_quantity(t))] for t in [*SIZES, *TEXTS, *["x:" + t for t in TEXTS]]]
+    months = [[t, st.parse_month(t)] for t in ["2026-07", " 2026-7 ", "2026-13", "2026-0", "1999-1", "2100-12", "2101-1", "2026", "2026-1-2", "", "a-b", "２０２６-７", "2_026-1"]]
+    defaults = [[d.isoformat(), *st.default_months(d)] for d in (date(2026, 1, 1), date(2026, 7, 14), date(2026, 12, 31), date(2024, 2, 29))]
+
+    q, papers = k.printing, []
+    with tool_modules("kanban"):
+        from app.routes import report as pages
+    for n in range(1500 if many else 60):
+        items = [k.models.KanbanItem("LVC", str(i), rng.choice(MATERIALS), rng.choice(SIZES), want=rng.choice(["〇", "〇", ""]), shipped=rng.choice(["〇", ""]), hold=rng.choice(["", "", "〇"]),
+                                     permanent=rng.choice(["×", ""]), ordered_at=rng.choice(["2026/07/01 08:00:00", "", "7/1"])) for i in range(rng.randint(0, 9) if n else 0)]
+        line, kind, auto = rng.choice(["LVC", "LS", "<x>"]), rng.choice(list(pages.KINDS)), rng.random() < .3
+        doc = pages.KINDS[kind][0](line, items, now)
+        papers.append([line, kind, auto, [[i.material, i.size, i.want, i.shipped, i.hold, i.permanent, i.ordered_at] for i in items], doc.data_row_count,
+                       [repr(w) for w in q.column_widths(doc)], q.render_html(doc, auto_print=auto) if n < 12 or many else hashlib.sha256(q.render_html(doc, auto_print=auto).encode()).hexdigest(),
+                       hashlib.sha256(pages._empty_page(pages.KINDS[kind][1], line).encode()).hexdigest()])
+    return {"stats": stats, "quantities": quantities, "months": months, "defaults": defaults, "papers": papers, "modes": {m: list(v) for m, v in pages.MODE_KINDS.items()}}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports}
 
 
 def text_of(data) -> str:

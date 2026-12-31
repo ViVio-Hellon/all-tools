@@ -61,3 +61,8 @@ pub fn close_match<'a>(word: &str, among: &[&'a str], cutoff: f64) -> Option<&'a
     let found = among.iter().map(|x| (score(x), *x)).filter(|(s, _)| *s >= cutoff);
     found.max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1))).map(|(_, x)| x)
 }
+
+/// Python の `html.escape`
+pub fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}

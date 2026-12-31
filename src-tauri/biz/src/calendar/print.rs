@@ -7,6 +7,7 @@ use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Weekday};
 use super::holiday::holiday_name;
 use super::records::{day_text, DayRecord, DATE_KEY};
 use super::view_rights::Rights;
+use crate::pystr::html_escape as escape;
 
 pub const CELLS: u64 = 42;
 const YEARS: (i64, i64) = (2000, 2100);
@@ -31,10 +32,6 @@ pub fn clamp(year: i64, month: i64) -> (i32, u32) {
 pub fn grid_start(year: i32, month: u32) -> NaiveDate {
     let first = NaiveDate::from_ymd_opt(year, month, 1).expect("収めた年月");
     first - Days::new(first.weekday().num_days_from_sunday().into())
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
 
 pub struct Sheet<'a> {

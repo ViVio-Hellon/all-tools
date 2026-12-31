@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>@@title@@</title>
+<style>
+  @page { size: A4 portrait; margin: 8mm 7mm 8mm 7mm; }
+  body {
+    font-family: "Meiryo UI", "Yu Gothic UI", "MS PGothic", sans-serif;
+    margin: 0;
+  }
+  /* 画面では紙の余白が無いので、同じだけ空けて見せる */
+  @media screen { body { margin: 8mm 7mm 8mm 7mm; } }
+  h1 { font-size: 14pt; margin: 0 0 2mm 0; @@title_color@@ }
+  .created { font-size: 12pt; margin: 0 0 3mm 0; }
+  /* **表は 195mm(紙の印刷できる幅より 1mm 狭い)に、列の幅を決めて描く。**
+     列の幅は中身に合わせて配る(資材・サイズは広く、数・状態は狭く。:func:`column_widths`)。
+     画面ではチェック欄のぶんだけ広い(チェック欄は紙には出ない) */
+  table {
+    border-collapse: collapse; table-layout: fixed;
+    width: 195mm;
+  }
+  @media screen { table.editable { width: 203mm; } }
+  th, td {
+    /* 幅は罫線と余白込み(見出しに書いた幅 = 紙の上の欄の幅) */
+    box-sizing: border-box;
+    border: 1px solid #000;
+    padding: 1mm 2mm;
+    font-size: @@font_size@@pt;
+    vertical-align: middle;
+  }
+  /* **どのマスも 1 行で出す**(VER3.6.2)。以前は資材・サイズを折り返していたので、
+     「1030 × 1520」「ハードボード(大板棚)」が 2 行に割れた(現場の声)。
+     入りきらないマスは、印刷の前に**文字を小さくして欄に収める**(下のスクリプト。
+     下限 7pt)。それでも入らないときだけ末尾を「…」にする(隣の欄へはみ出さない) */
+  th, td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  th { background: #c8c8c8; text-align: center; font-size: 12pt; }
+  tr.separator td { border: none; height: 3mm; padding: 0; }
+  .empty { font-size: 14pt; padding: 6mm 0; }
+  @media print { .no-print { display: none; } }
+@@editor_css@@
+</style>
+</head>
+<body>
+<h1>@@title@@</h1>
+<p class="created">作成日時: @@created_at@@</p>
+@@toolbar@@
+@@body@@
+<p class="no-print" style="font-size:10pt;color:#555">
+  ※上の「🖨 印刷する」(または Ctrl+P)で印刷します。この行は紙には出ません。
+</p>
+@@fit_script@@
+@@script@@
+</body>
+</html>

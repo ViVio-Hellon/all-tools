@@ -1,0 +1,33 @@
+
+<script>
+(() => {
+  const MIN_PX = 9.33;
+  // 紙に描くときは字の幅が画面よりわずかに広くなる(字の位置を画素にそろえる)。
+  // ぴったりに合わせると紙で末尾が欠けるので、欄の 96% までに収める
+  const ROOM = 0.96;
+  const range = document.createRange();
+  const textWidth = (cell) => { range.selectNodeContents(cell); return range.getBoundingClientRect().width; };
+  const room = (cell) => {
+    const cs = getComputedStyle(cell);
+    return (cell.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) * ROOM;
+  };
+  const fit = (cell) => {
+    cell.style.fontSize = '';
+    let px = parseFloat(getComputedStyle(cell).fontSize);
+    const limit = room(cell);
+    // 0.5px ずつ。入りきるか、下限まで
+    while (textWidth(cell) > limit && px > MIN_PX) {
+      px = Math.max(MIN_PX, px - 0.5);
+      cell.style.fontSize = px + 'px';
+    }
+    cell.classList.toggle('shrunk', cell.style.fontSize !== '');
+  };
+  window.fitCells = (only) => {
+    const cells = only ? [only] : document.querySelectorAll('table.report th:not(.pick), table.report td:not(.pick)');
+    for (const cell of cells) if (!cell.closest('tr.separator')) fit(cell);
+  };
+  window.fitCells();
+  window.addEventListener('beforeprint', () => window.fitCells());
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => window.fitCells());
+})();
+</script>

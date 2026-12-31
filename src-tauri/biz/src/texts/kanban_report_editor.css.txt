@@ -1,0 +1,32 @@
+
+  /* --- 出す前に直す(画面だけ) --- */
+  .tools {
+    display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+    margin: 0 0 3mm; padding: .5rem .7rem;
+    background: #eef3f8; border: 1px solid #d7dde3; border-radius: 6px;
+    font-size: 11pt;
+  }
+  .tools button {
+    font: inherit; padding: .25rem .8rem; border-radius: 4px;
+    border: 1px solid #b9c3cc; background: #fff; cursor: pointer;
+  }
+  .tools button.go { background: #0f6fc5; border-color: #0f6fc5; color: #fff; font-weight: 700; }
+  .tools .hint { color: #5b6672; font-size: 10pt; }
+  .tools .n { font-weight: 700; }
+
+  th.pick, td.pick { text-align: center; padding: 0 1mm; background: #eef3f8; overflow: visible; }
+  td[contenteditable] { cursor: text; }
+  td[contenteditable]:hover { background: #eef5ff; }
+  td[contenteditable]:focus { background: #fff6d9; outline: 2px solid #0f6fc5; outline-offset: -2px; }
+  td.edited { background: #fff6d9; }
+  tr.dropped td { color: #9aa4ad; text-decoration: line-through; }
+
+  @media print {
+    .tools, th.pick, td.pick { display: none !important; }
+    /* 外した行は紙に出さない */
+    tr.dropped { display: none !important; }
+    /* 直した跡は紙に残さない */
+    td.edited, td[contenteditable] {
+      background: transparent !important; outline: none !important;
+    }
+  }

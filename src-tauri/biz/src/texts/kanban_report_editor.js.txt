@@ -1,0 +1,61 @@
+
+<script>
+(() => {
+  const rows = () => [...document.querySelectorAll('tbody tr:not(.separator)')];
+  const count = document.getElementById('n');
+
+  const retally = () => {
+    if (count) count.textContent = rows().filter((r) => !r.classList.contains('dropped')).length;
+  };
+
+  for (const td of document.querySelectorAll('td[contenteditable]')) {
+    // 打ち替えたことが画面で分かるように(紙には出さない)
+    td.addEventListener('input', () => {
+      td.classList.toggle('edited', td.textContent !== td.dataset.orig);
+      // 打ち替えて長くなっても 1 行に収める
+      if (window.fitCells) window.fitCells(td);
+    });
+    // 貼り付けは**文字だけ**にする。書式ごと入ると表が崩れる
+    td.addEventListener('paste', (ev) => {
+      ev.preventDefault();
+      const text = (ev.clipboardData || window.clipboardData).getData('text');
+      document.execCommand('insertText', false, text.replace(/\s+/g, ' '));
+    });
+    // Enter で改行を作らない(1 マスは 1 行)
+    td.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); td.blur(); }
+    });
+  }
+
+  for (const box of document.querySelectorAll('.pick input')) {
+    box.addEventListener('change', () => {
+      box.closest('tr').classList.toggle('dropped', !box.checked);
+      retally();
+    });
+  }
+
+  const reset = document.getElementById('reset');
+  if (reset) reset.addEventListener('click', () => {
+    for (const td of document.querySelectorAll('td[contenteditable]')) {
+      td.textContent = td.dataset.orig;
+      td.classList.remove('edited');
+    }
+    for (const box of document.querySelectorAll('.pick input')) {
+      box.checked = true;
+      box.closest('tr').classList.remove('dropped');
+    }
+    if (window.fitCells) window.fitCells();
+    retally();
+  });
+
+  const go = document.getElementById('go');
+  if (go) go.addEventListener('click', () => {
+    // 直している最中に押されても、打ちかけの文字を取りこぼさない
+    if (document.activeElement) document.activeElement.blur();
+    if (window.fitCells) window.fitCells();
+    window.print();
+  });
+
+  retally();
+})();
+</script>

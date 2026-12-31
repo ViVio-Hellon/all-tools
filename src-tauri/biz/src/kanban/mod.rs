@@ -5,4 +5,6 @@ pub mod events;
 pub mod keys;
 pub mod lines;
 pub mod models;
+pub mod report;
 pub mod state;
+pub mod stats;

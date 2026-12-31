@@ -4,11 +4,15 @@ mod common;
 
 use alltools_biz::kanban::closed_day::notice;
 use alltools_biz::kanban::models::*;
-use alltools_biz::kanban::{events, keys, lines, state};
+use alltools_biz::kanban::report::{self, Kind};
+use alltools_biz::kanban::{events, keys, lines, state, stats};
+use alltools_biz::pyjson::dumps;
 use alltools_biz::pynum::Value;
+use alltools_biz::sqlite_toolkit::Row;
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
 use common::*;
 use serde_json::{json, Value as J};
+use sha2::Digest;
 
 fn now() -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 7, 14).unwrap().and_hms_opt(9, 5, 3).unwrap()
@@ -98,4 +102,55 @@ fn 状態の決まりと管理番号と案内が全件同じ() {
         d.same(|| "案内".into(), a, b);
     }
     d.end("看1 看板の決まり");
+}
+
+#[test]
+fn 集計とCSVと帳票が全件同じ() {
+    let g = golden("看2_集計.json");
+    let mut d = Diff::default();
+    for q in list(&g["quantities"]) {
+        let (n, unit) = stats::parse_quantity(s(&q[0]));
+        d.same(|| format!("数量 {q}"), &json!([q[1], q[2]]), &json!([n.map(f), unit]));
+    }
+    for m in list(&g["months"]) {
+        d.same(|| format!("月 {m}"), &m[1], &json!(stats::parse_month(s(&m[0]))));
+    }
+    for m in list(&g["defaults"]) {
+        d.same(|| format!("既定の期間 {m}"), &json!([m[1], m[2]]), &json!(stats::default_months(s(&m[0]).parse().unwrap(), 12)));
+    }
+    for (n, x) in list(&g["stats"]).iter().enumerate() {
+        let rows: Vec<Row> = list(&x[0]).iter().map(|r| Row(r.as_object().unwrap().iter().map(|(k, v)| (k.clone(), value(v))).collect())).collect();
+        let data = stats::Dataset {
+            available: true, why: String::new(), events: stats::parse_events(&rows), history_rows: rows, history_path: "h".into(),
+            totals: x[1].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_i64().unwrap())).collect(),
+            comments: list(&x[2]).iter().map(|c| stats::Comment { at: s(&c[0]).parse().unwrap(), line: s(&c[1]).into(), mgmt_no: s(&c[2]).into(), side: s(&c[3]).into(), body: s(&c[4]).into() }).collect(),
+        };
+        let months = stats::months_between(s(&x[3][0]), s(&x[3][1]));
+        d.same(|| format!("{n} の月"), &x[4], &json!(months));
+        let (line, minutes) = (s(&x[5]), x[6].as_i64().unwrap());
+        d.same(|| format!("{n} の画面 {} {}", x[5], x[6]), &x[7], &json!(dumps(&stats::view(&data, &months, line, minutes, now()))));
+        for c in list(&x[8]) {
+            let kind = s(&c[0]);
+            d.same(|| format!("{n} の {kind}"), &json!([c[1], c[2]]), &json!([stats::csv_file_name(kind, &months, line), stats::build_csv(kind, &data, &months, line, minutes)]));
+        }
+    }
+    let kinds: Vec<&str> = list(&g["stats"][0][8]).iter().map(|c| s(&c[0])).collect();
+    d.same(|| "CSV の種類".into(), &json!(kinds), &json!(stats::CSV_KINDS.map(|(k, _)| k)));
+    for (mode, found) in g["modes"].as_object().unwrap() {
+        d.same(|| format!("{mode} の帳票"), found, &json!(Kind::of_mode(mode).iter().map(|k| k.name()).collect::<Vec<_>>()));
+    }
+    let sha = |t: String| json!(hex(&sha2::Sha256::digest(t)));
+    for (n, p) in list(&g["papers"]).iter().enumerate() {
+        let items: Vec<KanbanItem> = list(&p[3]).iter().map(|i| {
+            let t = |n: usize| s(&i[n]).to_string();
+            KanbanItem { material: t(0), size: t(1), want: t(2), shipped: t(3), hold: t(4), permanent: t(5), ordered_at: t(6), ..KanbanItem::default() }
+        }).collect();
+        let kind = Kind::find(s(&p[1])).unwrap();
+        let doc = report::build(kind, s(&p[0]), &items, now());
+        d.same(|| format!("帳票{n} の件数と幅"), &json!([p[4], p[5]]), &json!([doc.count(), report::widths_text(&doc)]));
+        let html = doc.html(p[2] == true);
+        d.same(|| format!("帳票{n}"), &p[6], &if s(&p[6]).len() == 64 { sha(html) } else { json!(html) });
+        d.same(|| format!("帳票{n} の明細なし"), &p[7], &sha(report::empty_page(kind, s(&p[0]))));
+    }
+    d.end("看2 集計と帳票");
 }
