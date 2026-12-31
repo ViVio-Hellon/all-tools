@@ -34,7 +34,7 @@ log = get_logger("app.request")
 #: 記録しない経路。**短い間隔で何度も来る**もの。1日に何万行も出て、
 #: 肝心の操作が埋もれる(断られたときと、遅かったときは残す)
 QUIET_PATHS = frozenset({"/api/alive", "/api/health", "/api/sync",
-                         "/api/client-log"})
+                         "/api/client-log", "/api/inner/record"})
 
 #: これより遅い応答は、読むだけの要求でも残す(ミリ秒)
 SLOW_MS = 3000

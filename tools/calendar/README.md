@@ -1531,3 +1531,11 @@ VER4.2.17 の点検の続き。**この端末の設定ファイル(settings.json
 
 - 日報複合ツールの `stop.bat`・ランチャーの終了では、連絡の書きかけを黙ってこの PC に残す。残せない入力(設定の欄・マスタの行)が
   あれば止めずに知らせる(`app/static/js/app.js` の `silent`)。
+
+### 印刷用の1枚を exe(Rust)が作る (VER4.5.0)
+
+- 日報複合ツールの中で動くとき、`GET /print` には exe が答える(`src-tauri/biz/src/calendar/`)。手元DB・設定・カレンダーマスタは
+  読むだけで、**書くのはこれまでどおり Python だけ**。見た目・載る中身・見せる範囲・ログの文は同じ。
+- exe が作れないとき(手元DB を読めない など)は、理由をログに残して Python が作る。
+- 前の処理に戻すとき: 大設定の「処理の切り替え」。ブラウザ版の単体(`Start.vbs`)は、いつも Python。
+- 頼み方: `calendar_app/follower.py`。試験: `tests/test_follower.py`、入口の `tests/test_exe_calendar.py`。

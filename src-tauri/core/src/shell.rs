@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::inspection;
+use crate::{calendar, inspection};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -127,6 +127,8 @@ pub struct Shell {
     /// 点検表の、exe が受け持つ業務
     pub inspection: Arc<inspection::Front>,
     pub inspection_secret: String,
+    /// カレンダーの、exe が受け持つ業務
+    pub calendar: Arc<calendar::Front>,
     /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口の Python が教える)
     first_contact_min: AtomicU64,
     /// 管理者以外停止で、確認なしに閉じているところ([`crate::closing::force_close`]。1度だけ)
@@ -153,6 +155,7 @@ impl Shell {
         let mut bridges = HashMap::new();
         let inspection = Arc::new(inspection::Front::default());
         let mut inspection_secret = String::new();
+        let calendar = Arc::new(calendar::Front::default());
         for tool in catalog.all() {
             let mut env = vec![
                 ("ALLTOOLS_SHELL".to_string(), "1".to_string()),
@@ -175,6 +178,9 @@ impl Shell {
             if tool.id == inspection::ID {
                 env.push((inspection::ENV.to_string(), secret.clone()));
             }
+            if tool.id == calendar::ID {
+                env.push((calendar::ENV.to_string(), secret.clone()));
+            }
             let spec = Spec {
                 id: tool.id.clone(),
                 dir: tool.dir.clone(),
@@ -189,13 +195,20 @@ impl Shell {
                 inspection_secret = secret.clone();
                 let front = inspection.clone();
                 made.set_on_closing(move |limit| front.close("日報複合ツールの終了・起こし直し", limit.min(Duration::from_secs(60))));
-                let (front, weak, secret) = (inspection.clone(), Arc::downgrade(&made), secret);
+                let (front, weak, secret) = (inspection.clone(), Arc::downgrade(&made), secret.clone());
                 made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
                     // 知らせを読むスレッドを止めない(始める仕事は、この通り道を使う)
                     (Some(ask), Some(bridge)) => {
                         let (front, secret) = (front.clone(), secret.clone());
                         thread::spawn(move || front.begin(&bridge, &secret, &ask));
                     }
+                    _ => front.forget(),
+                });
+            }
+            if tool.id == calendar::ID {
+                let (front, weak) = (calendar.clone(), Arc::downgrade(&made));
+                made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
+                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, &ask),
                     _ => front.forget(),
                 });
             }
@@ -209,6 +222,7 @@ impl Shell {
             bridges,
             inspection,
             inspection_secret,
+            calendar,
             hands: OnceLock::new(),
             closing: AtomicBool::new(false),
             exiting: AtomicBool::new(false),

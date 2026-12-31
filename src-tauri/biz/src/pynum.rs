@@ -105,6 +105,32 @@ pub fn digit(c: char) -> Option<u8> {
     (code - zero < 10).then(|| (code - zero) as u8)
 }
 
+/// `int(文字)`・`float(文字)` が落とす前後の空白(`str.strip()` と違い、`\x1c`〜`\x1f` は落とさない)
+fn trim(text: &str) -> &str {
+    text.trim_matches(char::is_whitespace)
+}
+
+/// Python の `int(文字)`。読めなければ None。i64 に入らない数は端の値にする
+pub fn py_int(text: &str) -> Option<i64> {
+    let text = trim(text);
+    let (negative, digits) = match text.strip_prefix(['+', '-']) {
+        Some(rest) => (text.starts_with('-'), rest),
+        None => (false, text),
+    };
+    // `_` は数字と数字の間に1つだけ。長すぎるもの(4300桁より)は Python も断る
+    let (mut value, mut count) = (0i64, 0);
+    for part in digits.split('_') {
+        if part.is_empty() {
+            return None;
+        }
+        for c in part.chars() {
+            value = value.saturating_mul(10).saturating_add(digit(c)?.into());
+            count += 1;
+        }
+    }
+    (count <= 4300).then_some(if negative { -value } else { value })
+}
+
 /// 先頭から数として読める部分 `^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`。無ければ None
 pub fn leading_number(s: &str, ascii_only: bool) -> Option<f64> {
     let chars: Vec<char> = s.chars().collect();
@@ -159,7 +185,7 @@ pub fn leading_number(s: &str, ascii_only: bool) -> Option<f64> {
 
 /// Python の `float(text)`。読めなければ None
 pub fn py_float(text: &str) -> Option<f64> {
-    let s: String = strip(text).chars().map(|c| digit(c).map_or(c, |d| (b'0' + d) as char)).collect();
+    let s: String = trim(text).chars().map(|c| digit(c).map_or(c, |d| (b'0' + d) as char)).collect();
     if !s.is_ascii() {
         return None;
     }

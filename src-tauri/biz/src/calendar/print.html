@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>@YEAR@年@MONTH@月 ライン管理カレンダー</title>
+<style>
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body {
+    font-family: "Meiryo", "Hiragino Kaku Gothic ProN", sans-serif;
+    color: #000;
+    /* 色帯(曜日の見出し・土日祝の色)を**プレビューのとおりに刷る**。
+       指定しないと「背景のグラフィック」を入れない限り白く抜け、
+       白い文字の曜日が読めなくなる */
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+/* 紙1枚ぶんの台紙。**padding が安全な余白**(ここより外には何も描かない) */
+.sheet {
+    width: 297mm; height: 203mm;
+    padding: 8mm; overflow: hidden;
+}
+/* 中身。多すぎる月は、台紙の中に収まるよう縮める(下のスクリプト) */
+.content { height: 100%; }
+h1 { font-size: 16pt; text-align: center; margin: 0 0 2mm; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { border: 1px solid #808080; vertical-align: top; }
+th { font-size: 10pt; color: #fff; background: #465A78; padding: 3px 0; text-align: center; }
+th.sun { background: #AA3C3C; }
+th.sat { background: #3C5AAA; }
+td { height: 27mm; padding: 3px 4px; font-size: 8.5pt; line-height: 1.35; }
+td.out { background: #EBEBEB; color: #A0A0A0; }
+td.holiday { background: #FFE0E0; }
+td.sat { background: #DCECFF; }
+.daynum { font-weight: bold; font-size: 10pt; }
+.holiday-name { font-size: 7.5pt; color: #A00000; margin-left: 2px; }
+.body { margin-top: 2px; white-space: pre-wrap; word-break: break-all; }
+.footer { margin-top: 1.5mm; font-size: 8pt; color: #555; text-align: right; }
+/* 画面で見るときだけ: 紙の外を灰色にして、台紙と安全な余白を見せる */
+@media screen {
+    html { background: #d9dde1; }
+    body { background: transparent; padding: 12px; }
+    .sheet { background: #fff; margin: 0 auto; box-shadow: 0 1px 4px #0003;
+              outline: 1px dashed #c4d0dc; outline-offset: -8mm; }
+}
+@media print {
+    .noprint { display: none; }
+}
+.noprint {
+    width: 297mm; margin: 0 auto 8px; padding: 6px 10px; background: #f0f4f8;
+    border: 1px solid #c4d0dc; font-size: 9pt; text-align: center; line-height: 1.6;
+}
+/* 印刷する・閉じる。**紙には出ない**(.noprint の中) */
+.print-actions { display: flex; justify-content: center; gap: 8px; margin-bottom: 4px; }
+.print-actions button {
+    font: inherit; font-size: 11pt; font-weight: bold; cursor: pointer;
+    padding: 6px 22px; border-radius: 4px; border: 1px solid #465A78;
+    background: #fff; color: #233046;
+}
+.print-actions button.primary { background: #465A78; color: #fff; }
+.print-actions button:hover { filter: brightness(1.08); }
+.print-actions button:focus-visible { outline: 2px solid #233046; outline-offset: 2px; }
+.print-actions button:disabled { opacity: .6; cursor: default; }
+.close-note { color: #7a2e2e; }
+</style>
+</head>
+<body>
+<div class="noprint">
+  <div class="print-actions">
+    <button type="button" class="primary" id="do-print">印刷する</button>
+    <button type="button" id="do-close">閉じる</button>
+  </div>
+  <div class="close-note" id="close-note" role="status" hidden></div>
+  [印刷する] (または Ctrl+P) で A4 横 1 ページに印刷できます。
+  PDF として保存する場合は、印刷先に「PDF に保存」を選んでください。<br>
+  余白は「既定」のままで、紙の端から 8mm 内側に収まります
+  (点線の内側だけに描いています)。倍率は変えないでください。
+</div>
+<div class="sheet"><div class="content">
+<h1>@YEAR@年 @MONTH@月　ライン管理カレンダー</h1>
+<table>
+  <thead><tr><th class="sun">日</th><th>月</th><th>火</th><th>水</th><th>木</th><th>金</th><th class="sat">土</th></tr></thead>
+  <tbody>
+@ROWS@
+  </tbody>
+</table>
+<div class="footer">出力日時: @NOW@@LINE@　@VERSION@</div>
+</div></div>
+<script>
+(function () {
+  function fit() {
+    var content = document.querySelector('.content');
+    var sheet = document.querySelector('.sheet');
+    if (!content || !sheet) return;
+    content.style.zoom = 1;
+    content.style.height = 'auto';
+    var style = getComputedStyle(sheet);
+    var room = sheet.clientHeight - parseFloat(style.paddingTop)
+             - parseFloat(style.paddingBottom);
+    var need = content.scrollHeight;
+    if (need <= room) {
+      content.style.height = '100%';
+      return;
+    }
+    // 中身だけを縮める。**枠(.content)の高さは台紙のまま** ── 割合の高さは
+    // zoom で縮まないので、割り戻すと枠ごと台紙からはみ出す
+    content.style.height = '100%';
+    var scale = Math.max(0.4, room / need);
+    // 文字は縮めても行の高さがきっちり比例しない(端数の丸め)。
+    // **縮めたあとの実際の位置を測り直し**、はみ出していればもう少し縮める
+    for (var i = 0; i < 6; i += 1) {
+      content.style.zoom = scale;
+      var top = content.getBoundingClientRect().top;
+      var limit = sheet.getBoundingClientRect().bottom - parseFloat(style.paddingBottom);
+      var last = content.lastElementChild.getBoundingClientRect().bottom;
+      if (last <= limit || scale <= 0.4) break;
+      // はみ出した割合だけ縮める(少しだけ余分に)
+      scale = Math.max(0.4, scale * (limit - top) / (last - top) * 0.995);
+    }
+  }
+  fit();
+  window.addEventListener('beforeprint', fit);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+})();
+</script>
+<script>
+(function () {
+  var printButton = document.getElementById('do-print');
+  var closeButton = document.getElementById('do-close');
+  if (printButton) {
+    printButton.addEventListener('click', function () { window.print(); });
+    printButton.focus();
+  }
+  if (closeButton) {
+    closeButton.addEventListener('click', function () {
+      // デスクトップ版は外枠が開いた窓なので、外枠に閉じてもらう
+      var desk = window.__TAURI__ && window.__TAURI__.core;
+      if (desk) { desk.invoke('close_window'); return; }
+      window.close();
+      setTimeout(function () {
+        if (window.closed) return;
+        var note = document.getElementById('close-note');
+        if (note) {
+          note.hidden = false;
+          note.textContent = 'このタブは自動では閉じられません。ブラウザのタブの×で閉じてください。';
+        }
+      }, 300);
+    });
+  }
+})();
+</script>
+</body>
+</html>

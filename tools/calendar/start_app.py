@@ -765,6 +765,14 @@ def _initialize(srv, *, watch_idle: bool = True) -> None:
     except Exception as exc:                      # noqa: BLE001 - 同期で起動を止めない
         log().warning("同期を始められませんでした: %s", exc)
 
+    # デスクトップ版: 切り替えた業務(印刷)を、日報複合ツールの exe に受け持ってもらう
+    try:
+        from calendar_app import follower
+
+        follower.start()
+    except Exception as exc:                      # noqa: BLE001 - 頼めなければ Python が答える
+        log().warning("exe に頼めないので、印刷も Python の処理で動きます: %s", exc)
+
     srv.mark_ready(True)
 
 

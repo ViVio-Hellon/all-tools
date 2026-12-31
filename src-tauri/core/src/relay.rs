@@ -153,7 +153,11 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
             None => {}
         }
     }
+    let taken = if tool.id == crate::calendar::ID { shell.calendar.answer(bridge, request) } else { None };
     if !window {
+        if let Some(reply) = taken {
+            return rebuild(reply, |_, _| true);
+        }
         let headers: Vec<_> = request
             .headers()
             .iter()
@@ -202,7 +206,12 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
     }
     headers.push(("Host".into(), TOOL_HOST.into()));
 
-    match bridge.call(&method, &path, &query, headers, request.body()) {
+    // exe が答えた画面にも、下で同じ台本を差し込む
+    let reply = match taken {
+        Some(reply) => Ok(reply),
+        None => bridge.call(&method, &path, &query, headers, request.body()),
+    };
+    match reply {
         Ok(reply) if page && (300..400).contains(&reply.status) => {
             // **画面の移り先(302 など)は、WebView が独自の宛先ではたどらない**
             // (「Redirecting...」のまま止まる)。移り先へ自分で移るページに替える

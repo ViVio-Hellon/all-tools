@@ -20,52 +20,17 @@ use axum::http::Request;
 use serde_json::{json, Map, Value};
 
 use crate::bridge::{Bridge, Reply, REPLY_TIMEOUT};
+use crate::inner::{has_token, head, query, Line, HEADER as INNER};
 use crate::relay::TOOL_HOST;
 
 pub const ID: &str = "inspection";
 /// Python に「exe が受け持てる」と伝える環境変数。値は、写しが exe から来たことを確かめる合言葉
 pub const ENV: &str = "INSPECTION_RUST";
-const INNER: &str = "X-Alltools-Inner";
 const STEP: &str = "X-Alltools-Step";
 const LOGS: &str = "/api/settings/logs";
-/// 写し・記録を渡すのを待つ上限
-const TELL_LIMIT: Duration = Duration::from_secs(30);
 /// 終わる前に、いまの印刷1件が済むのを待つ上限
 const CLOSE_LIMIT: Duration = Duration::from_secs(60);
 const FRAME_ANCESTORS: &str = "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*";
-
-/// Python への内側の口
-#[derive(Clone)]
-struct Line {
-    bridge: Arc<Bridge>,
-    secret: String,
-    /// まだ受け持っているか(起こし直したあとの Python に、前の写しを渡さない)
-    alive: Arc<AtomicBool>,
-}
-
-impl Line {
-    fn send(&self, path: &str, body: &Value) {
-        if !self.alive.load(Ordering::SeqCst) {
-            return;
-        }
-        let headers = vec![
-            ("Host".into(), TOOL_HOST.into()),
-            ("Content-Type".into(), "application/json".into()),
-            (INNER.into(), self.secret.clone()),
-        ];
-        let data = body.to_string();
-        let failed = match self.bridge.call_with("POST", path, "", headers, data.as_bytes(), TELL_LIMIT) {
-            Ok(r) if r.status == 200 => return,
-            Ok(r) => r.status.to_string(),
-            Err(e) => e,
-        };
-        self.bridge.shell_log(&format!("Python へ渡せませんでした({path}): {failed}"));
-    }
-
-    fn follow(&self, body: Value) {
-        self.send("/api/inner/follow", &body);
-    }
-}
 
 impl Tell for Line {
     fn status(&self, status: Value) {
@@ -87,7 +52,7 @@ impl Front {
     /// Python からの「お願いします」。設定を読み、配布設定・前回の一覧・検索を始める。
     /// `closing` なら、終わる前の後始末(記録を書ける Python が居るうちに、Excel を閉じる)
     pub fn begin(&self, bridge: &Arc<Bridge>, secret: &str, ask: &Value) {
-        let line = Line { bridge: bridge.clone(), secret: secret.into(), alive: Arc::new(AtomicBool::new(true)) };
+        let line = Line::new(bridge, secret);
         if ask["closing"] == true {
             self.close("終了", CLOSE_LIMIT);
             return line.follow(json!({"closed": true}));
@@ -139,15 +104,10 @@ impl Front {
             return None;
         }
         let business = self.now.lock().unwrap().as_ref().map(|(b, _)| b.clone())?;
-        let head = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
-        let query: Vec<(String, String)> =
-            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+        let head = |name: &str| head(request, name);
+        let query = query(request);
         let site = head("sec-fetch-site");
-        let given = match head("x-tool-token") {
-            "" => query.iter().find(|(k, _)| k == "t").map_or("", |(_, v)| v.as_str()),
-            token => token,
-        };
-        if !matches!(site, "" | "same-origin" | "none") || !(window || bridge.token_is(given)) {
+        if !matches!(site, "" | "same-origin" | "none") || !(window || has_token(bridge, request, &query)) {
             return None;
         }
         if logs {

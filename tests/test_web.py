@@ -360,7 +360,7 @@ class EngineTests(Base):
         self.assertEqual(user_settings.python_tools(), [])
         self.unlock()
         res = self.post("/api/settings/engine", ask).get_json()
-        self.assertEqual([(t["id"], t["python"]) for t in res["engines"]], [("inspection", True)])
+        self.assertEqual([(t["id"], t["python"]) for t in res["engines"]], [("calendar", False), ("inspection", True)])
         self.assertIn("次に開いたときから", res["message"])
         self.assertEqual(user_settings.get("python_tools"), ["inspection"])      # 点検表の Python が読む名前
         self.post("/api/settings/engine", {**ask, "python": False})

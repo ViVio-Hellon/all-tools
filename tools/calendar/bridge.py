@@ -283,6 +283,8 @@ def make_server_class():
                 except (BrokenPipeError, OSError):
                     pass                          # 外枠が先に終わった
 
+            from calendar_app import follower
+            follower.set_teller(self.writer.event)
             log.info("外枠からの要求を受け付けます(ポートは使いません)")
             self.writer.event("started")
             try:

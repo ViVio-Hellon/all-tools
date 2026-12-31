@@ -9,12 +9,14 @@
 
 pub mod bridge;
 pub mod browser;
+pub mod calendar;
 pub mod catalog;
 pub mod cli;
 pub mod config;
 pub mod control;
 pub mod csv_check;
 pub mod csv_day;
+pub mod inner;
 pub mod inspection;
 pub mod instance;
 pub mod logs;

@@ -67,8 +67,10 @@ TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
 #:   /api/shutdown     … 停止。``stop.bat`` は画面を持たない
 #:   /api/client-log   … 画面で起きたエラーの報告。**裏に回った画面の
 #:                       エラーこそ取りこぼしたくない**
+#:   /api/inner/record … 日報複合ツールの exe の記録。画面からではない
+#:                       (exe の合言葉で確かめる。``routes/inner.py``)
 SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive", "/api/ui-memory",
-                                 "/api/shutdown", "/api/client-log"})
+                                 "/api/shutdown", "/api/client-log", "/api/inner/record"})
 
 #: 受け付けるホスト名。DNS リバインディング対策(上の 2 番)
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
@@ -227,6 +229,7 @@ def _register_routes(app: Flask) -> None:
     from .routes import diagnostics as diagnostics_routes
     from .routes import health as health_routes
     from .routes import history as history_routes
+    from .routes import inner as inner_routes
     from .routes import master as master_routes
     from .routes import screen as screen_routes
     from .routes import settings as settings_routes
@@ -240,3 +243,4 @@ def _register_routes(app: Flask) -> None:
     app.register_blueprint(master_routes.bp)
     app.register_blueprint(screen_routes.bp)
     app.register_blueprint(diagnostics_routes.bp)
+    app.register_blueprint(inner_routes.bp)

@@ -12,7 +12,7 @@ pub fn is_numeric(value: &Value) -> bool {
 }
 
 pub fn is_numeric_str(text: &str) -> bool {
-    py_float(text).is_some()
+    py_float(strip(text)).is_some()
 }
 
 /// `float(str(value).strip())`。読めなければ断る

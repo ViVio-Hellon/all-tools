@@ -1148,8 +1148,112 @@ def owner_file(name):
 
 
 # ==================================================================
+# 暦1 カレンダー: 祝日・見せる範囲・印刷の1枚
+# ==================================================================
+def calendar(rng, many):
+    with mock.patch.object(sys, "path", [str(ROOT / "tools" / "calendar"), *sys.path]):
+        from calendar_app import db, holiday, printing, view_rights
+        from calendar_app import settings as conf
+        from calendar_app import config
+        from calendar_app.presenters import calendar as screen
+        from calendar_app.repository import Repository
+
+    day, names = date(1946, 1, 1), []
+    while day.year < 2156:
+        if holiday.holiday_name(day):
+            names.append([day.isoformat(), holiday.holiday_name(day)])
+        day += timedelta(days=1)
+    months = [[y, m, *screen.clamp(y, m)] for y in (-5, 1999, 2000, 2026, 2100, 2101, 10 ** 12) for m in (-3, 0, 1, 7, 12, 13, 99)]
+
+    ints = []
+    for text in ["5", " 12 ", "+7", "-3", "", " ", "1_0", "1__0", "_1", "1_", "٣", "１２", "1.0", "5月", "- 5", "+-5", "0x1", "007", "9" * 18, "9" * 4301, "²", "\x1c5", "5\x1f", "\x855", "\u30005", "\x0b5", "+"]:
+        row = [text]
+        for read in (int, float):
+            try:
+                row.append(enc(read(text)))
+            except ValueError:
+                row.append(None)
+        ints.append(row)
+
+    words = [*config.ALL_LINE_NAMES, "全部", "自分", "以外", "その他", "コイル以外", "自分以外", "全部以外", "ＬＶＣ", "ｺｲﾙ以外", "", "無い", "l-1"]
+
+    def spec():
+        return rng.choice(["", " ", "　"]) + rng.choice([",", "、", "・", "/", ";", " ", "，", " , "]).join(rng.choices(words, k=rng.randint(0, 4)))
+
+    lines = [*config.ALL_LINE_NAMES, "", "その他", "無い"]
+    allowed = []
+    for _ in range(20000 if many else 400):
+        row = [spec(), rng.choice(lines), rng.choice(lines)]
+        allowed.append([*row, view_rights.allows(*row)])
+
+    def rights(r):
+        return [r.rest, r.comment, r.choose, r.origin]
+
+    def rule():
+        some = lambda *v: rng.choice(v)                                               # noqa: E731
+        return {"ログインID": some("", "", None, "user1", "ＵＳＥＲ１", " user1 "), "PC名": some("", "", None, "PC-1", "pc-1", "PC-2"),
+                "ライン": some(*lines, None, " コイル", "ＬＶＣ"), "休みを見るライン": some(spec(), None), "連絡を見るライン": spec(),
+                "宛先を選べる": some(0, 1, None, "無効", "×", "FALSE", "false", 1.0, 2), "有効": some(1, 1, 1, None, 0, "×", "OFF", " No ", "無効", "", "Ｎ")}
+
+    decided = []
+    for _ in range(6000 if many else 150):
+        rows = [rule() for _ in range(rng.randint(0, 5))]
+        who = [rng.choice(lines), rng.choice(["User1", "other", ""]), rng.choice(["pc-1", "PC-9"])]
+        decided.append([[[*r.items()] for r in rows], *who, rights(view_rights.decide(rows, *who))])
+    decided += [[None, line, "", "", rights(view_rights.fallback(line))] for line in lines]
+
+    # 印刷: 手元DB・設定・閲覧権限の表から、1枚の HTML まで
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 9, 5, 7, 3)
+
+    texts = ["見本 一郎", "a<b>&\"c\"'d'", "@ROWS@ 1@2", "長い連絡 " * 6, "改\n行", "", "　空白 "]
+    prints = []
+    for i in range(150 if many else 8):
+        root = fresh("calendar")
+        year, month = rng.choice([(2026, 5), (2019, 10), (2026, 2), (2000, 1), (2100, 12), (rng.randint(2000, 2100), rng.randint(1, 12))])
+        start = screen.grid_start(year, month)
+        records = []
+        for _ in range(rng.choice([0, 30, 120])):
+            on = (start + timedelta(days=rng.randint(-2, 44))).strftime("%Y/%m/%d")
+            records.append([on, rng.choice(["休み", "休み", "その他", "その他", "別"]), rng.choice(texts), rng.choice(["A", "B", " 昼勤 ", ""]),
+                            rng.choice([*config.ALL_LINE_NAMES, "", " LVC "]), rng.choice(["", "A", " C "])])
+        records.append(["2026-05-03", "休み", "日付の形が違う", "A", "コイル", ""])
+        statements = [['INSERT INTO "休み管理" ("日付","区分","登録内容","班","ライン","記入班") VALUES (?,?,?,?,?,?)', *r] for r in records]
+        table = [rule() for _ in range(rng.randint(1, 4))] if i % 3 else None
+        given = {"PCライン": rng.choice([*config.ALL_LINE_NAMES, "", "<b>", 5]), "マスタDBフォルダ": rng.choice(["share", ' "share" ', "無い", ""]),
+                 "保存用DBフォルダ": rng.choice(["share", "", 3])}
+        conn = db.connect(root / "calendar.db")
+        for sql, *values in statements:
+            conn.execute(sql, values)
+        conn.commit()
+        (root / "share").mkdir()
+        make_db(root / "share" / "梱包資材マスタ.sqlite3", [["CREATE TABLE x (y)"]])
+        rows = [[f"CREATE TABLE \"閲覧権限\" (\"管理番号\" INTEGER PRIMARY KEY, " + ", ".join(f'"{n}"' for n in rule()) + ")"]]
+        for r in table or []:
+            rows.append([f'INSERT INTO "閲覧権限" ({", ".join(chr(34) + n + chr(34) for n in r)}) VALUES ({", ".join("?" * len(r))})', *r.values()])
+        make_db(root / "share" / view_rights.FILE, rows)
+        view_rights.reset()
+        with mock.patch.object(conf, "load_checked", lambda: given), mock.patch.object(printing._dt, "datetime", Now), \
+                mock.patch.object(config, "resolve_dir", lambda t: root / t.strip().strip('"')), \
+                mock.patch.object(printing, "_version_label", lambda: "VER9.<9>"), \
+                mock.patch.dict(os.environ, {"CALENDAR_LOGIN_ID": "user1", "CALENDAR_PC_NAME": "PC-1"}):
+            found = Repository(conn).get_month_records(start, start + timedelta(days=41))
+            page = printing.render_month_document(year=year, month=month, start=start, records=found, my_line=conf.get_my_line())
+        conn.close()
+        # 決まった部分は毎回同じなので、2枚目からは変わる所だけを置く(比べるときは全文の合計で確かめる)
+        body = page if i == 0 else page[page.index("<tbody>"):page.index("<script>")]
+        prints.append({"year": year, "month": month, "settings": given, "db": statements, "rights": rows, "html": body,
+                       "sum": hashlib.sha256(page.encode("utf-8")).hexdigest()})
+    schema = [r[0] for r in db.connect(":memory:").execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='休み管理'")]
+    return {"holidays": names, "months": months, "ints": ints, "allows": allowed, "decided": decided, "schema": schema, "prints": prints}
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
-         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office}
+         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
+         "暦1_印刷.json": calendar}
 
 
 def text_of(data) -> str:

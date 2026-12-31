@@ -34,8 +34,10 @@ mod distribution_items;
 pub mod line_names;
 pub mod user_settings;
 pub mod pypath;
-// 点検表(点1)
+// 点検表(点1・点2)
 pub mod inspection;
+// カレンダー(暦1)
+pub mod calendar;
 // 土7 画面の覚え・フォルダーへ直接書く
 pub mod save_out;
 pub mod ui_memory;
