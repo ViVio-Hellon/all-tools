@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "all-tools-desktop"
-version = "1.10.1"
+version = "1.11.0"
 dependencies = [
  "alltools-core",
  "serde",
@@ -79,13 +79,14 @@ dependencies = [
 
 [[package]]
 name = "alltools-core"
-version = "1.10.1"
+version = "1.11.0"
 dependencies = [
  "alltools-biz",
  "axum",
  "chrono",
  "nippou-core",
  "open",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tokio",

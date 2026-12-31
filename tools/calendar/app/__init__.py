@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, g, jsonify, request
 
-from calendar_app import app_config, db
+from calendar_app import app_config, db, follower
 from calendar_app.logging_utils import get_logger
 
 log = get_logger("app")
@@ -70,7 +70,8 @@ TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
 #:   /api/inner/record … 日報複合ツールの exe の記録。画面からではない
 #:                       (exe の合言葉で確かめる。``routes/inner.py``)
 SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive", "/api/ui-memory",
-                                 "/api/shutdown", "/api/client-log", "/api/inner/record"})
+                                 "/api/shutdown", "/api/client-log", "/api/inner/record",
+                                 "/api/inner/save-line", "/api/inner/follow", "/api/inner/reply"})
 
 #: 受け付けるホスト名。DNS リバインディング対策(上の 2 番)
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
@@ -120,6 +121,15 @@ def create_app(*, token: Optional[str] = None,
 # 守り
 # ---------------------------------------------------------------------------
 def _install_guards(app: Flask) -> None:
+    @app.errorhandler(follower.ExeFailed)
+    def _exe_failed(exc: Exception):
+        """exe に頼んだ仕事の答えが無い。**書けたかどうか分からない**ので、そう伝える。"""
+        log.error("exe に頼んだ仕事が終わりませんでした: %s", exc)
+        return jsonify({"error": {
+            "code": "exe_failed",
+            "message": "処理の答えが届きませんでした。登録や削除ができているか、"
+                       "画面を開き直して確かめてください。"}}), 503
+
     @app.before_request
     def _guard():                                  # noqa: ANN202
         path = request.path

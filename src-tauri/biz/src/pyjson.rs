@@ -108,6 +108,19 @@ pub fn jsonify(v: &J) -> String {
     dump(v, Style { indent: None, sort: true, tight: true }) + "\n"
 }
 
+/// Flask の `jsonify` の、日本語を `\uXXXX` で書くほう(Flask のふつうの設定のツール)
+pub fn jsonify_ascii(v: &J) -> String {
+    let mut out = String::new();
+    for c in jsonify(v).chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out += &format!("\\u{u:04x}"));
+        }
+    }
+    out
+}
+
 /// Python の `str(値)`(JSON から読んだ値)
 pub fn py_str(v: &J) -> String {
     match v {

@@ -39,7 +39,7 @@ FIRST_CONTACT_MIN_RANGE = (1, 60)
 KEY_PYTHON_TOOLS = "python_tools"
 #: 切り替えてあるツールと、その中身(`docs/Rust移行台帳.md`)
 RUST_TOOLS = {"inspection": "点検表を探す・一覧・プレビュー・印刷・設定・配布設定",
-              "calendar": "カレンダーの印刷用の1枚"}
+              "calendar": "カレンダーの表示・休みと連絡の登録・履歴・共有との同期・印刷用の1枚"}
 
 
 def path() -> Path:

@@ -1,6 +1,8 @@
-"""カレンダーの印刷用の1枚(台帳の 暦1)を、本物の exe で Rust と Python の両方に作らせて比べる
+"""カレンダー(台帳の 暦1・暦2)を、本物の exe で Rust と Python の両方に動かさせて比べる
 
-    同じ手元DB・設定・カレンダーマスタ → 応答の本文と見出しが同じ(出力日時だけ、そろえてから比べる)
+    印刷     同じ手元DB・設定・カレンダーマスタ → 応答の本文と見出しが同じ(出力日時だけ、そろえてから比べる)
+    同じ操作 登録・削除・同期・取り込み・設定・履歴 → 応答・手元DB・共有・ログの操作の行が同じ
+    終わり方 共有が見えないまま終わる → 残した数を覚え、次に開いたときに送る
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import sqlite3
 import sys
 import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -51,7 +54,7 @@ class CalendarTests(_exe.ExeCase):
         self.token = self.waited(self.token_of, "カレンダーの画面が出ない")
         self.waited(self.imported, "取り込みが終わらない")
         if not python:
-            self.waited(lambda: "exe(Rust)が作ります" in self.log(), "exe に頼まない")
+            self.waited(lambda: "exe(Rust)が受け持ちます" in self.log(), "exe に頼まない")
 
     def shared(self, share: Path) -> None:
         """共有の作り物。休み・連絡は、画面と同じ表の形で置く。"""
@@ -129,6 +132,149 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    # ---- 同じ操作 ----------------------------------------------------
+    def ask(self, method: str, path: str, body=None, **headers) -> list:
+        head = {"X-Tool-Token": self.token, "X-Screen-Id": "gamen-1", "Content-Type": "application/json", **headers}
+        status, got, data = _exe.http(self.url + quote(path), method=method, headers=head,
+                                      body=None if body is None else json.dumps(body).encode())
+        text = data.decode("utf-8")
+        if path in ("/api/rest", "/api/comment", "/api/delete") and status == 200:
+            # 書いた直後の同期の様子は、裏の同期がどこまで進んだかで変わる
+            text = json.dumps({**json.loads(text), "sync": None})
+        return [method, path, body and self.steady(json.dumps(body, ensure_ascii=False)), status, {k: got.get(k) for k in KEPT}, self.steady(text)]
+
+    def steady(self, value):
+        """実行のたびに変わる値(いまの時刻・送信ID・置き場所・記録番号)を、決まった字に替える。"""
+        if not isinstance(value, str):
+            return value
+        value = value.replace(json.dumps(str(self.place))[1:-1], "<場所>").replace(str(self.place), "<場所>")
+        value = re.sub(r"\b[0-9a-f]{32}\b", "<送信ID>", value)
+
+        def when(m):
+            at = datetime.fromisoformat(m[0].replace("/", "-"))
+            return "<いま>" if abs(datetime.now() - at) < timedelta(hours=1) else m[0]
+        return re.sub(r"\d{4}([/-])\d\d\1\d\d \d\d:\d\d(:\d\d)?", when, value)
+
+    def idle(self) -> None:
+        """裏の同期が送り終えて、受け取り終えるまで待つ。"""
+        self.waited(lambda: (lambda s: not s["busy"] and s["pending"] == 0)(json.loads(self.ask("GET", "/api/sync")[5])), "同期が終わらない")
+
+    def tables(self, path: Path) -> dict:
+        conn = sqlite3.connect(path)
+        try:
+            out = {}
+            for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type IN ('table','index','view') AND sql IS NOT NULL ORDER BY name").fetchall():
+                out[name] = [sql]
+                if sql.upper().startswith("CREATE TABLE") and name != "sqlite_sequence":
+                    out[name] += [[self.steady(v) for v in row] for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY 1, 2')]
+            return out
+        finally:
+            conn.close()
+
+    def operate(self, name: str, python: bool) -> tuple:
+        self.open(name, python, "作業長")
+        try:
+            share, out = self.place / "共有", []
+            do = lambda *a, **k: out.append(self.ask(*a, **k))                                     # noqa: E731
+            self.ask("POST", "/api/screen/claim", {"screen_id": "gamen-1", "force": True})
+            # 裏の同期と競わないように、決めた所でだけ同期する
+            do("POST", "/api/settings/auto-sync", {"enabled": False, "interval": 3600})
+            self.idle()
+            day, person = "2026/05/20", {"date": "2026/05/20", "code": "9001", "shift": "2"}
+            see = ("/api/calendar?year=2026&month=5", "/api/calendar?year=x", "/api/calendar", f"/api/day/{day}", "/api/day/x", "/api/workers", "/api/comment-targets",
+                   "/api/history", "/api/history?year=2026&month=5", "/api/history?month=13", "/api/history?year=y", f"/api/history/day/{day}", "/api/history/day/1999/01/01",
+                   "/api/settings")
+            for path in see:
+                do("GET", path)
+            do("GET", "/api/calendar", **{"X-Tool-Token": "wrong"})
+            do("POST", "/api/rest", person, **{"X-Screen-Id": "betsu"})
+            do("POST", "/api/rest", person, Origin="http://example.com")
+            for what, body in (("rest", person), ("rest", person), ("rest", {}), ("rest", {**person, "code": "?"}),
+                               ("comment", {"date": day, "line": "LVC", "group": "A", "text": "れんらく\n2行目", "submit_id": "s1"}),
+                               ("comment", {"date": day, "line": "LVC", "group": "A", "text": "れんらく\n2行目", "submit_id": "s1"}),
+                               ("comment", {"date": day, "line": "LVC", "group": "A", "text": ""}), ("delete", {"date": day, "ids": [20]}),
+                               ("delete", {"date": day, "ids": [20]}), ("delete", {"date": day, "ids": ["a"]})):
+                do("POST", f"/api/{what}", body)
+                self.idle()
+            for path in see:
+                do("GET", path)
+            do("POST", "/api/sync/now", {})
+            do("GET", "/api/sync")
+            # ほかの PC が先に入れた休み → 送らずに知らせる
+            conn = sqlite3.connect(share / "連絡帳.sqlite3")
+            conn.execute("INSERT INTO \"休み管理\" (\"日付\",\"区分\",\"登録内容\",\"識別コード\",\"直\",\"班\",\"ライン\") VALUES ('2026/05/21','休み','見本 一','9001','1','A','LVC')")
+            conn.commit()
+            conn.close()
+            do("POST", "/api/rest", {**person, "date": "2026/05/21"})
+            self.idle()
+            do("GET", "/api/sync")
+            do("POST", "/api/sync/skipped/ack", {})
+            do("POST", "/api/sync/now", {})
+            do("GET", "/api/day/2026/05/21")
+            # 取り込み・設定
+            do("POST", "/api/import", {"target": "all"})
+            do("POST", "/api/import", {"target": "master"})
+            (self.place / "名簿.csv").write_text("管理番号,名前,班,担当ライン\n9002,見本 二,B,HVC\n", encoding="cp932")
+            do("POST", "/api/import/csv", {"path": str(self.place / "名簿.csv")})
+            do("GET", "/api/workers")
+            # 共有が見えないとき
+            away = self.place / "away"
+            share.rename(away)
+            do("POST", "/api/comment", {"date": day, "line": "HVC", "group": "B", "text": "まだ送れない"})
+            self.waited(lambda: json.loads(self.ask("GET", "/api/sync")[5])["offline"] and not json.loads(self.ask("GET", "/api/sync")[5])["busy"], "見えないと分からない")
+            do("GET", "/api/sync")
+            do("POST", "/api/sync/now", {})
+            do("POST", "/api/import", {})
+            away.rename(share)
+            do("POST", "/api/import", {})
+            do("POST", "/api/sync/now", {})
+            do("GET", f"/api/day/{day}")
+            logs = [re.sub(r"^.*?\| (INFO|WARNING|ERROR) +\|", r"\1 |", self.steady(line)) for line in self.log().splitlines()
+                    if re.search(r"操作 |断りました|登録しました|削除しました|確かめました|取り込みました|送らなかった", line)]
+            logs = [re.sub(r"\(\d+ms\)|\b[rs]=\w+|\b(bridge|inner)_\d+", "", line) for line in logs]
+            return out, self.tables(self.data / "calendar.db"), self.tables(share / "連絡帳.sqlite3"), sorted(logs)
+        finally:
+            self._end(self.run_)
+
+    def test_同じ操作で応答も残る中身も同じ(self) -> None:
+        by_python, by_rust = self.operate("p", True), self.operate("r", False)
+        for want, got in zip(by_python[0], by_rust[0]):
+            with self.subTest(what=want[:3]):
+                self.assertEqual(want, got)
+        for part, want, got in zip(("手元DB", "共有"), by_python[1:3], by_rust[1:3]):
+            self.assertEqual(sorted(want), sorted(got), part)
+            for table in want:
+                with self.subTest(part=part, table=table):
+                    self.assertEqual(want[table], got[table])
+        self.assertEqual(by_python[3], by_rust[3], "ログ")
+        self.assertGreater(len(by_rust[3]), 20)
+
+    def test_送れないまま終わっても次に送る(self) -> None:
+        self.open("exit", False, "作業長")
+        share, away = self.place / "共有", self.place / "away"
+        self.ask("POST", "/api/screen/claim", {"screen_id": "gamen-1", "force": True})
+        self.idle()
+        share.rename(away)
+        self.assertEqual(self.ask("POST", "/api/comment", {"date": "2026/05/20", "line": "LVC", "group": "A", "text": "残る連絡"})[3], 200)
+        self._end(self.run_)
+        conn = sqlite3.connect(self.data / "calendar.db")
+        kept = dict(conn.execute('SELECT "key","value" FROM "_sync_meta"').fetchall())
+        conn.close()
+        self.assertEqual(kept["unsent_at_exit"], "1")
+        self.assertIn("未送信 1 件を残して終わります", self.log())
+        away.rename(share)
+        self.run_ = self.start()
+        try:
+            url = self.run_.wait_for("ready")["url"].split("?")[0].rstrip("/")
+            page = _exe.http(url + "/")[2].decode("utf-8")
+            mine = {"X-Tool-Token": re.search(r'"token": "([^"]+)"', page).group(1), "Content-Type": "application/json"}
+            _exe.http(f"{url}/api/tools/calendar/open", method="POST", headers=mine, body=b"{}")
+            self.waited(lambda: "残る連絡" in str(self.tables(share / "連絡帳.sqlite3")["休み管理"]), "次に送らない")
+            self.waited(lambda: "1件 (" in str(self.tables(share / "連絡帳.sqlite3").get("端末設定")), "残した数を知らせない")
+        finally:
+            self._end(self.run_)
+        self.assertNotIn("Traceback", self.log())
+
     def test_RustとPythonの1枚が同じ(self) -> None:
         for line in ("LVC", "作業長"):
             by_python, by_rust = self.one(f"p{line}", True, line), self.one(f"r{line}", False, line)
@@ -144,7 +290,7 @@ class CalendarTests(_exe.ExeCase):
 
 def quote(query: str) -> str:
     from urllib.parse import quote as q
-    return q(query, safe="=&+")
+    return q(query, safe="=&+/?")
 
 
 if __name__ == "__main__":

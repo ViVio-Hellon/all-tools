@@ -87,6 +87,11 @@ def pending_at(path: str) -> list[dict[str, Any]]:
 
 def acknowledge(conn: sqlite3.Connection) -> int:
     """確かめた。消した件数を返す。"""
+    from .. import follower
+
+    owner = follower.owner()
+    if owner is not None:
+        return owner.acknowledge()
     count = len(pending(conn))
     db.set_meta(conn, META_KEY, "[]")
     conn.commit()

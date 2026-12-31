@@ -284,6 +284,11 @@ def make_server_class():
                     pass                          # 外枠が先に終わった
 
             from calendar_app import follower
+            # exe から来る内側の口は別の手で受ける。画面の要求が exe の答えを待って手が
+            # ふさがっていても、記録と答えが届くように
+            inner = ThreadPoolExecutor(max_workers=2, thread_name_prefix="inner")
+            gone = threading.Event()
+            follower.set_gone(gone.is_set)
             follower.set_teller(self.writer.event)
             log.info("外枠からの要求を受け付けます(ポートは使いません)")
             self.writer.event("started")
@@ -307,8 +312,16 @@ def make_server_class():
                     if frame is None:
                         log.info("外枠が閉じました")
                         break
-                    pool.submit(answer, *frame)
+                    path = str(frame[0].get("path"))
+                    if path in ("/api/inner/reply", "/api/inner/follow"):
+                        answer(*frame)                # 待っている要求を起こすだけ(待たない)
+                    elif path.startswith("/api/inner/"):
+                        inner.submit(answer, *frame)
+                    else:
+                        pool.submit(answer, *frame)
             finally:
+                gone.set()                        # ここから先、exe の答えは届かない
+                inner.shutdown(wait=True, cancel_futures=False)
                 pool.shutdown(wait=True, cancel_futures=False)
                 # 「終了」を通らずに外枠が閉じた(止められた)ときも、送れるだけ送る
                 self.flush_unsent(EOF_SEND_SEC)

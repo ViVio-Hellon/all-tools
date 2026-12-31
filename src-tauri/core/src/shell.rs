@@ -206,9 +206,11 @@ impl Shell {
                 });
             }
             if tool.id == calendar::ID {
+                let front = calendar.clone();
+                made.set_on_closing(move |limit| front.close(limit));
                 let (front, weak) = (calendar.clone(), Arc::downgrade(&made));
                 made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
-                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, &ask),
+                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
                     _ => front.forget(),
                 });
             }

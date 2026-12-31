@@ -760,18 +760,20 @@ def _initialize(srv, *, watch_idle: bool = True) -> None:
     except Exception as exc:                      # noqa: BLE001 - 起動を止めない
         log().warning("アクセス権限を確かめられませんでした: %s", exc)
 
-    try:
-        sync_service.get_service().start()
-    except Exception as exc:                      # noqa: BLE001 - 同期で起動を止めない
-        log().warning("同期を始められませんでした: %s", exc)
-
-    # デスクトップ版: 切り替えた業務(印刷)を、日報複合ツールの exe に受け持ってもらう
+    # デスクトップ版: 切り替えた業務(登録・同期・印刷)を、日報複合ツールの exe に受け持ってもらう
+    by_exe = False
     try:
         from calendar_app import follower
 
-        follower.start()
-    except Exception as exc:                      # noqa: BLE001 - 頼めなければ Python が答える
-        log().warning("exe に頼めないので、印刷も Python の処理で動きます: %s", exc)
+        by_exe = follower.start()
+    except Exception as exc:                      # noqa: BLE001 - 頼めなければ Python が受け持つ
+        log().warning("exe に頼めないので、登録・同期・印刷も Python の処理で動きます: %s", exc)
+
+    if not by_exe:
+        try:
+            sync_service.get_service().start()
+        except Exception as exc:                  # noqa: BLE001 - 同期で起動を止めない
+            log().warning("同期を始められませんでした: %s", exc)
 
     srv.mark_ready(True)
 

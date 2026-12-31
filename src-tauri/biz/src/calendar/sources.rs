@@ -76,6 +76,11 @@ impl Places {
         self.resolve(text(values, key)).or_else(|| self.resolve(default))
     }
 
+    /// 保存用DB のフォルダ。決まっていなければ None
+    pub fn data_folder(&self, values: &Values) -> Option<PathBuf> {
+        self.folder(values, "保存用DBフォルダ", &self.data_dir)
+    }
+
     /// マスタDB。フォルダに届かなければ断る(保存用のフォルダの古いマスタを使わない)
     pub fn master_db(&self, values: &Values) -> Source<Option<PathBuf>> {
         for folder in [self.folder(values, "マスタDBフォルダ", &self.master_dir), self.folder(values, "保存用DBフォルダ", &self.data_dir)].into_iter().flatten() {

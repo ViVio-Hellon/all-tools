@@ -95,6 +95,8 @@ fn 印刷の1枚が1字も違わない() {
         std::fs::write(root.0.join("settings.json"), p["settings"].to_string()).unwrap();
         let business = Business::new(Boot {
             homes: vec![root.0.join("無い"), root.0.clone()],
+            backups: vec![],
+            operator: String::new(),
             places: Places { app_dir: root.0.clone(), ..Places::default() },
             login: "user1".into(),
             pc: "PC-1".into(),

@@ -431,6 +431,24 @@ _service: Optional[SyncService] = None
 _service_lock = threading.Lock()
 
 
+def current() -> Optional[Any]:
+    """いまの同期(まだ無ければ None。作らない)。"""
+    return _service
+
+
+def use(service: Any) -> None:
+    """同期を入れ替える(デスクトップ版で exe が受け持つとき。``follower.RemoteService``)。"""
+    global _service
+    with _service_lock:
+        _service = service
+
+
+def _by_exe() -> Optional[Any]:
+    from . import follower
+
+    return follower.owner()
+
+
 def get_service() -> SyncService:
     global _service
     with _service_lock:
@@ -497,6 +515,8 @@ def remember_exit(pending: int) -> None:
     """
     from .sync import total_pending_count
 
+    if _by_exe() is not None:
+        return                            # 覚えるのは exe(``send_before_exit``)
     try:
         conn = db.connect()
         try:
@@ -527,6 +547,9 @@ def send_before_exit(timeout: float = EXIT_SEND_SEC) -> int:
     ── 閉じた端末の入力が、翌朝まで他のラインに届かない、を起こさない。
     送れなかった件数は ``remember_exit`` で覚え、端末一覧に出す(§8.4)。
     """
+    owner = _by_exe()
+    if owner is not None:
+        return owner.send_before_exit(timeout)
     deadline = time.monotonic() + max(0.0, timeout)
     remaining = unsent_count()
     if remaining:

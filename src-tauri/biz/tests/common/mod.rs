@@ -87,7 +87,11 @@ impl Diff {
     pub fn same(&mut self, what: impl FnOnce() -> String, python: &J, rust: &J) {
         self.checked += 1;
         if python != rust {
-            self.bad.push(format!("{}\n    Python {python}\n    Rust   {rust}", what()));
+            // 長いものは、違いはじめる所だけを出す
+            let (a, b) = (python.to_string(), rust.to_string());
+            let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count().saturating_sub(60);
+            let part = |t: &str| t.chars().skip(same).take(600).collect::<String>();
+            self.bad.push(format!("{}\n    Python {}\n    Rust   {}", what(), part(&a), part(&b)));
         }
     }
 

@@ -1,10 +1,16 @@
 """切り替えた業務を、日報複合ツールの exe(Rust)に受け持ってもらうときの、Python の側
 
-いま exe が受け持つのは**印刷用の1枚**(``GET /print``)だけ(``docs/Rust移行台帳.md`` の 暦1)。
-手元DB・設定・カレンダーマスタは exe も読むが、**書くのは Python だけ**。
+exe が受け持つもの(``docs/Rust移行台帳.md`` の 暦1・暦2): 印刷用の1枚・月と日の表示・休みと連絡の登録と削除・
+履歴・共有との同期・取り込み。
 
-始まり方: 起動の終わりに ``start()`` が、置き場所を exe に渡して「お願いします」(知らせ ``ask``)と言う。
-言わなければ exe は何もせず、``/print`` にもこれまでどおり Python が答える。
+    exe  … **手元DB と同期の、ただ1つの持ち主。** 登録・削除・送信・取り込み・端末設定の報告は exe が書く
+    ここ … 画面の鍵・送り元・画面の錠を確かめ、操作の記録を残す。仕事は ``call()`` で exe に頼む。
+           設定ファイル・マスタ管理・ログファイルの持ち主は、まだこちら(暦3 で移す)
+
+始まり方: 起動の終わりに ``start()`` が、置き場所を exe に渡して「お願いします」(知らせ ``ask``)と言い、
+用意が済んだ返事(``first``)を待つ。返事に困りごとがあれば exe には退いてもらい、Python が受け持つ。
+頼み方: ``ask`` に仕事の名前(``do``)と番号(``call``)を付けて出し、答えは ``/api/inner/reply`` に届く。
+答えは待っている要求とは別の道で受け取る(``bridge.py``。待つ要求で手がふさがっていても届く)。
 
 Python の処理に戻す: 日報複合ツールの大設定「処理の切り替え」(``python_tools``)。次に開いたときから
 頼まなくなる。ブラウザ版の単体(``Start.vbs``)は、いつも Python が答える。
@@ -17,10 +23,12 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import app_config, config
+from . import app_config, config, logging_utils
 from .logging_utils import get_logger
 
 #: exe が渡す、1回の起動ごとの合言葉(exe から来た記録か確かめる)
@@ -33,10 +41,36 @@ _STORE_FAMILY = re.compile(
     r"\\WindowsApps\\(PythonSoftwareFoundation\.Python\.[\d.]+)_(?:[^\\]*__)?([a-z0-9]{13})(?:\\|$)",
     re.IGNORECASE)
 
+#: 始める返事を待つ上限。共有に届かない PC では、探し終えるまで時間がかかる
+START_LIMIT_SEC = 120.0
+#: ふだんの頼みの答えを待つ上限(手元DB の錠を待つ 5 秒より長く)
+CALL_LIMIT_SEC = 60.0
+#: 同期・取り込みの答えを待つ上限
+LONG_LIMIT_SEC = 600.0
+
 log = get_logger("follower")
 
 #: 外枠へ知らせを出す口(``bridge.py`` が入れる)
 _teller: Optional[Callable[..., None]] = None
+
+
+#: 外枠が閉じたか(``bridge.py`` が入れる)。閉じたら、exe からはもう何も届かない
+_gone: Callable[[], bool] = lambda: False
+
+_lock = threading.Lock()
+_next = 0
+_waiting: dict[int, dict[str, Any]] = {}
+_first = threading.Event()
+_problem = ""
+
+
+class ExeFailed(RuntimeError):
+    """exe に頼んだ仕事が、思わぬ理由で終わらなかった。"""
+
+
+def set_gone(func: Callable[[], bool]) -> None:
+    global _gone
+    _gone = func
 
 
 def set_teller(func: Optional[Callable[..., None]]) -> None:
@@ -65,13 +99,13 @@ def python_chosen() -> bool:
     return isinstance(chosen, list) and "calendar" in chosen
 
 
-def homes() -> list[str]:
+def homes(plain: Optional[Path] = None) -> list[str]:
     """手元の ``data`` フォルダの、**ほかのプログラムから見た**場所の候補(先にあるほうを使ってもらう)。
 
     Store 版の Python は、``%LOCALAPPDATA%`` に書いたものを自分専用の控えへ振り替える。控えに
     まだ無いものは元の場所を読んでいるので、両方を渡す。
     """
-    plain = config.app_home()
+    plain = plain or config.app_home()
     base = os.environ.get("LOCALAPPDATA")
     for text in (sys.executable, getattr(sys, "_base_executable", ""), sys.prefix):
         found = _STORE_FAMILY.search(text or "")
@@ -82,21 +116,189 @@ def homes() -> list[str]:
 
 
 def places() -> dict[str, Any]:
+    from .repository import operator_name
     from .terminals import identity
 
     who = identity()
-    return {"homes": homes(), "app_dir": str(app_config.APP_ROOT), "home": str(Path.home()),
+    return {"homes": homes(), "backups": homes(app_config.local_dir("backup")), "operator": operator_name(), "app_dir": str(app_config.APP_ROOT), "home": str(Path.home()),
             "data_dir": config.default_data_db_dir(), "master_dir": config.default_master_db_dir(),
             "login": who.login_id, "pc": who.pc_name, "version": app_config.version_label()}
 
 
 def start() -> bool:
-    """exe に受け持ってもらう。頼んだら True。"""
+    """exe に受け持ってもらう。受け持ったら True(同期も exe が始める)。"""
+    global _problem
     if not os.environ.get(ENV) or _teller is None:
         return False
     if python_chosen():
-        log.info("大設定の「処理の切り替え」により、印刷も Python の処理で動きます")
+        log.info("大設定の「処理の切り替え」により、登録・同期・印刷も Python の処理で動きます")
         return False
-    log.info("印刷用の1枚は exe(Rust)が作ります")
+    _first.clear()
+    _problem = ""
     _teller("ask", **places())
+    end = time.monotonic() + START_LIMIT_SEC
+    while not _first.wait(0.05):
+        if _gone():
+            log.info("起動の途中で外枠が閉じたので、始めずに終わります")
+            return True
+        if time.monotonic() >= end:
+            _problem = "用意の返事が届きません"
+            break
+    if _problem:
+        # 退いてもらってから Python が受け持つ(持ち主を2つにしない)
+        _teller("ask", release=True)
+        raise ExeFailed(_problem)
+    from . import sync_service
+
+    service = RemoteService()
+    sync_service.use(service)
+    service.start()
+    log.info("登録・同期・履歴・印刷は exe(Rust)が受け持ちます")
     return True
+
+
+def owner() -> Optional["RemoteService"]:
+    """exe が受け持っていれば、その窓口。Python が受け持っていれば None。"""
+    from . import sync_service
+
+    service = sync_service.current()
+    return service if isinstance(service, RemoteService) else None
+
+
+def call(what: str, limit: float = CALL_LIMIT_SEC, **given: Any) -> Any:
+    """exe に仕事を頼み、答えを待つ。思わぬ理由で終わらなければ ``ExeFailed``。"""
+    global _next
+    if _teller is None or _gone():
+        raise ExeFailed("日報複合ツールの exe につながっていません")
+    slot: dict[str, Any] = {"done": threading.Event(), "answer": None}
+    with _lock:
+        _next += 1
+        number = _next
+        _waiting[number] = slot
+    try:
+        _teller("ask", **{"do": what, "call": number, "trace": logging_utils.current_trace(), "given": given})
+        end = time.monotonic() + limit
+        while not slot["done"].wait(0.2):
+            if _gone():
+                raise ExeFailed("日報複合ツールが終わるところです")
+            if time.monotonic() >= end:
+                raise ExeFailed(f"日報複合ツールの exe から答えが届きません({what})")
+    except OSError as exc:
+        raise ExeFailed(f"日報複合ツールの exe に頼めません: {exc}") from exc
+    finally:
+        with _lock:
+            _waiting.pop(number, None)
+    answer = slot["answer"]
+    if "error" in answer:
+        raise ExeFailed(str(answer["error"]))
+    return answer["value"]
+
+
+def take(data: dict[str, Any]) -> None:
+    """exe からの返事を受け取る(``/api/inner/reply`` ``/api/inner/follow``)。待たせない。"""
+    global _problem
+    if data.get("first"):
+        _problem = str(data.get("problem") or "")
+        _first.set()
+        return
+    with _lock:
+        slot = _waiting.get(data.get("call"))
+    if slot is not None:
+        slot["answer"] = data
+        slot["done"].set()
+
+
+class RemoteService:
+    """exe の同期の窓口(``sync_service.SyncService`` と同じ使い方)。"""
+
+    def _now(self) -> dict[str, Any]:
+        try:
+            return call("sync")
+        except ExeFailed as exc:
+            log.warning("exe から同期の状態を聞けませんでした: %s", exc)
+            return {"state": "OFFLINE", "pending": 0, "message": str(exc), "sent_at": "", "received_at": "",
+                    "busy": False, "configured": True, "reachable": False, "enabled": False}
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._now()["configured"])
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._now()["enabled"])
+
+    @property
+    def reachable(self) -> bool:
+        return bool(self._now()["reachable"])
+
+    def status(self) -> Any:
+        from .sync.autosync import SyncState, SyncStatus
+
+        now = self._now()
+        return SyncStatus(state=SyncState[now["state"]], pending=now["pending"], last_sent_at=now["sent_at"],
+                          last_received_at=now["received_at"], message=now["message"])
+
+    def is_busy(self) -> bool:
+        try:
+            return bool(call("busy"))
+        except ExeFailed:
+            return False
+
+    def busy_labels(self) -> list[str]:
+        from .sync_service import BUSY_LABEL
+
+        return [BUSY_LABEL] if self.is_busy() else []
+
+    def reload(self) -> None:
+        call("reload")
+
+    def start(self) -> None:
+        call("start")
+
+    def stop(self) -> None:
+        """止めるのは exe(終わるときに自分で止める)。"""
+
+    def request(self, *, receive: bool = True) -> bool:
+        call("request", receive=receive)
+        return True
+
+    def run_now(self, *, receive: bool = True, wait_sec: float = 60.0) -> bool:
+        return bool(call("run_now", LONG_LIMIT_SEC, receive=receive, wait=wait_sec))
+
+    def sync_now(self, *, receive: bool = True) -> Any:
+        self.run_now(receive=receive)
+        return self.status()
+
+    # ---- 同期のほかに、手元DB・共有へ書く仕事 ----------------------------
+    def screen(self, what: str, body: Any) -> tuple[int, dict[str, Any]]:
+        """登録・削除(``rest`` ``comment`` ``delete``)。状態の番号と本文。"""
+        done = call(what, body=body)
+        return done["status"], done["body"]
+
+    def acknowledge(self) -> int:
+        return int(call("ack")["count"])
+
+    def publish(self) -> bool:
+        return bool(call("publish", LONG_LIMIT_SEC))
+
+    def send_before_exit(self, timeout: float) -> int:
+        try:
+            return int(call("before_exit", timeout + CALL_LIMIT_SEC, wait=timeout))
+        except ExeFailed as exc:
+            # 外枠が先に閉じたときは、exe が自分で送ってから閉じている
+            log.info("終わる前の送信は exe に任せました: %s", exc)
+            return 0
+
+    def take_in(self, what: str, **given: Any) -> dict[str, Any]:
+        """取り込み(``import`` ``import_table`` ``import_csv``)。断りは、Python の取り込みと同じ例外にする。"""
+        import sqlite3
+
+        from .dbkit.source_db import SourceError
+        from .importer import PendingChangesError
+
+        done = call(what, LONG_LIMIT_SEC, **given)
+        if "failed" in done:
+            kinds = {"pending": PendingChangesError, "local": sqlite3.OperationalError, "local_other": sqlite3.DatabaseError,
+                     "source": SourceError}
+            raise kinds.get(done["failed"], ValueError)(done["why"])
+        return done

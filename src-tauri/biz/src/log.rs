@@ -1,6 +1,7 @@
 //! ログへの1行。どこへ書くかは土4(`logs.rs`)が決める。決めるまでは捨てる(Python の試験と同じ静かさ)
 
-use std::sync::RwLock;
+use std::cell::RefCell;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -30,7 +31,26 @@ pub fn set_sink(sink: Option<Sink>) {
     *SINK.write().unwrap_or_else(|e| e.into_inner()) = sink;
 }
 
+/// このスレッドだけの書く先(ツールごとにログが違うので、仕事を受けた口が決める)
+pub type Local = Arc<dyn Fn(&str, Level, &str) + Send + Sync>;
+thread_local!(static HERE: RefCell<Option<Local>> = const { RefCell::new(None) });
+
+/// `work` のあいだ、このスレッドの記録を `sink` へ渡す
+pub fn with<T>(sink: Local, work: impl FnOnce() -> T) -> T {
+    struct Back(Option<Local>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            HERE.with(|h| h.replace(self.0.take()));
+        }
+    }
+    let _back = Back(HERE.with(|h| h.replace(Some(sink))));
+    work()
+}
+
 pub fn write(name: &str, level: Level, message: &str) {
+    if let Some(sink) = HERE.with(|h| h.borrow().clone()) {
+        return sink(name, level, message);
+    }
     if let Some(sink) = SINK.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         sink(name, level, message);
     }

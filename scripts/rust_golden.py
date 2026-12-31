@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime as datetime_module
 import hashlib
 import importlib
 import importlib.util
@@ -32,6 +33,7 @@ import sqlite3
 import sys
 import tempfile
 import unicodedata
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1251,9 +1253,291 @@ def calendar(rng, many):
 
 
 # ==================================================================
+# 暦2 カレンダー: 登録・削除・履歴・共有との同期
+# ==================================================================
+SHARE = ["CREATE TABLE \"休み管理\" (\"ID\" INTEGER PRIMARY KEY, " + ", ".join(
+             f"\"{n}\" TEXT NOT NULL DEFAULT ''" for n in ("日付", "区分", "登録内容", "識別コード", "直", "残業者", "早出者", "班", "ライン")) + ")",
+         "CREATE TABLE \"削除履歴\" (\"ID\" INTEGER PRIMARY KEY, " + ", ".join(
+             f"\"{n}\" TEXT NOT NULL DEFAULT ''" for n in ("削除日時", "削除実行者", "対象日付", "区分", "登録内容", "識別コード", "班", "ライン")) + ")"]
+MASTER = ["CREATE TABLE \"班員名簿\" (\"管理番号\" TEXT PRIMARY KEY, " + ", ".join(
+              f"\"{n}\" TEXT NOT NULL DEFAULT ''" for n in ("苗字", "班", "名前", "読み", "担当ライン")) + ")",
+          "CREATE TABLE \"アクセス権限\" (\"管理番号\" INTEGER PRIMARY KEY, \"ログインID\" TEXT, \"PC名\" TEXT, \"権限\" TEXT, \"有効\", \"備考\" TEXT)"]
+MEMBERS = [("A1", "見本", "A", "見本 一郎", "みほん いちろう", "コイル"), ("A2", "見本", "B", "見本 二郎", "みほん じろう", "コイル"),
+           ("B1", "試", "昼勤", "試 三子", "ためし みつこ", "HVC"), ("B2", "試", "C", "試 四子", "ためし よつこ", "LVC"),
+           ("B3", "例", "A", "例 五郎", "れい ごろう", "L-1"), ("C1", "例", "", "例 六郎", " れい ろくろう", " コイル "), ("", "番号なし", "A", "x", "x", "コイル")]
+#: 同期のあとの、手元と共有の中身(読む順 = 送信ID に番号を振る順)
+LOCAL_DUMP = ["SELECT * FROM \"休み管理\" ORDER BY \"ID\"", "SELECT * FROM \"削除履歴\" ORDER BY \"ID\"", "SELECT * FROM \"班員名簿\" ORDER BY \"管理番号\"",
+              "SELECT * FROM \"アクセス権限\" ORDER BY \"管理番号\"", "SELECT * FROM \"_pending_deletes\" ORDER BY \"seq\"",
+              "SELECT * FROM \"Access同期記録\" ORDER BY \"テーブル名\", \"行ID\"", "SELECT * FROM \"_sync_meta\" ORDER BY \"key\"",
+              "SELECT name, seq FROM sqlite_sequence ORDER BY name"]
+SHARE_DUMP = ["SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%' ORDER BY name", "SELECT * FROM \"休み管理\" ORDER BY \"ID\"",
+              "SELECT * FROM \"削除履歴\" ORDER BY \"ID\"", "SELECT * FROM \"端末設定\" ORDER BY 1"]
+MASTER_DUMP = ["SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%' ORDER BY name", "SELECT * FROM \"アクセス権限\""]
+_WHEN = re.compile(r"\d{4}([/-])\d\d\1\d\d[ T]\d\d:\d\d(:\d\d)?")
+_ID = re.compile(r"\b[0-9a-f]{32}\b")
+
+
+class Steady:
+    """実行のたびに変わる値(いまの時刻・乱数の送信ID・置き場所)を、決まった字に替える。"""
+
+    def __init__(self, root):
+        self.root, self.ids = root, {}
+
+    def when(self, m):
+        at = datetime.fromisoformat(m[0].replace("/", "-"))
+        return "<いま>" if timedelta(minutes=-1) < datetime.now() - at < timedelta(hours=1) else m[0]
+
+    def __call__(self, value):
+        if isinstance(value, str):
+            value = _ID.sub(lambda m: self.ids.setdefault(m[0], f"<送信{len(self.ids) + 1}>"), value)
+            return no_place(_WHEN.sub(self.when, value), self.root)
+        if isinstance(value, dict):
+            return {k: self(v) for k, v in value.items()}
+        return [self(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
+def dump_db(path, queries):
+    """`PRAGMA` の要らない読み方で、表の中身を読む。無い表は null。"""
+    if not path.is_file():
+        return None
+    conn = sqlite3.connect(path)
+    try:
+        out = []
+        for sql in queries:
+            try:
+                found = conn.execute(sql)
+                out.append([[d[0] for d in found.description], *(enc(r) for r in found)])
+            except sqlite3.OperationalError:
+                out.append(None)
+        return out
+    finally:
+        conn.close()
+
+
+class Terminal:
+    """1台の PC。モジュールが覚えているものを、使う間だけ入れ替える。"""
+
+    def __init__(self, m, root, name, conf):
+        self.m, self.home, self.service, self.seen = m, root / name, None, OrderedDict()
+        self.home.mkdir()
+        (self.home / "settings.json").write_text(json.dumps(conf, ensure_ascii=False), encoding="utf-8")
+        self.env = {"CALENDAR_HOME": str(self.home), "CALENDAR_LOCAL_DIR": str(self.home), "CALENDAR_PC_NAME": name, "CALENDAR_LOGIN_ID": "User1"}
+
+    @contextlib.contextmanager
+    def on(self):
+        m = self.m
+        m.view_rights.reset()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(m.sync_service, "_service", self.service), \
+                mock.patch.object(m.route, "_SEEN_SUBMITS", self.seen):
+            yield
+            self.service = m.sync_service._service
+
+
+def sync_step(m, term, root, client, step):
+    kind, *rest = step
+    service = m.sync_service.get_service()
+    if kind == "get":
+        got = client.get(rest[0], headers=m.head)
+        return [got.status_code, got.get_json()]
+    if kind == "post":
+        got = client.post(f"/api/{rest[0]}", headers=m.head, json=rest[1])
+        return [got.status_code, got.get_json()]
+    if kind == "sync":
+        return service.run_now(receive=rest[0])
+    if kind == "sql":
+        for sql, *values in rest[1]:
+            conn = sqlite3.connect(term.home / "calendar.db" if rest[0] == "local" else root / rest[0])
+            conn.execute(sql, values)
+            conn.commit()
+            conn.close()
+        return None
+    if kind == "move":
+        (root / rest[0]).rename(root / rest[1])
+        return None
+    if kind == "conf":
+        path = term.home / "settings.json"
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **rest[0]}, ensure_ascii=False), encoding="utf-8")
+        service.reload()
+        return None
+    if kind == "exit":
+        return m.sync_service.send_before_exit(5)
+    conn = m.db.connect()
+    try:
+        if kind == "publish":
+            return m.terminals.publish()
+        try:
+            if kind == "import":
+                return m.importer.import_source(conn, root / rest[0], force=rest[1]).describe()
+            if kind == "import_table":
+                return m.importer.import_master_table(conn, root / rest[0], rest[1])
+            (root / "名簿.csv").write_bytes(bytes.fromhex(rest[0]))
+            return m.importer.import_members_csv(conn, root / "名簿.csv")
+        except Exception as exc:                        # noqa: BLE001
+            return {"err": str(exc)}
+    finally:
+        conn.close()
+
+
+def sync_scenes(rng, many):
+    """決めた場面と、乱数の場面。1つの場面は [共有の文, マスタの文, 端末の設定, 手順]。"""
+    def member(row):
+        return ["INSERT INTO \"班員名簿\" VALUES (?,?,?,?,?,?)", *row]
+
+    share, master = [[s] for s in SHARE], [[s] for s in MASTER] + [member(r) for r in MEMBERS]
+    conf = {"保存用DBフォルダ": "share", "マスタDBフォルダ": "share", "PCライン": "コイル"}
+    day = "2026/11/10"
+
+    def rest(code="A1", on=day, shift="1", **more):
+        return ["post", "rest", {"date": on, "code": code, "shift": shift, **more}]
+
+    def note(text="連絡です", on=day, line="コイル", group="A", **more):
+        return ["post", "comment", {"date": on, "line": line, "group": group, "text": text, **more}]
+
+    def put(day_, kubun, text, code, shift="1", group="A", line="コイル"):
+        return ["INSERT INTO \"休み管理\" (\"日付\",\"区分\",\"登録内容\",\"識別コード\",\"直\",\"班\",\"ライン\") VALUES (?,?,?,?,?,?,?)", day_, kubun, text, code, shift, group, line]
+
+    def fault(name, table, what="INSERT"):
+        return [f"CREATE TRIGGER \"{name}\" BEFORE {what} ON \"{table}\" BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"]
+
+    see, status, sync = ["get", f"/api/day/{day}"], ["get", "/api/sync"], ["sync", True]
+    lost = ["sql", "local", [["UPDATE \"Access同期記録\" SET \"状態\"='送信中', \"同期日時\"='2026-01-01 00:00:00' WHERE \"状態\"='済' AND \"送信ID\" IS NOT NULL"]]]
+    delete = lambda *ids, **more: ["post", "delete", {"date": day, "ids": list(ids), **more}]                      # noqa: E731
+    seeded = share + [put(day, "休み", "見本 二郎", "A2", group="B"), put("2026-10-05T00:00:00", "その他", "共有の\t連絡", "-", ""),
+                      put("2026/09/01", "休み", "試 三子", "B1", "", "昼勤", "HVC"), put("変な日付", "休み", "x", "A1")]
+    old_terminals = [["CREATE TABLE \"端末設定\" (\"PC名\" TEXT PRIMARY KEY, \"ログインID\" TEXT, \"ライン\" TEXT)"],
+                     ["INSERT INTO \"端末設定\" VALUES ('PC-1','User1','コイル')"], ["INSERT INTO \"端末設定\" VALUES ('PC-9','','HVC')"]]
+    right = lambda *r: ["INSERT INTO \"アクセス権限\" VALUES (?,?,?,?,?,?)", *r]                                 # noqa: E731
+    out = [
+        ("登録して送る", seeded, master, conf, [
+            status, sync, ["get", "/api/calendar?year=2026&month=11"], ["get", "/api/workers"], ["get", "/api/comment-targets"], rest(), rest(), rest("A2"),
+            rest("C1", shift="2", overtime="甲", early=" "), note(), see, status, sync, see, status, delete(1), see, sync, status]),
+        ("断る", seeded, master, conf, [
+            sync, rest("無い"), rest(on="2026-11-10"), rest(""), rest(shift="9"), rest("B1"), note(line="HVC", group="昼勤"), note(group="Z"), note(""), note(group=""),
+            ["post", "delete", {"date": day, "ids": []}], ["post", "delete", {"date": day, "ids": ["x"]}], ["post", "delete", {"date": "x", "ids": [1]}],
+            ["post", "delete", {"date": day, "ids": [1], "marks": {"x": "y"}}], delete(1, marks={"1": "違う"}), delete(999), delete("1", 1), ["post", "rest", []], ["post", "rest", {}]]),
+        ("同じ物を2回送る", seeded, master, conf, [
+            sync, rest(submit_id="s1"), rest(submit_id="s1"), rest("A2", submit_id="s2"), note(submit_id="s3"), note(submit_id="s3"), note(submit_id=" s4 "), note(submit_id="s4"), sync, see]),
+        ("途中で通信が切れる", seeded, master, conf, [
+            sync, rest(), note(), ["sync", False], lost, status, sync, status, rest("C1"), ["sql", "share/連絡帳.sqlite3", [fault("断る", "休み管理")]], sync, status, sync,
+            ["sql", "share/連絡帳.sqlite3", [["DROP TRIGGER \"断る\""]]], sync, status, delete(1), note("もう1件"), ["sync", False], lost, delete(6),
+            ["sql", "share/連絡帳.sqlite3", [fault("断る", "休み管理", "DELETE"), fault("断る2", "削除履歴")]], sync, sync,
+            ["sql", "share/連絡帳.sqlite3", [["DROP TRIGGER \"断る\""], ["DROP TRIGGER \"断る2\""]]], sync, see, status]),
+        ("送りかけで消す", seeded, master, conf, [
+            sync, rest(), note(), ["sync", False], lost, delete(5, 6), sync, status, rest(), delete(5), rest("C1"), sync]),
+        ("共有が見えない", seeded, master, conf, [
+            sync, rest(), ["move", "share", "away"], sync, status, note(), see, ["exit"], ["move", "away", "share"], sync, status, ["exit"], sync]),
+        ("2台が同時に書く", seeded, master, conf, [
+            sync, ["at", 1], sync, rest(shift="3"), ["at", 0], rest(), note("1台目"), ["at", 1], note("2台目"), sync, ["at", 0], sync, status, see,
+            ["post", "sync/skipped/ack", {}], status, delete(1), ["at", 1], delete(1), sync, ["at", 0], sync, ["at", 1], sync, see]),
+        ("同じ番号の別の登録", seeded, master, conf, [
+            sync, delete(1), ["sql", "share/連絡帳.sqlite3", [["UPDATE \"休み管理\" SET \"登録内容\"='別の人' WHERE \"ID\"=1"]]], sync, see]),
+        ("置き場所が無い", None, None, {}, [status, rest(), note(), delete(1), sync, ["exit"], ["get", "/api/history"], ["get", "/api/workers"], ["get", "/api/comment-targets"], ["publish"]]),
+        ("取り込み", seeded, master, conf, [
+            ["import", "share/連絡帳.sqlite3", False], rest(), ["import_csv", "\ufeff管理番号,名前,担当ライン\r\nX1,\"甲,\"\"乙\"\"\",コイル\r\n\r\n,無し,コイル\r\nX2, 丙 \r\n".encode().hex()],
+            ["import_csv", "Y1,姓,A,\"名\r\n前\",よみ,HVC,余り\nY2,ab\"c,\"d\"e\n".encode("cp932").hex()], ["import_csv", "ff81"], ["import_csv", ""],
+            ["import_table", "share/梱包資材マスタ.sqlite3", "班員名簿"], rest(), ["import", "share/連絡帳.sqlite3", False], ["import", "share/連絡帳.sqlite3", True],
+            ["import", "share/梱包資材マスタ.sqlite3", False], ["import", "share/無い.sqlite3", False], ["import_table", "share/梱包資材マスタ.sqlite3", "休み管理"],
+            ["import_table", "share/連絡帳.sqlite3", "班員名簿"], ["import_table", "share/梱包資材マスタ.sqlite3", "別の表"], status]),
+        ("前の版の共有", seeded + old_terminals, master + [right(1, "user1", "", "HVC", 1, None), right(2, "", "PC-2", "作業長", "×", ""), right(3, "", "", "LVC", 1, "")], conf, [
+            sync, status, rest("B1"), rest("A1"), sync, ["publish"], ["get", "/api/comment-targets"]]),
+        ("権限の表が無い", share[:1], master[:1] + master[2:], {**conf, "PCライン": "作業長"}, [
+            sync, status, rest("B2"), note(line="LVC", group="C"), note(line="HVC", group="昼勤"), sync, delete(1), sync, ["get", "/api/workers"], ["get", "/api/comment-targets"]]),
+        ("履歴", seeded, master, {**conf, "PCライン": "作業長"}, [
+            ["get", "/api/history"], sync, ["get", "/api/history"], ["get", "/api/history?year=2026&month=9"], ["get", "/api/history?year=2026&month=11"], ["get", "/api/history?month=13"],
+            ["get", "/api/history/day/2026/10/05"], ["get", "/api/history/day/2026/09/01"], ["get", "/api/history/day/2026/11/10"], ["get", "/api/history/day/2025/01/01"],
+            ["conf", {"PCライン": ""}], ["get", "/api/history?year=2026&month=9"], ["get", "/api/history/day/2026/09/01"], ["get", "/api/calendar?year=1999&month=5"], ["get", "/api/calendar?year=2100&month=12"], ["get", "/api/calendar"]]),
+        ("置き場所を変える", seeded, master, conf, [
+            sync, rest(), ["conf", {"保存用DBフォルダ": "無い"}], status, sync, ["conf", {"保存用DBフォルダ": ""}], status, rest("C1"), ["conf", {"保存用DBフォルダ": "share", "PCライン": 5}], status, sync]),
+    ]
+    for i in range(300 if many else 10):
+        steps, on = [sync], ["2026/11/10", "2026/11/11", "2026/10/30"]
+        for _ in range(rng.randint(6, 30)):
+            k = rng.randrange(20)
+            if k < 6:
+                steps.append(rest(rng.choice(["A1", "A2", "B1", "B2", "C1"]), rng.choice(on), rng.choice("1234"), overtime=rng.choice(["", "甲"]), submit_id=rng.choice(["", "x", "y"])))
+            elif k < 9:
+                steps.append(note(rng.choice(["連絡", "a\nb\tc", " "]), rng.choice(on), rng.choice(["コイル", "HVC"]), rng.choice("AB"), submit_id=rng.choice(["", "x", "z"])))
+            elif k < 12:
+                steps.append(["post", "delete", {"date": rng.choice(on), "ids": rng.sample(range(1, 9), rng.randint(1, 2))}])
+            elif k < 16:
+                steps.append(["sync", rng.random() < .8])
+            elif k == 16:
+                steps.append(["at", rng.randrange(2)])
+            elif k == 17:
+                steps.append(lost)
+            elif k == 18:
+                steps += [["sql", "share/連絡帳.sqlite3", [fault("断る", rng.choice(["休み管理", "削除履歴"]), rng.choice(["INSERT", "DELETE"]))]], sync,
+                          ["sql", "share/連絡帳.sqlite3", [["DROP TRIGGER \"断る\""]]]]
+            else:
+                steps.append(["get", rng.choice(["/api/calendar?year=2026&month=11", "/api/history?year=2026&month=10", f"/api/day/{rng.choice(on)}", "/api/sync"])])
+        out.append((f"乱数{i}", seeded, master, {**conf, "PCライン": rng.choice(["コイル", "作業長", "HVC"])}, steps))
+    return out
+
+
+def calendar_sync(rng, many):
+    with tool_modules("calendar"):
+        from app import create_app
+        from app.routes import calendar as route
+        from calendar_app import app_config, config, db, importer, repository, sync_service, terminals, view_rights
+        from calendar_app.dbkit import outbox_sync
+        from calendar_app.presenters import calendar as p1, history as p2, settings as p3
+        from calendar_app.sync import business_rules
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return cls(2026, 11, 9)
+
+        clock = SimpleNamespace(**{**vars(datetime_module), "date": Today})
+        m = SimpleNamespace(route=route, db=db, importer=importer, sync_service=sync_service, terminals=terminals, view_rights=view_rights,
+                                  head={"X-Tool-Token": "t"})
+        scenes = []
+        with contextlib.ExitStack() as patches:
+            put = lambda *a: patches.enter_context(mock.patch.object(*a))                                       # noqa: E731
+            for module in (route, p1, p2, p3):
+                put(module, "_dt", clock)
+            put(sync_service.SyncService, "request", lambda self, *, receive=True: False)
+            put(repository, "operator_name", lambda: "<だれ>")
+            put(app_config, "version_label", lambda: "VER9.9.9")
+            for name, share, master, given, steps in sync_scenes(rng, many):
+                root = fresh("calendar_sync")
+                put_root = mock.patch.object(app_config, "APP_ROOT", root)
+                outbox_sync.reset_op_id_cache()
+                business_rules.reset_added_column_cache()
+                with put_root, mock.patch.object(config, "resolve_dir", lambda t, root=root: root / t.strip().strip('"')):
+                    if share is not None:
+                        (root / "share").mkdir()
+                        make_db(root / "share" / "連絡帳.sqlite3", share)
+                        make_db(root / "share" / "梱包資材マスタ.sqlite3", master)
+                    client = create_app(token="t", port=8730)
+                    client.config["READY"] = True
+                    client = client.test_client()
+                    terms = [Terminal(m, root, n, given) for n in ("PC-1", "PC-2")]
+                    steady, now, last, done = Steady(root), 0, {}, []
+                    for step in steps:
+                        if step[0] == "at":
+                            now = step[1]
+                            continue
+                        with terms[now].on():
+                            db.connect().close()
+                            answer = sync_step(m, terms[now], root, client, step)
+                        left = {}
+                        for key, path, queries in (("local", terms[now].home / "calendar.db", LOCAL_DUMP), ("share", root / "share" / "連絡帳.sqlite3", SHARE_DUMP),
+                                                   ("master", root / "share" / "梱包資材マスタ.sqlite3", MASTER_DUMP)):
+                            for i, table in enumerate(steady(dump_db(path, queries) or [])):
+                                key_ = f"{key}{now if key == 'local' else ''}.{i}"
+                                if last.get(key_, ()) != table:
+                                    last[key_] = left[key_] = table
+                        done.append([now, step, steady(answer), left])
+                    lines = [json.loads((t.home / "settings.json").read_text(encoding="utf-8")).get("PCライン") for t in terms]
+                scenes.append({"name": name, "share": share, "master": master, "conf": given, "steps": done, "lines": lines})
+        return {"dumps": [LOCAL_DUMP, SHARE_DUMP, MASTER_DUMP], "schema": [db._SCHEMA], "scenes": scenes}
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
-         "暦1_印刷.json": calendar}
+         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync}
 
 
 def text_of(data) -> str:

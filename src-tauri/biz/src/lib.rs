@@ -12,6 +12,7 @@ mod nd_table;
 pub mod numeric;
 pub mod pynum;
 pub mod pystr;
+pub mod pytime;
 // 土2 共有の読み方
 pub mod calendar_source_db;
 pub mod source_db;

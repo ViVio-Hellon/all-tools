@@ -1,7 +1,7 @@
 //! 端末ごとの閲覧の決まり(元: `calendar_app/view_rights.py`)。
 //!
 //! カレンダーマスタ.sqlite3 の 表 閲覧権限 を読む。読めなければ、プログラムの決まりで動く。
-//! 無いときに作るのは Python(ここは読むだけ)
+//! 無ければ作って、プログラムの決まりを入れる
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -133,6 +133,12 @@ impl Table {
         }
         seen.checked = Some(Instant::now());
         let target = place()?;
+        if !target.exists() {
+            if let Err(e) = ensure(&target) {
+                log::warn(NAME, &format!("カレンダーマスタを確かめられませんでした: {}", error_text(&e)));
+                return seen.rows.clone();
+            }
+        }
         let stamp = match std::fs::metadata(&target).and_then(|m| Ok((target.clone(), m.modified()?, m.len()))) {
             Ok(stamp) => stamp,
             Err(e) => {
@@ -148,6 +154,40 @@ impl Table {
         }
         seen.rows.clone()
     }
+}
+
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS \"閲覧権限\" (\"管理番号\" INTEGER PRIMARY KEY, \"ログインID\" TEXT DEFAULT '', \"PC名\" TEXT DEFAULT '', \
+\"ライン\" TEXT DEFAULT '', \"休みを見るライン\" TEXT DEFAULT '', \"連絡を見るライン\" TEXT DEFAULT '', \
+\"宛先を選べる\" INTEGER DEFAULT 0, \"有効\" INTEGER DEFAULT 1, \"備考\" TEXT DEFAULT '')";
+const DEFAULT_ROWS: [(&str, &str, &str, i64, &str); 3] = [
+    ("作業長", "全部", "全部", 1, "作業長は全ライン"),
+    ("コイル", "コイル", "自分", 0, "コイルはコイルだけ"),
+    ("その他", "コイル以外", "自分", 0, "ほかのラインは、休みはコイル以外・連絡は自分のライン宛"),
+];
+
+/// 表が無ければ作り、プログラムの決まりを入れる。フォルダが無ければ何もしない
+pub fn ensure(target: &Path) -> rusqlite::Result<bool> {
+    if !target.parent().is_some_and(Path::is_dir) {
+        return Ok(false);
+    }
+    let mut conn = Connection::open(target)?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    let there: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", [TABLE], |r| r.get(0))?;
+    if there > 0 {
+        return Ok(false);
+    }
+    let whole = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    whole.execute_batch(SCHEMA)?;
+    // 錠を待つあいだに、ほかの PC が入れ終えていれば足さない
+    if whole.query_row(&format!("SELECT count(*) FROM \"{TABLE}\""), [], |r| r.get::<_, i64>(0))? == 0 {
+        for row in DEFAULT_ROWS {
+            whole.execute(&format!("INSERT INTO \"{TABLE}\" (\"ライン\",\"休みを見るライン\",\"連絡を見るライン\",\"宛先を選べる\",\"備考\") VALUES (?,?,?,?,?)"),
+                          rusqlite::params![row.0, row.1, row.2, row.3, row.4])?;
+        }
+    }
+    whole.commit()?;
+    log::info(NAME, &format!("{} に {TABLE} を作り、いままでの決まりを入れました", target.display()));
+    Ok(true)
 }
 
 fn read(target: &Path) -> rusqlite::Result<Vec<Row>> {

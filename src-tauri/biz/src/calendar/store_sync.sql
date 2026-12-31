@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS [Access同期記録] ( テーブル名 TEXT NOT NULL, 行ID       INTEGER NOT NULL, 送信ID     TEXT, 同期日時   TEXT NOT NULL DEFAULT (datetime('now','localtime')), 状態       TEXT NOT NULL DEFAULT '済', PRIMARY KEY (テーブル名, 行ID));

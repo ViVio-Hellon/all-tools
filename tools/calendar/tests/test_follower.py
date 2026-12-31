@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from ._web import auth, make_client
 
-from calendar_app import follower
+from calendar_app import follower, sync_service
 
 
 class FollowerTests(unittest.TestCase):
@@ -23,14 +25,33 @@ class FollowerTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.told: list = []
-        follower.set_teller(lambda name, **values: self.told.append((name, values)))
+        self.answers: dict = {"start": None}
+        self.problem = ""
+        follower.set_teller(self.exe)
         self.addCleanup(follower.set_teller, None)
+        self.addCleanup(follower.set_gone, lambda: False)
+        self.addCleanup(sync_service.use, sync_service.current())
+
+    def exe(self, name: str, **values) -> None:
+        """外枠(exe)の代わり。別の手から返事を届ける。"""
+        self.told.append((name, values))
+        if "homes" in values:
+            data = {"first": True, "problem": self.problem}
+        elif values.get("do") in self.answers:
+            data = {"call": values["call"], "value": self.answers[values["do"]]}
+        elif values.get("do") == "落ちる":
+            data = {"call": values["call"], "error": "処理が途中で止まりました"}
+        else:
+            return                                            # 答えない
+        threading.Thread(target=follower.take, args=(data,)).start()
 
     def test_外枠の中では置き場所を渡して頼む(self) -> None:
         self.assertTrue(follower.start())
-        (name, values), = self.told
+        (name, values), (_, second) = self.told
         self.assertEqual(name, "ask")
-        self.assertEqual(set(values), {"homes", "app_dir", "home", "data_dir", "master_dir", "login", "pc", "version"})
+        self.assertEqual(second["do"], "start", "同期も exe が始める")
+        self.assertIsInstance(sync_service.get_service(), follower.RemoteService)
+        self.assertEqual(set(values), {"homes", "backups", "operator", "app_dir", "home", "data_dir", "master_dir", "login", "pc", "version"})
         json.dumps(values)
 
     def test_頼まないとき(self) -> None:
@@ -55,6 +76,54 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(Path(first), base / "Packages" / "PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0"
                          / "LocalCache" / "Local" / "LineCalendar" / "data")
         self.assertEqual(Path(second), base / "LineCalendar" / "data")
+
+    def test_用意できなければ退いてもらってPythonが受け持つ(self) -> None:
+        self.problem = "版が合いません"
+        with self.assertRaisesRegex(follower.ExeFailed, "版が合いません"):
+            follower.start()
+        self.assertEqual(self.told[-1], ("ask", {"release": True}))
+        self.assertIsNone(follower.owner())
+
+    def test_返事が来ないときも退いてもらう(self) -> None:
+        with mock.patch.object(follower, "START_LIMIT_SEC", 0.1):
+            follower.set_teller(lambda name, **values: self.told.append((name, values)))
+            with self.assertRaises(follower.ExeFailed):
+                follower.start()
+        self.assertEqual(self.told[-1], ("ask", {"release": True}))
+
+    def test_仕事を頼んで答えを受け取る(self) -> None:
+        self.assertTrue(follower.start())
+        owner = follower.owner()
+        self.answers.update(rest={"status": 409, "body": {"error": "x"}}, ack={"count": 2}, busy=True, before_exit=3,
+                            sync={"state": "OFFLINE", "pending": 1, "message": "m", "sent_at": "a", "received_at": "b", "busy": False,
+                                  "configured": True, "reachable": False, "enabled": True})
+        self.assertEqual(owner.screen("rest", {"code": "1"}), (409, {"error": "x"}))
+        self.assertEqual(self.told[-1][1]["given"], {"body": {"code": "1"}})
+        self.assertEqual((owner.acknowledge(), owner.busy_labels(), sync_service.send_before_exit(1)), (2, [sync_service.BUSY_LABEL], 3))
+        status = owner.status()
+        self.assertEqual((status.state.name, status.pending, status.last_sent_at, owner.reachable), ("OFFLINE", 1, "a", False))
+
+    def test_取り込みの断りはPythonと同じ例外(self) -> None:
+        from calendar_app import importer
+        from calendar_app.dbkit.source_db import SourceError
+        self.assertTrue(follower.start())
+        for kind, error in (("pending", importer.PendingChangesError), ("local", sqlite3.OperationalError), ("source", SourceError), ("bad", ValueError)):
+            self.answers["import"] = {"failed": kind, "why": "理由"}
+            with self.subTest(kind=kind), self.assertRaisesRegex(error, "理由"):
+                importer.import_source(None, "x.sqlite3")
+        self.answers["import"] = {"text": "x から取り込み"}
+        self.assertEqual(importer.import_source(None, "x.sqlite3").describe(), "x から取り込み")
+
+    def test_答えが無いときに待ち続けない(self) -> None:
+        self.assertTrue(follower.start())
+        with self.assertRaisesRegex(follower.ExeFailed, "途中で止まりました"):
+            follower.call("落ちる")
+        with self.assertRaisesRegex(follower.ExeFailed, "答えが届きません"):
+            follower.call("だまる", 0.3)
+        follower.set_gone(lambda: True)
+        with self.assertRaises(follower.ExeFailed):
+            follower.call("busy")
+        self.assertEqual(follower.owner().send_before_exit(1), 0, "外枠が先に閉じたら exe に任せる")
 
     def test_内側の口は合言葉が無ければ無いことにする(self) -> None:
         client = make_client()

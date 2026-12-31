@@ -32,18 +32,23 @@ impl Line {
         if !self.alive.load(Ordering::SeqCst) {
             return;
         }
+        if let Err(failed) = self.ask(path, body) {
+            self.bridge.shell_log(&format!("Python へ渡せませんでした({path}): {failed}"));
+        }
+    }
+
+    /// 渡して、受け取れたかを確かめる
+    pub fn ask(&self, path: &str, body: &Value) -> Result<(), String> {
         let headers = vec![
             ("Host".into(), TOOL_HOST.into()),
             ("Content-Type".into(), "application/json".into()),
             (HEADER.into(), self.secret.clone()),
         ];
         let data = body.to_string();
-        let failed = match self.bridge.call_with("POST", path, "", headers, data.as_bytes(), TELL_LIMIT) {
-            Ok(r) if r.status == 200 => return,
-            Ok(r) => r.status.to_string(),
-            Err(e) => e,
-        };
-        self.bridge.shell_log(&format!("Python へ渡せませんでした({path}): {failed}"));
+        match self.bridge.call_with("POST", path, "", headers, data.as_bytes(), TELL_LIMIT)? {
+            r if r.status == 200 => Ok(()),
+            r => Err(r.status.to_string()),
+        }
     }
 
     pub fn follow(&self, body: Value) {
