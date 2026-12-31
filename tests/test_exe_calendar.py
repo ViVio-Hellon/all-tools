@@ -319,6 +319,7 @@ class CalendarTests(_exe.ExeCase):
             logs = [re.sub(r"\(\d+ms\)|\b[rs]=\w+", "", " | ".join(p for i, p in enumerate(line.split(" | ")) if i not in (2, 3)))
                     for line in logs if "| DEBUG |" not in line]
             self.assertNotIn(WORD, self.log(), "パスワードをログに出した")
+            self.raw = getattr(self, "raw", "") + f"\n== {name}\n" + "\n".join(x[:200] for x in self.log().splitlines() if "calendar_app.sync_service" in x)
             return out, self.steady((self.data / "settings.json").read_text(encoding="utf-8")), given, *tables, sorted(logs)
         finally:
             self._end(self.run_)
@@ -330,7 +331,7 @@ class CalendarTests(_exe.ExeCase):
                 self.assertEqual(want, got)
         for part, want, got in zip(("設定ファイル", "配布設定", "連絡帳", "マスタ", "カレンダーマスタ", "ログ"), by_python[1:], by_rust[1:]):
             with self.subTest(part=part):
-                self.assertEqual(want, got)
+                self.assertEqual(want, got, self.steady(self.raw) if part == "ログ" else None)
 
     def test_開いたときに配布設定と予約と権限を受け取る(self) -> None:
         for python in (True, False):
