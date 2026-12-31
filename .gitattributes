@@ -30,3 +30,5 @@
 *.md   text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+# exe に埋め込んで、そのまま DB の表の文になる(CRLF だと、Windows で作った exe だけ文が変わる)
+*.sql  text eol=lf
