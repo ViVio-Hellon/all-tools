@@ -35,6 +35,8 @@ use crate::{browser, config, control, logs, places, process, stopping, web};
 const REUSE_WAIT: Duration = Duration::from_secs(280);
 /// 開くべきツールの準備を待つ上限。過ぎたら、待機画面が出たままのタブで使い始めてもらう
 const TOOL_READY_WAIT: Duration = Duration::from_secs(240);
+/// 大きなタブの画面が出たあと、最初のタブの中身が出るのを待つ上限
+const FIRST_SCREEN_WAIT: Duration = Duration::from_secs(30);
 /// 前の起動が終わるのを待つ上限
 const GONE_WAIT: Duration = Duration::from_secs(45);
 /// 1.5.139 までのブラウザ版(Python が待ち受ける)の番号
@@ -410,6 +412,9 @@ pub fn prepare(shell: Arc<Shell>) {
                 thread::sleep(Duration::from_millis(300));
             }
         }
+        if mode == DESKTOP && !wait_window(&shell, &first) {
+            return;
+        }
         control::console_line("使えるようになりました");
         control::set_ready();
         // 管理者以外停止の途中か・待つ時間の設定を、ときどき訊いて覚えておく
@@ -420,6 +425,35 @@ pub fn prepare(shell: Arc<Shell>) {
             }
         }
     });
+}
+
+/// 窓に画面が出るまで待つ。**出ないうちは「使えます」と知らせない**(Python の準備ができても、
+/// WebView の用意が遅い PC では窓がまだ白い)。終わり始めたら偽
+fn wait_window(shell: &Shell, first: &str) -> bool {
+    control::set_stage("画面を開いています");
+    let mut since = None;
+    let mut slow = Some(crate::waiting::Deadline::after(TOOL_READY_WAIT));
+    loop {
+        if slow.as_mut().is_some_and(|limit| limit.passed()) {
+            slow = None;
+            logs::info("窓に画面がまだ出ません。出るまで「準備中」のまま待ちます");
+        }
+        if control::exiting() || shell.is_exiting() {
+            return false;
+        }
+        if shell.is_opened(None) {
+            let end = since.get_or_insert_with(|| crate::waiting::Deadline::after(FIRST_SCREEN_WAIT));
+            // 大設定が最初の端末(first がツールでない)は、大きなタブの画面が出れば使える
+            if shell.catalog.by_id(first).is_none() || shell.is_opened(Some(first)) {
+                return true;
+            }
+            if end.passed() {
+                logs::info("最初のタブの中身が出ないまま、使い始めます(大きなタブは使えます)");
+                return true;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn run_browser(catalog: Catalog, demo: bool, open: bool) -> i32 {

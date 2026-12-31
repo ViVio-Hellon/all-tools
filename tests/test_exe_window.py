@@ -61,10 +61,13 @@ class WindowTests(ExeCase):
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port}")
         ready = self.run_.wait_for("ready", timeout=180)
         self.assertNotIn("url", ready, "窓はポートを開かない(宛先を知らせない)")
+        said = self.status()                       # 知らせを受けてすぐ
+        self.assertEqual((said["code"], said["pid"]), (0, self.run_.proc.pid), said)
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
         browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
         page = browser.contexts[0].pages[0]
+        self.assertIsNotNone(page.query_selector("#tab-nippou"), "使えると知らせたときには、大きなタブが出ている")
         page.wait_for_selector("#tab-nippou", timeout=60000)
         page.reload()                              # つなぐ前に開いていた枠は Playwright から見えないことがある
         page.wait_for_selector("#tab-nippou", timeout=60000)

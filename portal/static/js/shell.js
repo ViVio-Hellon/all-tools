@@ -258,6 +258,7 @@ function showNote(entry, title, text) {
 }
 
 function showProblem(entry, tool, err) {
+  tellOpened(entry.panel.dataset.panel, true);      // 理由の画面が出た
   showNote(entry, `${tool ? tool.name : ""}を開けませんでした`, (err && err.message) || String(err));
 }
 
@@ -381,6 +382,11 @@ function firstTab(body) {
   return ids[0] || SETTINGS;
 }
 
+/** 外枠へ: 大きなタブの画面が出た(`shown` = そのタブの中身も出た)。外枠はこれを待って「使えます」と知らせる */
+function tellOpened(tool, shown) {
+  if (desktop) invoke("shell_opened", { tool, shown }).catch(() => {});
+}
+
 async function start() {
   let body;
   try {
@@ -404,6 +410,7 @@ async function start() {
     + `${ids.join(",") || "ツールのタブなし"} / ${(decision && decision.source) || ""}`
     + ` [確認ダイアログ: ${dialogsKind()}]`);
   select(first);
+  tellOpened(first, first === SETTINGS);
   if (ids.length) preloadOthers(first === SETTINGS ? ids[0] : first);
   every(followTabs, 60000);
 }
@@ -477,6 +484,7 @@ window.addEventListener("message", async (event) => {
   if (data.type === "alltools:ready") {
     // ツールの画面そのものが出た(外枠の「起動しています」・理由の画面ではない)。
     // ツールの待機画面 → 本体の画面と移るので、題名が変わったときに残す(1つの枠で5回まで)
+    tellOpened(id, true);
     const entry = frames.get(id);
     const title = String(data.title || "").slice(0, 80);
     if (entry && title !== entry.lastTitle && (entry.reports || 0) < 5) {

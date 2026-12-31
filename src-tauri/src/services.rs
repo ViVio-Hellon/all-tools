@@ -201,6 +201,12 @@ pub fn shell_kept(shell: State<'_, Arc<Shell>>, seq: u64, left: Vec<String>) {
     alltools_core::stopping::window_kept(shell.inner(), seq, left);
 }
 
+/// 大きなタブの画面が出た(`shown`: `tool` のタブの中身も出た)。`shell.js` の `tellOpened` から
+#[tauri::command]
+pub fn shell_opened(shell: State<'_, Arc<Shell>>, tool: String, shown: bool) {
+    shell.screen_opened(&tool, shown);
+}
+
 /// そのツールの Python を起こし直す(大設定・止まった知らせの「もう一度開く」)。
 /// 入口(`portal`)は画面を読み直さずに Python だけ起こし直す
 #[tauri::command]

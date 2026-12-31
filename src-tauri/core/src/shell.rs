@@ -133,6 +133,8 @@ pub struct Shell {
     shim: Mutex<Option<(SystemTime, String)>>,
     /// 終える前の「打ちかけを置いて」の返事を待っている口([`Shell::prepare_screens`])
     prepared: Mutex<Option<Sender<Prepared>>>,
+    /// 窓: 大きなタブの画面が出たか・中身まで出たタブ([`Shell::screen_opened`])
+    opened: Mutex<Option<Vec<String>>>,
     /// 入口の Python を自分で起こし直した時刻(起こし続けないため)
     portal_restarts: Mutex<Vec<Instant>>,
 }
@@ -189,6 +191,7 @@ impl Shell {
             windows: AtomicU64::new(1),
             shim: Mutex::new(None),
             prepared: Mutex::new(None),
+            opened: Mutex::new(None),
             portal_restarts: Mutex::new(Vec::new()),
         })
     }
@@ -223,6 +226,21 @@ impl Shell {
                 let _ = tx.send(answer);
             }
         }
+    }
+
+    /// 窓: 大きなタブの画面が出た(`shown`: `tool` のタブの中身も出た)
+    pub fn screen_opened(&self, tool: &str, shown: bool) {
+        let mut slot = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        let tools = slot.get_or_insert_with(Vec::new);
+        if shown && !tools.iter().any(|t| t == tool) {
+            tools.push(tool.into());
+        }
+    }
+
+    /// 窓に大きなタブの画面が出たか。`tool` を渡せば、そのタブの中身まで出たか
+    pub fn is_opened(&self, tool: Option<&str>) -> bool {
+        let slot = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().is_some_and(|tools| tool.is_none_or(|t| tools.iter().any(|x| x == t)))
     }
 
     /// 入口の Python が知らせずに終わった(落ちた)。

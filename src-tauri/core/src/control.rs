@@ -280,7 +280,11 @@ pub fn set_ready() {
             }
         }
     }
-    write_state(); // 先に状態を書く(知らせを受けてすぐ --status を呼ばれても食い違わない)
+    // **状態を書けてから知らせる**(知らせを受けてすぐ --status を呼ばれても食い違わない)。
+    // ほかが読んでいる最中などで書けないことがあるので、書けるまでやり直す
+    if said.is_some() && !again(Duration::from_secs(10), write_state) {
+        logs::info("状態のファイルに書けないまま、使えることを知らせます");
+    }
     if let Some((mode, url, secs)) = said {
         logs::info(&format!("使えるようになりました({mode}・{secs}秒)"));
         emit_ready(&mode, std::process::id(), &url, false);
@@ -358,9 +362,22 @@ pub fn finish() {
     }
 }
 
-fn write_state() {
+/// 真になるまで、上限までくり返す
+fn again(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// いまの状態を書く。書けた(前と同じ)なら真
+fn write_state() -> bool {
     let mut guard = live();
-    let Some(l) = guard.as_mut() else { return };
+    let Some(l) = guard.as_mut() else { return true };
     let state = if !l.ready || l.stopping || !l.failed.is_empty() {
         "starting"
     } else if l.test_busy {
@@ -375,9 +392,14 @@ fn write_state() {
     });
     let text = v.to_string();
     // 書けなかったら(読まれている最中など)、次の見回りでもう一度書く
-    if text != l.last_written && write_json(&state_file(), &v) {
+    if text == l.last_written {
+        return true;
+    }
+    let wrote = write_json(&state_file(), &v);
+    if wrote {
         l.last_written = text;
     }
+    wrote
 }
 
 fn handle_request() {
@@ -447,6 +469,17 @@ pub struct Seen {
 
 /// いま動いているもの(錠と、状態ファイルの pid・起動時刻の組で確かめる)
 pub fn seen() -> Seen {
+    let mut found = Seen::default();
+    // 錠はあるのに状態を読めないのは、書き換えの最中か、起動した直後。少しだけ見直す
+    // (1回で決めると、使えるようになった直後の --status が「準備中」と答えることがある)
+    again(Duration::from_secs(1), || {
+        found = look();
+        found.state != "starting" || found.pid.is_some()
+    });
+    found
+}
+
+fn look() -> Seen {
     let file = read_json(&state_file());
     if let Some(v) = &file {
         let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -644,6 +677,17 @@ mod tests {
         assert!(describe(&busy, true).0.starts_with("ブラウザ版が使えます(http://127.0.0.1:5000/)。"), "URL は80字までに入る");
         assert_eq!(describe(&at("starting", "desktop"), true).1, 2);
         assert_eq!(describe(&Seen { state: "stopped".into(), ..Seen::default() }, true), ("動いていません".into(), 1));
+    }
+
+    #[test]
+    fn 書けるまでやり直す() {
+        let mut n = 0;
+        assert!(again(Duration::from_secs(5), || {
+            n += 1;
+            n == 3
+        }));
+        assert_eq!(n, 3);
+        assert!(!again(Duration::from_millis(50), || false), "上限で諦める");
     }
 
     #[test]

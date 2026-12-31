@@ -124,6 +124,7 @@ fn run_window(start: DesktopStart) -> i32 {
             services::shell_close,
             services::shell_prepared,
             services::shell_kept,
+            services::shell_opened,
             services::shell_restart_tool,
             services::shell_bring_front,
             drops::shell_dropped_file
