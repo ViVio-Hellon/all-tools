@@ -32,3 +32,5 @@
 *.toml text eol=lf
 # exe に埋め込んで、そのまま DB の表の文になる(CRLF だと、Windows で作った exe だけ文が変わる)
 *.sql  text eol=lf
+# これも exe に埋め込む(VBScript の雛形など)
+src-tauri/biz/src/texts/* text eol=lf

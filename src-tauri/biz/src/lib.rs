@@ -1,6 +1,6 @@
 //! 日報複合ツールの業務の処理の土台(Rust 版)。
 //!
-//! `docs/Rust移行台帳.md` の 土1〜土5・土7 と、切り替えた機能(点1)。
+//! `docs/Rust移行台帳.md` の 土1〜土7 と、切り替えた機能。
 //! 同じかどうかは、Python の答えを固めた見本(`tests/golden/`。`scripts/rust_golden.py` が作る)と全件比べて確かめる。
 //!
 //! 名前(欄・関数)は、読み比べやすいように Python の元と同じにしてある。
@@ -39,6 +39,9 @@ pub mod pypath;
 pub mod inspection;
 // カレンダー(暦1)
 pub mod calendar;
+// 土6 Access(直接読む・cscript と ADODB で読み書きする)
+pub mod access_bridge;
+pub mod accdb;
 // 土7 画面の覚え・フォルダーへ直接書く
 pub mod save_out;
 pub mod ui_memory;

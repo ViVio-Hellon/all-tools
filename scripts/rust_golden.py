@@ -1714,8 +1714,251 @@ def calendar_settings(rng, many):
 
 
 # ==================================================================
+# 土6 Access: ファイルを直接読む・cscript と ADODB で読み書きする
+# ==================================================================
+def made_accdb(ar, jet4, rng):
+    """作り物の Access ファイル(全部の型・長いメモ・消した行・移った行)。"""
+    import struct
+    f, T = ar._JET4 if jet4 else ar._JET3, ar.T
+    size, u16 = f.page_size, lambda n: struct.pack("<H", n & 0xFFFF)
+    pages = [bytearray(size) for _ in range(12)]
+    pages[0][0:21] = b"\0\1\0\0" + (b"Standard ACE DB" if jet4 else b"Standard Jet DB") + b"\0" + (b"\2" if jet4 else b"\0")
+    text = lambda s: s.encode("utf-16-le") if jet4 else s.encode("cp1252")                                       # noqa: E731
+
+    def put_rows(page, owner, rows):
+        p, end = pages[page], size
+        p[0], p[4:8] = 1, struct.pack("<I", owner)
+        p[f.data_num_rows:f.data_num_rows + 2] = u16(len(rows))
+        for i, (raw, flag) in enumerate(rows):
+            end -= len(raw)
+            p[end:end + len(raw)] = raw
+            at = f.data_num_rows + 2 + i * 2
+            p[at:at + 2] = u16(end | flag)
+
+    def put_def(page, cols, count, ref):
+        p, at, var, fixed = pages[page], f.tdef_index_block, 0, 0
+        p[0] = 2
+        p[f.tdef_num_rows:f.tdef_num_rows + 4], p[f.tdef_num_cols:f.tdef_num_cols + 2] = struct.pack("<I", count), u16(len(cols))
+        p[f.tdef_owned_pages:f.tdef_owned_pages + 4] = struct.pack("<I", ref)
+        for i, (_, kind, length, scale) in enumerate(cols):
+            e = bytearray(f.size_column_header)
+            long = kind in (T.TEXT, T.MEMO, T.OLE, T.BINARY)
+            e[0], e[f.col_flags] = kind, 0 if long else 1 | (4 if i == 0 else 0)
+            for where, n in ((f.col_number, i), (f.col_var_index, var), (f.col_fixed_offset, 0 if long else fixed), (f.col_length, length)):
+                e[where:where + 2] = u16(n)
+            if jet4:
+                e[12] = scale
+            var, fixed = var + long, fixed + (0 if long else T.FIXED_SIZES.get(kind, length))
+            p[at:at + len(e)] = e
+            at += len(e)
+        for name, *_ in cols:
+            raw = text(name)
+            head = u16(len(raw)) if jet4 else bytes([len(raw)])
+            p[at:at + len(head) + len(raw)] = head + raw
+            at += len(head) + len(raw)
+
+    def row(cols, values):
+        fixed, var, mask = b"", [], bytearray((len(cols) + 7) // 8)
+        for i, ((_, kind, length, _s), v) in enumerate(zip(cols, values)):
+            if v is not None and v is not False:
+                mask[i // 8] |= 1 << (i % 8)
+            if kind in (T.TEXT, T.MEMO, T.OLE, T.BINARY):
+                var.append(v or b"")
+            elif kind != T.BOOL:
+                fixed += v if v is not None else bytes(T.FIXED_SIZES.get(kind, length))
+        head = (u16(len(cols)) if jet4 else bytes([len(cols)])) + fixed
+        at, offsets = len(head), []
+        for v in [*var, b""]:
+            offsets.append(at)
+            at += len(v)
+        tail = b"".join(u16(o) if jet4 else bytes([o & 0xFF]) for o in reversed(offsets)) + (u16(len(var)) if jet4 else bytes([len(var)]))
+        return head + b"".join(var) + tail + bytes(mask)
+
+    system = [("Id", T.LONG, 4, 0), ("Name", T.TEXT, 0, 0), ("Type", T.INT, 2, 0)]
+    cols = [("ID", T.LONG, 4, 0), ("B", T.BOOL, 0, 0), ("By", T.BYTE, 1, 0), ("I", T.INT, 2, 0), ("M", T.MONEY, 8, 0), ("F", T.FLOAT, 4, 0), ("D", T.DOUBLE, 8, 0), ("W", T.DATETIME, 8, 0),
+            ("G", T.REPID, 16, 0), ("N", T.NUMERIC, 17, 3), ("C", T.COMPLEX, 4, 0), ("X", 0x33, 3, 0), ("T", T.TEXT, 100, 0), ("Me", T.MEMO, 0, 0), ("O", T.OLE, 0, 0), ("Bi", T.BINARY, 9, 0)]
+    if jet4:
+        cols = [(n + "列", *r) for n, *r in cols]
+    long = lambda n, flag, page, at: struct.pack("<III", n | flag << 24, page << 8 | at, 0)                       # noqa: E731
+    squeezed = b"\xff\xfe" + b"2200 \xd7 5" + b"\0" + "本あ".encode("utf-16-le") + b"\0" + b"x"
+    memos = [None, long(6, 0x80, 0, 0) + b"abcdef", long(20, 0x40, 9, 0), long(3000, 0, 9, 1), long(99, 0x40, 77, 0), b"short", long(50, 0, 9, 2)]
+    rows = [(row(cols, [struct.pack("<i", i), i % 2 == 0, bytes([i]), u16(-i), struct.pack("<q", i * 12345 - 7), struct.pack("<f", i * 1.1), struct.pack("<d", i / 7), struct.pack("<d", 46000 + i / 7),
+                        rng.randbytes(16), struct.pack("<BIIII", i % 3, 0, 0, 0, i * 29715), struct.pack("<i", -i), rng.randbytes(3), [squeezed if jet4 else b"\x93a\x81\x94", None, text("abc")][i % 3], memos[i % 7], memos[(i + 2) % 7], rng.randbytes(i)]),
+             [0, 0, 0xC000, 0x8000, 0x4000, 0][i % 6]) for i in range(12 if jet4 else 5)]
+    put_def(2, system, 3, 1 << 8)
+    names = [(4, "T_日報" if jet4 else "T_x", 1), (5, "からの表" if jet4 else "T_e", 1), (2, "MSysObjects", 1), (6, "Q", 5)]
+    put_rows(3, 2, [(row(system, [struct.pack("<I", i), n.encode("utf-16-le"), u16(k)]), 0) for i, n, k in names])
+    put_def(4, cols, 9, 1 << 8 | 1)
+    put_def(5, [("a", T.LONG, 4, 0)], 0, 1 << 8 | 2)
+    half = len(rows) // 2
+    put_rows(7, 4, rows[:half])
+    put_rows(8, 4, rows[half:])
+    body = text("長いメモ" * 80) if jet4 else b"long memo " * 40
+    put_rows(9, 0, [(text("abcdefghij" * 2), 0), (struct.pack("<I", 10 << 8) + body[:900], 0), (struct.pack("<I", 9 << 8 | 2) + b"loop", 0)])
+    put_rows(10, 0, [(struct.pack("<I", 0) + body, 0)])
+    pages[11][0] = 5
+    pages[11][4] = 0b10000000
+    pages[11][5] = 0b00000001
+    put_rows(1, 0, [(b"\0" + struct.pack("<I", 0) + bytes([0b00001000]), 0), (b"\1" + struct.pack("<II", 11, 0), 0), (b"\0" + struct.pack("<I", 0) + bytes(3), 0)])
+    return b"".join(pages)
+
+
+def accdb_answer(ar, path):
+    """読んだもの。中身は写さず、値の書き方を決めたものの SHA-256 だけを残す(行は1つずつ)。"""
+    import struct
+
+    def cell(v):
+        if isinstance(v, bool):
+            return f"B{int(v)}"
+        if isinstance(v, float):
+            return f"f{struct.pack('>d', v).hex()}" if v == v else "fnan"
+        if isinstance(v, bytes):
+            return f"b{v.hex()}"
+        return "n" if v is None else f"d{v:%Y-%m-%d %H:%M:%S.%f}" if isinstance(v, datetime) else f"{'i' if isinstance(v, int) else 't'}{v}"
+
+    def careful(work):
+        try:
+            return work()
+        except ar.AccdbError as e:
+            return {"err": str(e)}
+        except (struct.error, IndexError):
+            return {"cut": True}
+
+    def one(db, name):
+        t = db.read_table(name)
+        rows = [hashlib.sha256("\x1f".join(cell(r[c]) for c in dict.fromkeys(t.column_names())).encode("utf-8", "replace")).hexdigest()[:12] for r in t.rows]
+        return [db.defined_rows(name), [[c.name, c.index, c.access_type, c.length, c.is_variable, c.is_auto_number, c.scale, c.category, c.sqlite_type] for c in t.columns],
+                rows if len(rows) < 40 else [len(rows), hashlib.sha256("".join(rows).encode()).hexdigest()]]
+
+    def whole():
+        with ar.AccdbReader(str(path)) as db:
+            return [db.table_names(), [[n, careful(lambda: one(db, n))] for n in db.table_names(True)], db.has_table("無い"), careful(lambda: one(db, "無い"))]
+    return no_place(careful(whole), path.parent)
+
+
+def access(rng, many):
+    import base64
+    import struct
+    import subprocess
+    import zlib
+
+    from nippou.access_bridge import errors, importer, lock, runner, script_gen
+    from nippou.accdb import reader as ar
+    big = 20 if many else 1
+    root = fresh("アクセス")
+    sample = (ROOT / "tools" / "calendar" / "tests" / "data" / "sample.accdb").read_bytes()
+    made = {"jet4": made_accdb(ar, True, rng), "jet3": made_accdb(ar, False, rng)}
+    files, reads = {"sample": sample, **made}, []
+    path = root / "見本.accdb"
+    for name, data in files.items():
+        size = 4096 if name != "jet3" else 2048
+        for i in range(1 + (25 if name == "sample" else 60) * big):
+            edits, raw = [], bytearray(data)
+            for _ in range(0 if i == 0 else rng.choice([1, 1, 2, 5, 20])):
+                page = rng.choice([0, 1, 2, 2, 3, 4, 5, 7, 7, 8, 8, 9, 10, 11, rng.randrange(len(data) // size)])
+                at = page * size + rng.choice([rng.randrange(80), rng.randrange(80), rng.randrange(size), size - 1 - rng.randrange(400)])
+                edits.append([at, rng.choice([0, 1, 255, 128, 64, raw[at] ^ (1 << rng.randrange(8)), rng.randrange(256)])])
+            for at, b in edits:
+                raw[at] = b
+            cut = len(raw) if i % 9 else rng.choice([len(raw), 10, 31, size * 3 + 5, len(raw) - 1]) if i else len(raw)
+            path.write_bytes(raw[:cut])
+            reads.append([name, edits, cut, accdb_answer(ar, path)])
+    cells = []
+    for _ in range(400 * big):
+        kind, scale = rng.choice([2, 3, 4, 5, 6, 6, 7, 8, 8, 15, 16, 16, 18, 51]), rng.choice([0, 0, 1, 3, 28, 255])
+        raw = rng.choice([
+            lambda: rng.randbytes(rng.choice([0, 1, 4, 8, 16, 17, 17, 17])), lambda: struct.pack("<f", rng.choice([rng.randrange(99999) / 100, 1e-45, 3.4028234e38, 2.9, 0.0, -0.0])),
+            lambda: struct.pack("<d", rng.choice([rng.randrange(10**7) / 86400, 46000 + rng.randrange(172801) / 172800, -0.75, -300000.5, 3e6, float("nan"), float("inf"), 1e300, 46000.5 / 3])),
+            lambda: struct.pack("<BIIII", rng.choice([0, 1, 128]), rng.choice([0, 0, 1, 2**32 - 1]), rng.choice([0, 9, 2**31]), rng.choice([0, 7]), rng.choice([0, 1, 5, 29715, 2**32 - 1]))])()
+        try:
+            v = ar.AccdbReader._convert_fixed(None, SimpleNamespace(access_type=kind, scale=scale), raw)
+            v = {"i": str(v)} if isinstance(v, int) else enc(v) if not isinstance(v, datetime) else {"d": f"{v:%Y-%m-%d %H:%M:%S.%f}", "s": ar.to_sqlite_value(v)}
+        except Exception:                                                                                        # noqa: BLE001
+            v = {"err": True}
+        cells.append([kind, scale, raw.hex(), v])
+    texts = [[raw.hex(), ar._decode_text(raw)] for raw in (rng.choice([b"", b"\xff\xfe"]) + bytes(rng.choice([0, 0x41, 0x30, 0xD8, 0xDC, rng.randrange(256)]) for _ in range(rng.randrange(14))) for _ in range(200 * big))]
+
+    # ---- cscript の側
+    values = ["", " ", "1", "a'b", 'a"b', "2026/12/01", "日報 'x'", "@@CSV@@"]
+    lits = [[v, c, script_gen.sql_literal(v, c)] for v in values for c in ("NUMBER", "DATE", "TEXT", "")]
+    scripts = [[a, script_gen.build_import_script(*a)] for a in [[r"\\\\server\\共有\\a b.accdb", "T_日報", "C:\\x.csv", ""], ['a"b.accdb', 'T"@@SQL@@', "@@CONN@@", "[a]='b\"c'"]]]
+    pushes = [[a, s, script_gen.build_push_script(a, s)] for a, s in [["a.accdb", []], ['a"b.accdb', ['DELETE FROM [x] WHERE [a]=\'"\'', "INSERT @@CONN@@", ""]]]]
+    says = ["", "Lock violation", "ロックされています", "Provider cannot be found. It may not be properly installed.", "Class not registered", "ACE.OLEDB", "ACEDAO がインストールされていません", "Network path was not found", "ネットワークパスが見つかりません",
+            "入力テーブルまたはクエリ 'x' が見つかりませんでした", "The input table or query 'x'", "Unreachable", "Syntax Error", "構文エラーです", "ほか"]
+    numbers = [None, 0, -2147467259, -2147217887, 3260, 3261, 3045, 3050, 3218, -2147217865]
+    kinds, some = [], root / "表.accdb"
+    for text in says:
+        for n in numbers:
+            e = errors.classify_error(n, text, "err")
+            failed = importer.ImportResult(False, error=e)
+            kinds.append([n, text, e.kind.name, str(e), importer.missing_table(e), importer.failed_to_read(some, failed), importer.failed_to_read(root / "x.DB", failed)])
+    outs = ["", "OK", "OK:5", "OK: 7 ", "OK:x", "OKではない", "\n\n  OK:2\r\n", "ERRCODE=-2147467259|ERRDESC=掴まれています\n", "ERRCODE=x|ERRDESC=a|ERRDESC=b", "ERRCODE=5", "前の行\x0bERRCODE=3|ERRDESC=y\nOK", "なにか", "ERRCODE=1|ERRDESC=Lock", "ERRCODE= 9 |ERRDESC="]
+    runs = []
+    for i in range(60 * big):
+        plan = [rng.choice([[rng.choice(outs), rng.choice(["", "警告"]), rng.choice([0, 0, 0, 1])], ["ERRCODE=3260|ERRDESC=x", "", 1], ["ERRCODE=3260|ERRDESC=x", "", 1], "無い", "時間切れ"]) for _ in range(6)] if i >= len(outs) else [[outs[i], "", 0]] * 6
+        used, waits = [], []
+
+        def execute(script, limit):
+            how = plan[len(used)]
+            used.append([Path(script).suffix, Path(script).name.startswith("nippou_"), Path(script).read_text(encoding="utf-8"), limit])
+            if how == "無い":
+                raise FileNotFoundError("cscript.exe")
+            if how == "時間切れ":
+                raise subprocess.TimeoutExpired("cscript.exe", limit)
+            return subprocess.CompletedProcess([], how[2], how[0], how[1])
+        limit = rng.choice([0, 3]) if i % 5 == 0 else None
+        with heard() as said_:
+            r = runner.run_with_retry(lambda: "台本\n2行目", runner=runner.ScriptRunner(timeout=60, executor=execute), max_retry=limit, sleep=waits.append)
+        runs.append([plan, 3 if limit is None else limit, [r.success, r.stdout, r.stderr, r.return_code, r.err_number, r.err_desc, r.rows, r.attempts, str(r.error) if r.error else None], used, [enc(w) for w in waits], said_])
+
+    # ---- 表を読む
+    share = root / "共有.sqlite3"
+    share_made = [['CREATE TABLE "表" ("名 前" TEXT, "数", "コード" TEXT)'], ["INSERT INTO \"表\" VALUES (?,?,?)", "[a]", 1.0, "x"], ["INSERT INTO \"表\" VALUES (?,?,?)", None, 1.5, "y"], ["INSERT INTO \"表\" VALUES (?,?,?)", "b", 7, None]]
+    make_db(share, share_made)
+    lites = []
+    for table, where, ok in [["表", "", False], ["表", "[名 前]='[a]'", False], ["表", " ", False], ["無い", "", False], ["無い", "", True], ["表", "[無い]=1 AND", False]]:
+        with heard() as said_:
+            r = importer.import_table(share, table, where, missing_ok=ok)
+        lites.append([table, where, ok, r.success, [list(x.items()) for x in r.rows], str(r.error) if r.error else None, importer.failed_to_read(share, r), [x for x in said_ if x[0].endswith("importer")]])
+    csvs = []
+    for body in ["", "a,b\r\n", "a,b\r\n1,\r\n", "a,b\r\n\"x,\"\"y\"\"\",\"2行\r\n目\"\r\n", "a\r\n\r\nx\r\n", "a,b\r\n1\r\n", "a,a\r\n1,2\r\n", "\ufeff名,値\n山,\"\"\n", "a,b\n\"x\"y,z\"w\n", "a,b\n1,2"]:
+        def write(script, limit):
+            out = re.search(r'SaveToFile "(.*?)", 2', Path(script).read_text(encoding="utf-8"))[1]
+            Path(out).write_bytes(body.encode("utf-8"))                                                          # noqa: B023
+            return subprocess.CompletedProcess([], 0, "OK:1", "")
+        r = importer.import_table(root / "x.accdb", "表", runner=runner.ScriptRunner(executor=write))
+        csvs.append([body, [list(x.items()) for x in r.rows]])
+    (root / "開.accdb").write_bytes(b"x")
+    (root / "開.laccdb").write_bytes(b"")
+    locks = []
+    for n in ("開.accdb", "無い.accdb", "表.accdb"):
+        c = lock.check_concurrent_access(root / n)
+        locks.append([n, c.laccdb_present, c.exclusively_locked, c.others_may_be_editing, c.message()])
+    return {"files": {k: base64.b64encode(zlib.compress(v, 9)).decode() for k, v in made.items()}, "reads": reads, "cells": cells, "texts": texts, "lits": lits, "scripts": scripts, "pushes": pushes,
+            "kinds": kinds, "runs": runs, "lites": lites, "csvs": csvs, "share": [[enc(v) for v in st] for st in share_made], "locks": locks}
+
+
+@contextlib.contextmanager
+def heard():
+    """`nippou` の記録に出た文(部品の名前・水準・文)。"""
+    got, h = [], logging.Handler()
+    h.emit = lambda r: got.append([r.name, r.levelname, r.getMessage()])
+    log, off = logging.getLogger("nippou"), logging.root.manager.disable
+    level = log.level
+    log.addHandler(h)
+    log.setLevel(logging.DEBUG)
+    logging.disable(logging.NOTSET)
+    try:
+        yield got
+    finally:
+        log.removeHandler(h)
+        log.setLevel(level)
+        logging.disable(off)
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
-         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
+         "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings}
 
 

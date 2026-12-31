@@ -1,0 +1,71 @@
+
+Option Explicit
+On Error Resume Next
+
+Dim conn, rs, stream, i, line, val, rowCount
+Set conn = CreateObject("ADODB.Connection")
+conn.Open @@CONN@@
+If Err.Number <> 0 Then
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    WScript.Quit 1
+End If
+
+Set rs = CreateObject("ADODB.Recordset")
+rs.Open @@SQL@@, conn, 0, 1 ' adOpenForwardOnly, adLockReadOnly
+If Err.Number <> 0 Then
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    conn.Close
+    WScript.Quit 1
+End If
+
+Set stream = CreateObject("ADODB.Stream")
+stream.Type = 2
+stream.Charset = "utf-8"
+stream.Open
+
+line = ""
+For i = 0 To rs.Fields.Count - 1
+    If i > 0 Then line = line & ","
+    line = line & CsvEscape(rs.Fields(i).Name)
+Next
+stream.WriteText line & vbCrLf
+
+rowCount = 0
+Do While Not rs.EOF
+    line = ""
+    For i = 0 To rs.Fields.Count - 1
+        If i > 0 Then line = line & ","
+        val = rs.Fields(i).Value
+        If IsNull(val) Then
+            line = line & ""
+        Else
+            line = line & CsvEscape(CStr(val))
+        End If
+    Next
+    stream.WriteText line & vbCrLf
+    rowCount = rowCount + 1
+    rs.MoveNext
+Loop
+
+stream.SaveToFile @@CSV@@, 2
+stream.Close
+rs.Close
+conn.Close
+
+If Err.Number <> 0 Then
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    WScript.Quit 1
+End If
+
+WScript.StdOut.WriteLine "OK:" & rowCount
+WScript.Quit 0
+
+Function CsvEscape(s)
+    Dim q
+    q = Chr(34)
+    If InStr(s, ",") > 0 Or InStr(s, q) > 0 Or InStr(s, vbCr) > 0 Or InStr(s, vbLf) > 0 Then
+        CsvEscape = q & Replace(s, q, q & q) & q
+    Else
+        CsvEscape = s
+    End If
+End Function

@@ -1,0 +1,47 @@
+
+Option Explicit
+
+Dim conn, cmd, Statements, stmt, inTrans, execCount
+Set Statements = CreateObject("System.Collections.ArrayList")
+@@STATEMENTS@@
+
+Set conn = CreateObject("ADODB.Connection")
+inTrans = False
+
+On Error Resume Next
+conn.Open @@CONN@@
+If Err.Number <> 0 Then
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    WScript.Quit 1
+End If
+
+conn.BeginTrans
+inTrans = True
+If Err.Number <> 0 Then
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    WScript.Quit 1
+End If
+
+execCount = 0
+For Each stmt In Statements
+    conn.Execute stmt
+    If Err.Number <> 0 Then
+        conn.RollbackTrans
+        WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+        conn.Close
+        WScript.Quit 1
+    End If
+    execCount = execCount + 1
+Next
+
+conn.CommitTrans
+If Err.Number <> 0 Then
+    conn.RollbackTrans
+    WScript.StdOut.WriteLine "ERRCODE=" & Err.Number & "|ERRDESC=" & Err.Description
+    conn.Close
+    WScript.Quit 1
+End If
+
+conn.Close
+WScript.StdOut.WriteLine "OK:" & execCount
+WScript.Quit 0
