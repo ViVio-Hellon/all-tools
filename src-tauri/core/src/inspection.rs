@@ -54,7 +54,7 @@ impl Front {
     pub fn begin(&self, bridge: &Arc<Bridge>, secret: &str, ask: &Value) {
         let line = Line::new(bridge, secret);
         if ask["closing"] == true {
-            self.close("終了", CLOSE_LIMIT);
+            self.close("アプリの終了", CLOSE_LIMIT);
             return line.follow(json!({"closed": true}));
         }
         let Some(boot) = Boot::read(ask) else {
