@@ -144,7 +144,16 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
     if method != "GET" && shell.is_leaving() && !path.starts_with("/api/alive") {
         return json_error(503, "stopping", "日報複合ツールは終わるところです。");
     }
-    if shell.view != crate::shell::View::Window {
+    let window = shell.view == crate::shell::View::Window;
+    // --- Rust に切り替えた業務は、ここで答える(docs/Rust移行台帳.md) ---
+    if tool.id == crate::inspection::ID {
+        match shell.inspection.answer(bridge, &shell.inspection_secret, window, request) {
+            Some(Ok(reply)) => return rebuild(reply, |k, _| !window || !k.eq_ignore_ascii_case("content-security-policy")),
+            Some(Err(reason)) => return json_error(503, "python_down", &reason),
+            None => {}
+        }
+    }
+    if !window {
         let headers: Vec<_> = request
             .headers()
             .iter()

@@ -112,6 +112,7 @@ struct State {
 
 type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<Reply>>>>;
 type Hook = Mutex<Option<Box<dyn Fn() + Send + Sync>>>;
+type AskHook = Mutex<Option<Box<dyn Fn(Option<Value>) + Send + Sync>>>;
 
 /// いちど動いた Python を、次のツールでは最初に試す(Store 版の代役を何度も試さない)
 static PREFERRED: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
@@ -130,6 +131,8 @@ pub struct Bridge {
     on_lost: Hook,
     /// 「確認なしで全部を閉じて」(管理者以外停止。入口の Python だけが言う)
     on_remote_stop: Hook,
+    /// Python が「受け持ってください」と言った(`Some`)・Python が替わった(`None`)
+    on_ask: AskHook,
     /// 待ちの締め切りを測る時計(試験は止まっていた時間を差し込める時計を渡す)
     clock: SharedClock,
     /// 1行目を待つ上限(`FIRST_WORD_LIMIT`。試験は短くする)
@@ -163,6 +166,7 @@ impl Bridge {
             on_quit: Mutex::new(None),
             on_lost: Mutex::new(None),
             on_remote_stop: Mutex::new(None),
+            on_ask: Mutex::new(None),
             clock,
             first_word_limit,
         })
@@ -185,6 +189,21 @@ impl Bridge {
     /// 「確認なしで全部を閉じて」(`remote_stop`。管理者以外停止)と言われたときに呼ぶもの
     pub fn set_on_remote_stop(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.on_remote_stop.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// 業務の一部を exe が受け持つツールの、始まりの知らせ(`inspection.rs`)。**別のスレッドで動かすのは呼ばれた側**
+    pub fn set_on_ask(&self, f: impl Fn(Option<Value>) + Send + Sync + 'static) {
+        *self.on_ask.lock().unwrap() = Some(Box::new(f));
+    }
+
+    pub fn shell_log(&self, text: &str) {
+        crate::places::shell_log_for(&self.spec, text);
+    }
+
+    fn asked(&self, given: Option<Value>) {
+        if let Some(f) = self.on_ask.lock().unwrap().as_ref() {
+            f(given);
+        }
     }
 
     /// 受け付けていた Python が、言われもせずに居なくなったときに呼ぶもの
@@ -471,7 +490,11 @@ impl Bridge {
 
     fn on_event(&self, event: &str, head: &Value) {
         match event {
-            "started" => self.set_phase(Phase::Started, None),
+            "started" => {
+                self.asked(None);
+                self.set_phase(Phase::Started, None);
+            }
+            "ask" => self.asked(Some(head.clone())),
             "fatal" => {
                 let text = |key: &str| head.get(key).and_then(Value::as_str).unwrap_or("").to_string();
                 self.set_phase(

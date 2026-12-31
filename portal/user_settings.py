@@ -35,6 +35,10 @@ THEMES = ("light", "dark")
 KEY_FIRST_CONTACT_MIN = "first_contact_min"
 FIRST_CONTACT_MIN_DEFAULT = 5
 FIRST_CONTACT_MIN_RANGE = (1, 60)
+#: exe(Rust)に切り替えた業務を、Python の処理に戻すツール。各ツールの Python が起動のときに読む
+KEY_PYTHON_TOOLS = "python_tools"
+#: 切り替えてあるツールと、その中身(`docs/Rust移行台帳.md`)
+RUST_TOOLS = {"inspection": "点検表を探す・一覧・設定・配布設定"}
 
 
 def path() -> Path:
@@ -126,6 +130,12 @@ def first_contact_min() -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         return FIRST_CONTACT_MIN_DEFAULT
     return value
+
+
+def python_tools() -> list:
+    """Python の処理に戻してあるツール。"""
+    value = get(KEY_PYTHON_TOOLS)
+    return [t for t in RUST_TOOLS if t in value] if isinstance(value, list) else []
 
 
 def save(key: str, value: Any) -> None:

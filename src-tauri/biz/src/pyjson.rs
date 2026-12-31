@@ -35,6 +35,8 @@ fn string(s: &str, out: &mut String) {
 struct Style {
     indent: Option<usize>,
     sort: bool,
+    /// 区切りの空白を入れない(Flask の応答)
+    tight: bool,
 }
 
 fn write(v: &J, st: &Style, depth: usize, out: &mut String) {
@@ -44,7 +46,7 @@ fn write(v: &J, st: &Style, depth: usize, out: &mut String) {
             out.push_str(&" ".repeat(n * d));
         }
     };
-    let comma = if st.indent.is_some() { "," } else { ", " };
+    let comma = if st.indent.is_some() || st.tight { "," } else { ", " };
     match v {
         J::Null => out.push_str("null"),
         J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -76,7 +78,7 @@ fn write(v: &J, st: &Style, depth: usize, out: &mut String) {
                 }
                 line(depth + 1, out);
                 string(k, out);
-                out.push_str(": ");
+                out.push_str(if st.tight { ":" } else { ": " });
                 write(x, st, depth + 1, out);
             }
             line(depth, out);
@@ -92,13 +94,18 @@ fn dump(v: &J, st: Style) -> String {
 }
 
 pub fn dumps(v: &J) -> String {
-    dump(v, Style { indent: None, sort: false })
+    dump(v, Style { indent: None, sort: false, tight: false })
 }
 pub fn dumps_sorted(v: &J) -> String {
-    dump(v, Style { indent: None, sort: true })
+    dump(v, Style { indent: None, sort: true, tight: false })
 }
 pub fn dumps_indent(v: &J, indent: usize) -> String {
-    dump(v, Style { indent: Some(indent), sort: false })
+    dump(v, Style { indent: Some(indent), sort: false, tight: false })
+}
+
+/// Flask の `jsonify` と同じ本文(鍵は字の順・空白なし・終わりに改行)
+pub fn jsonify(v: &J) -> String {
+    dump(v, Style { indent: None, sort: true, tight: true }) + "\n"
 }
 
 /// Python の `str(値)`(JSON から読んだ値)

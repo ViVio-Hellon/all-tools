@@ -285,6 +285,7 @@ function paint(body, options = {}) {
   // 打ちかけ(入力中)は上書きしない
   const waitBox = $("first-contact-min");
   if (waitBox && document.activeElement !== waitBox) waitBox.value = String(body.first_contact_min || 5);
+  paintEngines();
   const box = $("lockbox");
   box.dataset.open = body.admin ? "1" : "0";
   $("lock-state").textContent = body.admin ? "🔓 鍵が開いています" : "🔒 鍵が掛かっています";
@@ -322,6 +323,31 @@ function chips(ids) {
     wrap.append(chip);
   }
   return wrap;
+}
+
+/** 処理の切り替え: ツールごとに「新しい処理」「前の処理」の2つ。いまの方を押した形にする */
+function paintEngines() {
+  $("engine-rows").replaceChildren(...(view.engines || []).map((tool) => {
+    const row = document.createElement("div");
+    row.className = "btnrow";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", `${tool.title}の処理`);
+    const name = document.createElement("span");
+    name.textContent = `${tool.title}(${tool.what})`;
+    row.append(name);
+    for (const [label, python] of [["新しい処理(exe)", false], ["前の処理(Python)", true]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.dataset.admin = "";
+      button.dataset.engine = `${tool.id}:${python ? "python" : "exe"}`;
+      button.setAttribute("aria-pressed", String(tool.python === python));
+      button.textContent = label;
+      button.addEventListener("click", () => write("/api/settings/engine", { tool: tool.id, python }));
+      row.append(button);
+    }
+    return row;
+  }));
 }
 
 function paintMe() {

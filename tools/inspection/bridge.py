@@ -348,6 +348,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     options = {"demo": os.environ.get("INSPECTION_DEMO", "") == "1"}
     try:
         start_app.run_environment_checks(bridge=True)
+        from app import follower                  # 部品(Flask)があると確かめてから
+        follower.set_teller(writer.event)          # 探す・一覧・設定は exe(Rust)に受け持ってもらう
         return start_app.start_bridge(
             token=os.environ.get("INSPECTION_TOKEN", ""), options=options,
             server_factory=lambda token, opts: make_server_class()(token, opts, writer, reader))

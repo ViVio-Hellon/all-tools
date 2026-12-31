@@ -36,14 +36,18 @@ class InspectionBusiness:
             self.cfg.excel.backend = "dummy"
             forced_root = ensure_demo_folder(str(app_config.local_dir("work")))
             self.log.info("模擬モード: 見本フォルダ %s を使用します", forced_root)
+        from app import follower
+        # 設定・一覧を exe(Rust)が受け持つか(`app/follower.py`)。そのときはどちらも写しを見るだけ
+        self.follower = follower.Follower(self) if follower.wanted() else None
         self.settings = SettingsService(
-            self.cfg, SettingsRepository(str(app_config.local_dir("data")), str(app_config.local_dir("backup"))),
+            self.cfg, follower.FollowRepository() if self.follower else
+            SettingsRepository(str(app_config.local_dir("data")), str(app_config.local_dir("backup"))),
             get_logger("app.settings"), forced_root_folder=forced_root)
         from app.services.admin_password import AdminPassword
         from app.services.distribution import Distribution
         self.admin = AdminPassword(self.settings, get_logger("app.admin"))
         self.distribution = Distribution(self.settings, self.admin, get_logger("app.distribution"))
-        self.inspection = InspectionService(
+        self.inspection = follower.FollowInspection() if self.follower else InspectionService(
             self.cfg, self.settings, get_logger("app.inspection"),
             cache_path=os.path.join(str(app_config.local_dir("data")), "inventory_cache.json"))
         self.registry = process_tracking.registry(logger=get_logger("app.excel"))
@@ -74,13 +78,18 @@ class InspectionBusiness:
         _prune_old_dirs(os.path.join(str(app_config.local_dir("work")), "excel_jobs"), 86400)
         # 配布設定(アプリ直下の `配布設定/`)があれば、**一覧より先に**読む ──
         # 点検表フォルダが入っているので、読む前に探すと既定の場所を見る
-        if not self.demo:
-            self.distribution.apply_on_start()
-        # ログの保存先(配布設定で入ったかもしれないので、そのあと)と古いログの片付け
-        self.apply_log_settings()
+        if self.follower:
+            self.follower.start()                 # 配布設定・ログの保存先・前回の一覧・検索は exe が始める
+        else:
+            if not self.demo:
+                self.distribution.apply_on_start()
+            # ログの保存先(配布設定で入ったかもしれないので、そのあと)と古いログの片付け
+            self.apply_log_settings()
         removed_logs = logging_utils.prune()
         if removed_logs:
             self.log.info("保存日数を過ぎたログを %d 件削除しました", len(removed_logs))
+        if self.follower:
+            return
         # 前回の一覧を先に出し、確認は裏で続ける(起動を待たせない)
         self.inspection.load_cache()
         self.inspection.start_scan("起動時")

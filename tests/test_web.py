@@ -346,6 +346,35 @@ class FirstContactTests(Base):
                 self.assertEqual(user_settings.first_contact_min(), 5)
 
 
+class EngineTests(Base):
+    """処理の切り替え: exe に移した業務を、ツールごとに Python の処理へ戻す(次に開いたときから)。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        user_settings.update({user_settings.KEY_PYTHON_TOOLS: None})
+        self.addCleanup(user_settings.update, {user_settings.KEY_PYTHON_TOOLS: None})
+
+    def test_鍵を開けて戻し_また新しい処理にする(self) -> None:
+        ask = {"tool": "inspection", "python": True}
+        self.assertEqual(self.post("/api/settings/engine", ask).status_code, 403)
+        self.assertEqual(user_settings.python_tools(), [])
+        self.unlock()
+        res = self.post("/api/settings/engine", ask).get_json()
+        self.assertEqual([(t["id"], t["python"]) for t in res["engines"]], [("inspection", True)])
+        self.assertIn("次に開いたときから", res["message"])
+        self.assertEqual(user_settings.get("python_tools"), ["inspection"])      # 点検表の Python が読む名前
+        self.post("/api/settings/engine", {**ask, "python": False})
+        self.assertIsNone(user_settings.get("python_tools"))
+
+    def test_切り替えていないツールと形の違う値は断る(self) -> None:
+        self.unlock()
+        for ask in ({"tool": "nippou", "python": True}, {"tool": "inspection", "python": "1"}, {}):
+            with self.subTest(ask=ask):
+                self.assertEqual(self.post("/api/settings/engine", ask).status_code, 400)
+        user_settings.update({user_settings.KEY_PYTHON_TOOLS: "inspection"})       # 手で壊れた値
+        self.assertEqual(user_settings.python_tools(), [])
+
+
 class AccessGuideTests(Base):
     def test_大設定にアクセス権限の早見表が出る(self) -> None:
         html = self.get("/", token=False).get_data(as_text=True)

@@ -43,11 +43,8 @@ def get_logs():
     return jsonify(_state())
 
 
-@bp.post("/api/settings/logs")
-def update_logs():
-    biz = business()
-    body = request.get_json(silent=True) or {}
-    before = logging_utils.status()
+def _wanted(body):
+    """保存する値。**書けないフォルダ・範囲の外は断る**(保存しない)。"""
     updates = {}
     if body.get("reset_log_dir"):
         updates[logging_utils.KEY_DIR] = None
@@ -71,9 +68,27 @@ def update_logs():
         updates[logging_utils.KEY_KEEP_DAYS] = days
     if not updates:
         raise ApiError(400, "NOTHING_TO_SAVE", "変える項目がありません。")
-    biz.settings.put_many(updates)
+    return updates
+
+
+@bp.post("/api/settings/logs")
+def update_logs():
+    """設定ファイルの持ち主が exe のときは、確かめる(`check`)→ exe が保存 → 反映(`saved`)の2回に分けて来る。"""
+    from app import follower
+
+    biz = business()
+    step = follower.step() if biz.follower else ""
+    body = request.get_json(silent=True) or {}
+    if step == "saved":
+        before_dir = body.get("before_dir")
+    else:
+        before_dir = logging_utils.status()["dir"]
+        updates = _wanted(body)
+        if step == "check":
+            return jsonify({"before_dir": before_dir, "updates": updates})
+        biz.settings.put_many(updates)
     after = biz.apply_log_settings()
-    event_log.record("settings.logs", event_log.INFO, before_dir=before["dir"], after_dir=after["dir"],
+    event_log.record("settings.logs", event_log.INFO, before_dir=before_dir, after_dir=after["dir"],
                      keep_days=after["keep_days"], requested=after["requested"] or "(既定)")
     return jsonify(_state(message="ログの設定を保存しました。"))
 

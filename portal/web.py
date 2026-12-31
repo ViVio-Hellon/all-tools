@@ -548,6 +548,28 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False, view: str =
                         **_settings_view(catalog)})
 
     # ------------------------------------------------------------------
+    # 処理の切り替え(exe に移した業務を、ツールごとに Python の処理へ戻す。次に開いたときから効く)
+    # ------------------------------------------------------------------
+    @app.post("/api/settings/engine")
+    def change_engine():                          # noqa: ANN202
+        refused = need_admin()
+        if refused:
+            return refused
+        from . import user_settings
+
+        body = request.get_json(silent=True) or {}
+        tool = next((t for t in catalog.tools if t.id == body.get("tool") and t.id in user_settings.RUST_TOOLS), None)
+        if tool is None or not isinstance(body.get("python"), bool):
+            return _error("bad_value", "ツールと、どちらの処理で動かすかを選んでください", 400)
+        chosen = [t for t in user_settings.python_tools() if t != tool.id] + ([tool.id] if body["python"] else [])
+        user_settings.update({user_settings.KEY_PYTHON_TOOLS: chosen or None})
+        log.info("処理の切り替え: %s を %s で動かします", tool.id, "Python" if body["python"] else "exe")
+        label = "前の処理(Python)" if body["python"] else "新しい処理(exe)"
+        return jsonify({"ok": True,
+                        "message": f"{tool.title}を{label}で動かします(日報複合ツールを次に開いたときから)",
+                        **_settings_view(catalog)})
+
+    # ------------------------------------------------------------------
     # 共有の DB の置き場所
     # ------------------------------------------------------------------
     @app.post("/api/settings/location")
@@ -1106,6 +1128,9 @@ def _settings_view(catalog) -> dict:
         "theme_default": user_settings.theme_default(),
         "first_contact_min": user_settings.first_contact_min(),
         "first_contact_range": list(user_settings.FIRST_CONTACT_MIN_RANGE),
+        "engines": [{"id": t.id, "title": t.title, "what": user_settings.RUST_TOOLS[t.id],
+                     "python": t.id in user_settings.python_tools()}
+                    for t in catalog.tools if t.id in user_settings.RUST_TOOLS],
         "decision": decision.to_dict(catalog),
         "admin": admin_password.session.peek(),
         # この端末の設定ファイルを読めない理由(読めないあいだは書かない。空なら読めている)

@@ -2,7 +2,7 @@
 # 起動・停止・状態(連携契約 v1)、各ツールの Python(bridge.py)との通り道、要求の振り分け(窓・Axum)
 [package]
 name = "alltools-core"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 publish = false
 
@@ -16,6 +16,8 @@ name = "alltools-headless"
 path = "src/bin/alltools_headless.rs"
 
 [dependencies]
+# 切り替えた業務の処理(docs/Rust移行台帳.md)
+alltools-biz = { path = "../biz" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # 日報の集計CSV を裏で作り直して比べる(--csv-check)。正式に書くのは日報の Python だけ
 nippou-core = { path = "../../crates/nippou-core" }

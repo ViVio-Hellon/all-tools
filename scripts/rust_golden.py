@@ -45,6 +45,7 @@ for _name in [n for n in os.environ if n.startswith(("NIPPOU_", "ALLTOOLS_", "CA
 os.environ["LOCALAPPDATA"] = os.environ["XDG_DATA_HOME"] = str(WORK / "local")
 os.environ["NIPPOU_LOCAL_DIR"] = str(WORK / "local" / "nippou")
 sys.path.insert(0, str(ROOT / "tools" / "nippou"))
+os.environ["INSPECTION_LOCAL_DIR"] = str(WORK / "local" / "inspection")
 
 
 def load(name: str, *parts: str):
@@ -834,8 +835,75 @@ def screens(rng, many):
 
 
 # ==================================================================
+# 点1 点検表: 名前の決め方・設定ファイル・読めなかったフォルダを前の一覧から残す
+# ==================================================================
+def inspection(rng, many):
+    # 日報にも `app` があるので、読み込む間だけ点検表のフォルダを先に見る
+    aside = {n: sys.modules.pop(n) for n in list(sys.modules) if n.split(".")[0] in ("app", "core")}
+    with mock.patch.object(sys, "path", [str(ROOT / "tools" / "inspection"), *sys.path]):
+        from app.services import inspection_service as sv
+        from app.services import settings_service as st
+    for n in [n for n in sys.modules if n.split(".")[0] in ("app", "core")]:
+        del sys.modules[n]
+    sys.modules.update(aside)
+
+    parts = ["梱包", "Line A", "ßtraße", "SS", "ﾗｲﾝB", "İx", "日常 点検", "Ａ", "a_b", ""]
+    names = []
+    for _ in range(3000 if many else 150):
+        cat, sub_ = rng.choice(parts), rng.choice(parts)
+        head = rng.choice([f"{cat}_{sub_}_", f"{cat}_{sub_}_".upper(), f"{cat}_{sub_}_".lower(), f" {cat}_{sub_}_", f"{cat}_", ""])
+        base, need = head + rng.choice(["コンベア", " x ", "", "v1.2", "_"]), rng.random() < .7
+        names.append([cat, sub_, base, need, sv.display_name(cat, sub_, base, need), sv.make_item_id(cat, sub_, base)])
+
+    confs = []
+    texts = [None, "", "[]", "{", "{}", '{"extensions": ["XLSX", ".Xls", "xlsm"], "root_folder": null}',
+             '{"extensions": [".DOC", " ", 5], "require_name_prefix": 0, "root_folder": 12}', '{"extensions": [], "require_name_prefix": ""}',
+             '{"extensions": "xls", "root_folder": "//s/k//a/../b/"}', "\ufeff{\"root_folder\": \"x\"}"]
+    for text in texts:
+        path = fresh("conf") / "c.json"
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        cfg = st.load_inspection_config(path)
+        confs.append([text, cfg.root_folder, cfg.extensions, cfg.require_name_prefix, bool(cfg.load_error), st.normalize_folder(cfg.root_folder)])
+
+    def item(root, cat, sub_, name):
+        return sv.InspectionItem(id=sv.make_item_id(cat, sub_, name), name=name, file_name=name, category=cat, subcategory=sub_,
+                                 path="/".join([root, cat, sub_, name]), ext="xlsx", size=rng.randint(0, 9), modified=rng.random() * 1e9)
+
+    def listing(root):
+        inv = sv.Inventory(root=root, root_exists=True, scanned_at=rng.random() * 1e9, scan_ms=rng.randint(0, 99))
+        for c in sorted(rng.sample(["b", "A", "ß", "c"], rng.randint(0, 3)), key=sv._sort_key):
+            cat = sv.Category(c)
+            for u in sorted(rng.sample(["x", "Y", "z"], rng.randint(1, 3)), key=sv._sort_key):
+                got = sv.SubCategory(u)
+                for n in sorted(rng.sample(["1.xlsx", "あ.xlsx", "B.xlsx", "ß.xlsx", "a.xlsx"], rng.randint(0, 4)), key=sv._sort_key):
+                    got.items.append(item(root, c, u, n))
+                if rng.random() < .3 or not got.items:
+                    got.unmatched.append(sv.UnmatchedFile("他.xls", f"{c}_{u}_"))
+                inv.total_files += len(got.items) + len(got.unmatched)
+                inv.listed_files += len(got.items)
+                cat.subcategories.append(got)
+            inv.categories.append(cat)
+        return inv
+
+    def whole(inv):
+        return {**sv.inventory_to_cache(inv), "unreadable": inv.unreadable, "kept": inv.kept, "notice": inv.notice}
+
+    keeps = []
+    for _ in range(2000 if many else 50):
+        old, new = listing(rng.choice(["/r", "/r/", "/r", "/q"])), listing("/r")
+        old.root_exists = rng.random() < .95
+        spots = ["/r/b", "/r/A", "/r/A/x", "/r/b/z", "/r/ß/Y", "/r//c/x", "/r/A/Y/a.xlsx", "/r/b/x/1.xlsx"] + ["/r"] * (rng.random() < .2)
+        new.errors = [{"path": p, "message": "読めない"} for p in rng.sample(spots, rng.randint(0, 5))]
+        if rng.random() < .15:
+            new = sv.Inventory(root="/r", root_exists=False, scanned_at=5.5, errors=new.errors, unreadable=rng.random() < .6)
+        keeps.append([whole(old), whole(new), whole(sv.keep_unread(new, old)), sv.keep_unread(new, old).to_dict()])
+    return {"names": names, "confs": confs, "keeps": keeps}
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
-         "土5_設定.json": settings, "土7_画面.json": screens}
+         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection}
 
 
 def text_of(data) -> str:

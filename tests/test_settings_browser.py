@@ -92,6 +92,17 @@ class LocationTests(SettingsCase):
         self.assertEqual(page.input_value("#loc-folder"), "")
         self.assertIn("(環境変数の場所)", page.inner_text("#loc-state"))
 
+    def test_点検表を前の処理に戻し_押した方が選ばれた形になる(self) -> None:
+        page = self.open_settings()
+        old, new = '[data-engine="inspection:python"]', '[data-engine="inspection:exe"]'
+        self.assertEqual(page.get_attribute(new, "aria-pressed"), "true")
+        self.assertEqual(page.get_attribute(old, "aria-disabled"), "true", "鍵が掛かっている")
+        self.unlock_in_page(page)
+        page.click(old)
+        page.wait_for_selector(old + '[aria-pressed="true"]')
+        page.click(new)
+        page.wait_for_selector(new + '[aria-pressed="true"]')
+
     def test_反映していない置き場所があれば配布設定を書き出さない(self) -> None:
         page = self.open_settings()
         self.unlock_in_page(page)
