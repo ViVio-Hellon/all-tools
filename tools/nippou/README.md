@@ -13323,3 +13323,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 集計が明細より古い日は、Python の計算で作り直したものとも違うので「比べていない」にする(部品のせいにしない)。
 - 停止の名前は、保存した時点のもの(`packing_stop_detail`)を直ごとに渡す。
 - 試験: `tests/test_csv_check.py`・入口 `tests/test_exe_csv_check.py`(本物の exe)。
+
+## 日ごとの集計CSV を Rust が作る (v4.56.0)
+
+- `reporting/csv_rust.py`。`csv_export.write_daily_set` が、残してある集計(画面とグラフが読むもの)を `ALLTOOLS_EXE` の
+  `--csv-day` へ渡し、返ったバイト列(3本と説明2つ)をそのまま置く。置く所・書けないときの例外は前と同じ。
+- 作れないとき(exe から起こしていない・答えが返らない・形を断られた)は前の作り方で書く。exe が動かなければ10分は頼まない。
+- 設定 `csv_maker`(既定 `rust`。`python` で前の作り方)。`services/csv_check` の裏での照合は続ける。
+- 試験: `tests/test_csv_rust.py`・入口 `tests/test_exe_csv_check.py`(本物の exe。前の作り方とフォルダごと比べる)。

@@ -1411,6 +1411,30 @@ export function start() {
     });
   }
 
+  // ---- 日ごとの集計CSVを作る方(v4.56.0)。管理者モードだけ ----
+  for (const btn of document.querySelectorAll("#csv-maker-choices [data-csv-maker]")) {
+    btn.addEventListener("click", async () => {
+      const box = document.getElementById("csv-maker-note");
+      try {
+        const body = await api.post("/api/settings/csv-maker", { maker: btn.dataset.csvMaker });
+        for (const b of document.querySelectorAll("#csv-maker-choices [data-csv-maker]")) {
+          const on = b.dataset.csvMaker === body.maker;
+          b.classList.toggle("btn--primary", on);
+          if (on) document.getElementById("csv-maker-now").textContent = b.textContent;
+        }
+        document.getElementById("csv-maker-why")?.remove();
+        toast(body.message, body.remembered === false ? "warn" : "ok");
+        if (box) box.hidden = true;
+      } catch (err) {
+        if (box) {
+          box.hidden = false;
+          box.textContent = err.message;
+          box.className = "msg msg--error";
+        }
+      }
+    });
+  }
+
   // ---- 集計CSVを裏で比べるか(v4.55.0)。管理者モードだけ ----
   for (const btn of document.querySelectorAll("#csv-check-choices [data-csv-check]")) {
     btn.addEventListener("click", async () => {

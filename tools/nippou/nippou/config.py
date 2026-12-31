@@ -185,8 +185,12 @@ KEY_TIME_SPLIT_FACTORS = "time_split_factors"
 # GW計算の記録の形式(v4.44.1。`services/gw_record`)。"csv"(既定)/ "jsonl" / "both"。変えるのは管理者モードだけ
 KEY_GW_RECORD_FORMAT = "gw_record_format"
 
-# 集計CSVを、裏で Rust の部品でも作って比べるか(v4.55.0。`services/csv_check`)。既定は比べる。
-# 正式に書くのはいつも Python の方で、切っても出力は変わらない。変えるのは管理者モードだけ
+# 日ごとの集計CSV を作る方(v4.56.0。`reporting/csv_rust`)。"rust"(既定)/ "python"(前の作り方)。
+# どちらも1バイトまで同じものを書く。変えるのは管理者モードだけ
+KEY_CSV_MAKER = "csv_maker"
+
+# 書いた集計CSVを、裏で明細から計算し直して比べるか(v4.55.0。`services/csv_check`)。既定は比べる。
+# 切っても出力は変わらない。変えるのは管理者モードだけ
 KEY_CSV_CHECK = "csv_check_enabled"
 
 # CSV と印刷用HTMLの書き出し先。**どこに出たのか分からない**という

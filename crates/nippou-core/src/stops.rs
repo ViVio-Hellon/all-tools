@@ -35,6 +35,19 @@ impl Kind {
         }
     }
 
+    /// 溜めた名前から戻す。知らない名前は `None`
+    pub fn from_name(name: &str) -> Option<Kind> {
+        [
+            Kind::Management,
+            Kind::Sudden,
+            Kind::Handling,
+            Kind::Other,
+            Kind::Uncounted,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    }
+
     /// CSV と画面に出す名前
     pub fn label(self) -> &'static str {
         match self {

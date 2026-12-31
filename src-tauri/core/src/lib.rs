@@ -14,6 +14,7 @@ pub mod cli;
 pub mod config;
 pub mod control;
 pub mod csv_check;
+pub mod csv_day;
 pub mod instance;
 pub mod logs;
 pub mod pages;

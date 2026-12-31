@@ -21,6 +21,11 @@ use nippou_core::sheet::{Detail, Page};
 use serde_json::{json, Value};
 
 pub fn run() -> i32 {
+    answer(make)
+}
+
+/// 標準入力を渡して答えを標準出力へ返す。できなければ理由と 1
+pub(crate) fn answer(make: fn(&[u8]) -> Result<Value, &'static str>) -> i32 {
     let mut raw = Vec::new();
     let answer = match std::io::stdin().lock().read_to_end(&mut raw) {
         Ok(_) => make(&raw),
@@ -62,11 +67,11 @@ fn make(raw: &[u8]) -> Result<Value, &'static str> {
     }))
 }
 
-fn text(value: &Value) -> Result<String, &'static str> {
+pub(crate) fn text(value: &Value) -> Result<String, &'static str> {
     value.as_str().map(String::from).ok_or("字の欄に字が入っていません")
 }
 
-fn number(value: &Value) -> Result<u32, &'static str> {
+pub(crate) fn number(value: &Value) -> Result<u32, &'static str> {
     value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("ページか行の番号が違います")
 }
 

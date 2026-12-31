@@ -333,11 +333,34 @@
       <div class="msg" id="gw-record-note" hidden style="margin-top:var(--sp-2)"></div>
     </div>
 
+    {# ---- 日ごとの集計CSVを作る方(v4.56.0。`reporting/csv_rust`)。変えるのは管理者モード ---- #}
+    <div class="card" id="csv-maker-setting">
+      <div class="card__head">
+        <h2>集計CSVの作り方</h2>
+        <span class="lead">日ごとの集計CSV 3本を、どちらで作るか</span>
+      </div>
+      <div class="btn-row" id="csv-maker-choices">
+        <span class="lead">いま: <b id="csv-maker-now">{{ "前の作り方(Python)" if csv_maker.chosen == "python" else "新しい作り方(Rust)" }}</b></span>
+        <button class="btn btn--sm{% if csv_maker.chosen == 'rust' %} btn--primary{% endif %}" type="button" data-csv-maker="rust"
+                {% if not admin %}disabled title="上の鍵を開けると変えられます"{% endif %}>新しい作り方(Rust)</button>
+        <button class="btn btn--sm{% if csv_maker.chosen == 'python' %} btn--primary{% endif %}" type="button" data-csv-maker="python"
+                {% if not admin %}disabled title="上の鍵を開けると変えられます"{% endif %}>前の作り方(Python)</button>
+      </div>
+      {% if csv_maker.why %}
+      <p class="msg msg--warn" id="csv-maker-why">最後の集計CSVは、前の作り方(Python)で書きました: {{ csv_maker.why }}</p>
+      {% endif %}
+      <p class="lead" style="margin-top:var(--sp-2)">
+        どちらで作っても、列・ファイル名・置き場所・中身は同じです。新しい作り方で作れなかったときは、自動で前の作り方で書きます。
+        困ったことがあれば「前の作り方」に戻してください(次に書くときから変わります)。
+      </p>
+      <div class="msg" id="csv-maker-note" hidden style="margin-top:var(--sp-2)"></div>
+    </div>
+
     {# ---- 集計CSVを裏で比べる(v4.55.0。`services/csv_check`)。変えるのは管理者モード ---- #}
     <div class="card" id="csv-check-setting">
       <div class="card__head">
-        <h2>集計CSVの照合(新しい作り方の確かめ)</h2>
-        <span class="lead">集計CSVを新しい作り方(Rust)へ替える前に、同じになるかを裏で確かめます</span>
+        <h2>集計CSVの照合</h2>
+        <span class="lead">書いた集計CSVが、明細から計算し直したものと同じかを裏で確かめます</span>
       </div>
       <div class="btn-row" id="csv-check-choices">
         <span class="lead">いま: <b id="csv-check-now">{{ "比べる" if csv_check.enabled else "比べない" }}</b></span>
@@ -351,7 +374,7 @@
         {% if csv_check.last %}<span class="lead">(最後に比べたのは {{ csv_check.last }})</span>{% endif %}
       </p>
       {% if csv_check.ready %}
-      <div class="msg msg--ok" id="csv-check-ready">{{ csv_check.enough }}日分以上を比べて、違いは0件です。新しい作り方へ切り替える候補です。</div>
+      <div class="msg msg--ok" id="csv-check-ready">{{ csv_check.enough }}日分以上を比べて、違いは0件です。</div>
       {% endif %}
       {% if csv_check.recent %}
       <ul id="csv-check-recent">
@@ -365,8 +388,8 @@
       <p class="lead" id="csv-check-off">いまは比べていません(<b>日報複合ツール.exe</b> から開いたときだけ比べます)。</p>
       {% endif %}
       <p class="lead" style="margin-top:var(--sp-2)">
-        この PC が日ごとの集計CSV 3本を書いたあと、裏で同じ3本をもう一度作って、1文字も違わないかを見ます。
-        <b>使う集計CSVは、いままでどおりの方だけ</b>です。比べるのに失敗しても、入力・保存・集計CSVには影響しません。
+        この PC が日ごとの集計CSV 3本を書いたあと、裏で同じ3本を明細からもう一度作って、1文字も違わないかを見ます。
+        <b>使う集計CSVは、書いた方だけ</b>です。比べるのに失敗しても、入力・保存・集計CSVには影響しません。
         結果は <code>{{ csv_check.path }}</code> に残します(ファイル名・行・列の名前だけ。作業者名などの中身は書きません)。
       </p>
       <div class="msg" id="csv-check-note" hidden style="margin-top:var(--sp-2)"></div>

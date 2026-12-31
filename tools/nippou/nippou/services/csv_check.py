@@ -1,8 +1,9 @@
-"""集計CSV を、裏で Rust の部品(nippou-core)でも作り、1バイトずつ比べる(v4.55.0)
+"""書いた集計CSV を、裏で**明細から計算し直した** Rust の部品(nippou-core)の答えと1バイトずつ比べる(v4.55.0)
 
-集計CSV を書く役を Python から Rust へ移す前に、**現場の本物の日報で同じになるか**を人に頼まず確かめる。
+集計CSV を作る役を Python から Rust へ移す前の確かめとして作った。移したあと(v4.56.0 `reporting/csv_rust`)も、
+集計(まだ Python が計算する)と部品の計算が同じかを見続ける。
 
-    1. 日報がいままでどおり3本の CSV を書く(**正式なのはこれだけ**)
+    1. 日報が3本の CSV を書く(**正式なのはこれだけ**)
     2. 書いた直後に、その日の明細を手元DB から写し取る(`note`。ここだけ書いた側の待ち時間に入る)
     3. 裏のスレッドが `日報複合ツール.exe --csv-check` に渡して3本を作らせ、書いた3本と比べる
     4. 「同じ / 違う / 比べていない」を手元の記録に1行足す
@@ -36,7 +37,7 @@ log = get_logger("services.csv_check")
 
 EXE_ENV = "ALLTOOLS_EXE"
 SAME, DIFFERENT, SKIPPED = "同じ", "違う", "比べていない"
-#: この日数を比べて違いが0件なら、切り替える候補
+#: この日数を比べて違いが0件なら、設定画面で「確かめ済み」と出す
 ENOUGH_DAYS = 20
 #: 続けて保存したとき、最後の1回だけを比べるための間(秒)
 SETTLE_SECONDS = 2.0
@@ -201,7 +202,7 @@ def _one(key: tuple[str, str], job: _Job) -> None:
                    "result": result, "why": why, "core": core, "app": _app_version(),
                    "diffs": diffs[:MAX_DIFFS], "count": len(diffs)})
     if not before["ready"] and status()["ready"]:
-        log.info("集計CSVの照合: %d日分以上で違いが0件。Rust へ切り替える候補です", ENOUGH_DAYS)
+        log.info("集計CSVの照合: %d日分以上で違いが0件です", ENOUGH_DAYS)
 
 
 class _Rewritten(Exception):

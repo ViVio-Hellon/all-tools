@@ -100,7 +100,7 @@ class CsvCheckTests(WebTestCase):
             csv_check._write_record({"at": "2026-08-01T00:00:00", "date": f"2026年8月{number}日", "line": LINE,
                                      "result": csv_check.SAME, "core": "1", "diffs": [], "count": 0})
         self.assertTrue(csv_check.status()["ready"])
-        self.assertIn("切り替える候補です", self.page())
+        self.assertIn("日分以上を比べて、違いは0件です", self.page())
         csv_check._write_record({"at": "", "date": DAY, "line": LINE, "result": csv_check.DIFFERENT, "core": "1",
                                  "diffs": [{"file": "f.csv", "row": 3, "column": "直"}], "count": 5})
         found = csv_check.status()

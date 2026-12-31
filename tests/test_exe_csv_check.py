@@ -35,15 +35,22 @@ class CsvCheckTests(unittest.TestCase):
         found = json.loads(done.stdout.splitlines()[-1])
         self.assertEqual((found["days"], found["differences"], found["skipped"]), (40, 0, 0), found)
         self.assertTrue(found["ready"])
+        # 新しい作り方(--csv-day)と前の作り方。3本と、年月ごとの説明2つ
+        self.assertEqual((found["by_rust"], found["unlike"]), (40, []), found)
+        self.assertGreater(found["files"], 120)
+        self.assertLess(found["made_in"], 5, "集計CSV を1日ぶん作るのに掛かった時間(秒)")
         record = Path(found["path"]).read_text(encoding="utf-8")
         for word in ("甲", "A000001", "休憩"):                     # 作業者・ロット・停止の名前は書かない
             self.assertNotIn(word, record)
 
     def test_何も開かず何も残さずに答える(self) -> None:
         env = {**os.environ, "ALLTOOLS_LOCAL_DIR": str(self.tmp / "local"), "LOCALAPPDATA": str(self.tmp)}
-        for given, code in (('{"date": "2026年8月1日", "line": "HVC", "stops": {}, "pages": []}', 0), ("壊れた形", 1), ("", 1)):
-            with self.subTest(given[:5]):
-                done = subprocess.run([_exe.find(), "--csv-check"], input=given.encode("utf-8"), capture_output=True,
+        for flag, given, code in (
+                ("--csv-check", '{"date": "2026年8月1日", "line": "HVC", "stops": {}, "pages": []}', 0),
+                ("--csv-check", "壊れた形", 1), ("--csv-check", "", 1),
+                ("--csv-day", '{"date": "2026年8月1日", "line": "HVC", "shifts": []}', 0), ("--csv-day", "", 1)):
+            with self.subTest(f"{flag} {given[:5]}"):
+                done = subprocess.run([_exe.find(), flag], input=given.encode("utf-8"), capture_output=True,
                                       timeout=60, env=env)
                 self.assertEqual(done.returncode, code)
                 self.assertEqual("error" in json.loads(done.stdout.decode("utf-8")), bool(code))

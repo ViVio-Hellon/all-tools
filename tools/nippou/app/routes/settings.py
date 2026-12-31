@@ -113,6 +113,8 @@ def index():
         gw_record_formats=_gw_record_formats(),
         # 集計CSVを裏で Rust の部品と比べた結果(v4.55.0)
         csv_check=_csv_check(),
+        # 日ごとの集計CSV を作る方(v4.56.0)
+        csv_maker=_csv_maker(),
         # 「ログ」の面の書いている先 = ログの出力パスの下の nippou(v4.44.4)
         log_write_dir=_log_write_dir(),
         paths=state["paths"],
@@ -675,6 +677,33 @@ def _gw_record_formats() -> dict:
 def _csv_check() -> dict:
     from nippou.services import csv_check
     return csv_check.status()
+
+
+def _csv_maker() -> dict:
+    from nippou.reporting import csv_rust
+    return csv_rust.status()
+
+
+@bp.post("/api/settings/csv-maker")
+def csv_maker_save():
+    """日ごとの集計CSV を作る方(v4.56.0)。**変えるのは管理者モードだけ。**"""
+    from nippou import user_settings
+    from nippou.config import KEY_CSV_MAKER
+    from nippou.reporting import csv_rust
+
+    ctx = work_context.get_context()
+    if not ctx.admin:
+        return jsonify(error_body("not_admin", "集計CSVの作り方は管理者モードでのみ変えられます")), 403
+    wanted = (request.get_json(silent=True) or {}).get("maker")
+    if wanted not in (csv_rust.RUST, csv_rust.PYTHON):
+        return jsonify(error_body("bad_value", "集計CSVの作り方を選んでください")), 400
+    remembered = user_settings.save(KEY_CSV_MAKER, wanted)
+    csv_rust.forget_failure()
+    log_button_click(f"csv_maker_{wanted}", line=ctx.line)
+    name = "新しい作り方(Rust)" if wanted == csv_rust.RUST else "前の作り方(Python)"
+    return jsonify({"maker": csv_rust.chosen(), "remembered": remembered,
+                    "message": (_not_remembered("集計CSVの作り方") if not remembered
+                                else f"集計CSVは、次に書くときから{name}で作ります")})
 
 
 @bp.post("/api/settings/csv-check")

@@ -57,6 +57,7 @@ Excelへ直接出力する案もあったが、追加ライブラリ(openpyxl等
 from __future__ import annotations
 
 import csv
+import io
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -668,12 +669,16 @@ def write_daily_set(repo: NippouRepository, report_date: str, line: str,
     同じなら触りません。日付が読めず年月のフォルダが決まらないときは、
     3本と同じフォルダに置きます。
     """
-    from . import csv_legend
+    from . import csv_legend, csv_rust
 
     paths = daily_output_paths(base_dir, report_date, line)
     folder = paths["aggregate"].parent
     parsed = parse_business_date(report_date)
     month_folder = folder.parent if parsed is not None else folder
+    # 中身は Rust が作る(v4.56.0)。頼めないとき・設定で戻したときは、下の前の作り方で書く
+    made = csv_rust.make(repo, report_date, line) if parsed is not None else None
+    if made is not None:
+        return _put_daily_set(paths, folder, month_folder, made)
     files = {
         "aggregate": (paths["aggregate"], write_daily_aggregate_csv(
             repo, report_date, line, paths["aggregate"])),
@@ -685,6 +690,26 @@ def write_daily_set(repo: NippouRepository, report_date: str, line: str,
     placed = csv_legend.ensure_month(
         month_folder, parsed.year if parsed else None,
         parsed.month if parsed else None)
+    return DailySet(files=files, folder=folder,
+                    legend=month_folder / csv_legend.FILENAME,
+                    guide=month_folder / csv_legend.GUIDE_FILENAME,
+                    placed=tuple(placed))
+
+
+def _put_daily_set(paths: dict[str, Path], folder: Path, month_folder: Path,
+                   made: dict[str, bytes]) -> DailySet:
+    """出来上がった中身を置く。**置く順・作るフォルダ・書けないときの例外は、前の作り方と同じ。**"""
+    from . import csv_legend
+
+    files = {}
+    for kind in ("aggregate", "detail", "stop"):
+        paths[kind].parent.mkdir(parents=True, exist_ok=True)
+        with open(paths[kind], "wb") as f:
+            f.write(made[kind])
+        rows = list(csv.reader(io.StringIO(made[kind].decode("utf-8-sig"), newline="")))
+        files[kind] = (paths[kind], len(rows) - 1)
+    placed = csv_legend.place_month(month_folder, made["legend"].decode("utf-8-sig"),
+                                    made["guide"].decode("utf-8-sig"))
     return DailySet(files=files, folder=folder,
                     legend=month_folder / csv_legend.FILENAME,
                     guide=month_folder / csv_legend.GUIDE_FILENAME,

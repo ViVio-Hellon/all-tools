@@ -430,10 +430,15 @@ def ensure_month(folder: Path, year: int | None = None,
     のがいちばん困るので。合っていれば触りません(更新日時も動かない)。
     書いたファイルを返します(空なら何も書いていない)。
     """
+    return place_month(folder, month_text(year, month), guide_text())
+
+
+def place_month(folder: Path, legend: str, guide: str) -> list[Path]:
+    """説明2つを、無い / 中身が違うときだけ置く。書いたファイルを返す。"""
     written: list[Path] = []
-    if ensure(folder, month_text(year, month)):
+    if ensure(folder, legend):
         written.append(folder / FILENAME)
-    if _ensure_file(folder / GUIDE_FILENAME, guide_text()):
+    if _ensure_file(folder / GUIDE_FILENAME, guide):
         written.append(folder / GUIDE_FILENAME)
     return written
 
