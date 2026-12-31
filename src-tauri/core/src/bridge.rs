@@ -117,6 +117,8 @@ type AskHook = Mutex<Option<Box<dyn Fn(Option<Value>) + Send + Sync>>>;
 /// いちど動いた Python を、次のツールでは最初に試す(Store 版の代役を何度も試さない)
 static PREFERRED: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
 
+type ClosingHook = Mutex<Option<Arc<dyn Fn(Duration) + Send + Sync>>>;
+
 pub struct Bridge {
     spec: Spec,
     token: String,
@@ -133,6 +135,7 @@ pub struct Bridge {
     on_remote_stop: Hook,
     /// Python が「受け持ってください」と言った(`Some`)・Python が替わった(`None`)
     on_ask: AskHook,
+    on_closing: ClosingHook,
     /// 待ちの締め切りを測る時計(試験は止まっていた時間を差し込める時計を渡す)
     clock: SharedClock,
     /// 1行目を待つ上限(`FIRST_WORD_LIMIT`。試験は短くする)
@@ -167,6 +170,7 @@ impl Bridge {
             on_lost: Mutex::new(None),
             on_remote_stop: Mutex::new(None),
             on_ask: Mutex::new(None),
+            on_closing: Mutex::new(None),
             clock,
             first_word_limit,
         })
@@ -194,6 +198,20 @@ impl Bridge {
     /// 業務の一部を exe が受け持つツールの、始まりの知らせ(`inspection.rs`)。**別のスレッドで動かすのは呼ばれた側**
     pub fn set_on_ask(&self, f: impl Fn(Option<Value>) + Send + Sync + 'static) {
         *self.on_ask.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Python の標準入力を閉じる**前に**呼ぶもの(待ってよい上限を渡す)
+    pub fn set_on_closing(&self, f: impl Fn(Duration) + Send + Sync + 'static) {
+        *self.on_closing.lock().unwrap() = Some(Arc::new(f));
+    }
+
+    /// 後始末を頼んでから、標準入力を閉じる(= もう要求は来ない)
+    fn close_stdin(&self, limit: Duration) {
+        let closing = self.on_closing.lock().unwrap().clone();
+        if let Some(f) = closing {
+            f(limit);
+        }
+        self.stdin.lock().unwrap().take();
     }
 
     pub fn shell_log(&self, text: &str) {
@@ -478,6 +496,7 @@ impl Bridge {
         // 終わった。待っている要求には「答えられない」を返す(送り手を捨てる)
         self.pending.lock().unwrap().clear();
         self.set_phase(Phase::Ended, None);
+        self.asked(None);
         if was_started && !said_quit {
             let tail = self.stderr_tail();
             let last: Vec<_> = tail.iter().rev().take(8).rev().cloned().collect();
@@ -652,7 +671,7 @@ impl Bridge {
     /// 標準入力を閉じて、**自分で終わるのを待つだけ**(止めない)。終わっていれば `true`。
     /// ふつうの `--stop` で使う(書き戻しの途中でも、最後まで済ませてもらう)
     pub fn close_gently(&self, limit: Duration) -> bool {
-        self.stdin.lock().unwrap().take();
+        self.close_stdin(limit);
         let mut deadline = self.deadline(limit);
         loop {
             match self.child.lock().unwrap().as_mut().map(|c| c.try_wait()) {
@@ -667,7 +686,7 @@ impl Bridge {
     }
 
     fn close_and_wait(&self, grace: Duration) {
-        self.stdin.lock().unwrap().take(); // 閉じる = 「もう要求は来ない」
+        self.close_stdin(grace);
         let mut child = self.child.lock().unwrap();
         if let Some(child) = child.as_mut() {
             // 書き戻しを済ませて自分で終わるのを待つ。**× で閉じている途中に蓋を閉じても、

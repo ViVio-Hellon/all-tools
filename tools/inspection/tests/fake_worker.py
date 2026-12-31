@@ -5,6 +5,7 @@ Windows / Excel が無い環境で、Python 側の通信処理(excel_service)を
 動作は指示の fake_* キーで切り替える。
 """
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -456,10 +457,12 @@ def preview_word_body(job, way="page", gone=""):
 
 def main():
     sweep_temp_files()
+    extra = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}    # Rust と比べる見本(指示に足せないとき)
     while True:
         job = read_job()
         if job is None:
             break
+        job.update(extra)
         if job.get("fake_job_unreadable") == "1":
             job = {"mode": job.get("mode", "")}
         mode = job.get("mode", "")

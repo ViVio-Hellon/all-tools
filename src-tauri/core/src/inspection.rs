@@ -1,8 +1,8 @@
 //! 点検表の業務(`alltools_biz::inspection`)と、画面・点検表の Python とのつなぎ目。
 //!
 //! ```text
-//! 画面 → relay → ここ(探す・一覧・設定・配布設定)→ 答え
-//!                  └ 変わるたびに写しを Python へ(プレビュー・印刷・ログのため)
+//! 画面 → relay → ここ(探す・一覧・設定・配布設定・プレビュー・印刷)→ 答え
+//!                  └ 変わるたびに写しを Python へ(画面の部品・ログ・終わってよいかの確かめのため)
 //! ```
 //!
 //! 受け持つのは、Python が「お願いします」(知らせ `ask`)と言ってきたときだけ。大設定で Python の
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use alltools_biz::inspection::list::Tell;
 use alltools_biz::inspection::out::{fresh_ref, with_request, Out, Refusal};
-use alltools_biz::inspection::{Ask, Boot, Business};
+use alltools_biz::inspection::{Ask, Boot, Business, Reply as Done};
 use alltools_biz::pyjson::jsonify;
 use axum::http::Request;
 use serde_json::{json, Map, Value};
@@ -30,6 +30,8 @@ const STEP: &str = "X-Alltools-Step";
 const LOGS: &str = "/api/settings/logs";
 /// 写し・記録を渡すのを待つ上限
 const TELL_LIMIT: Duration = Duration::from_secs(30);
+/// 終わる前に、いまの印刷1件が済むのを待つ上限
+const CLOSE_LIMIT: Duration = Duration::from_secs(60);
 const FRAME_ANCESTORS: &str = "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*";
 
 /// Python への内側の口
@@ -77,12 +79,19 @@ impl Tell for Line {
 #[derive(Default)]
 pub struct Front {
     now: Mutex<Option<(Arc<Business>, Arc<AtomicBool>)>>,
+    /// 閉じるのは1つずつ(前の代の Excel を閉じ終えてから、次の代を始める)
+    closing: Mutex<()>,
 }
 
 impl Front {
-    /// Python からの「お願いします」。設定を読み、配布設定・前回の一覧・検索を始める
+    /// Python からの「お願いします」。設定を読み、配布設定・前回の一覧・検索を始める。
+    /// `closing` なら、終わる前の後始末(記録を書ける Python が居るうちに、Excel を閉じる)
     pub fn begin(&self, bridge: &Arc<Bridge>, secret: &str, ask: &Value) {
         let line = Line { bridge: bridge.clone(), secret: secret.into(), alive: Arc::new(AtomicBool::new(true)) };
+        if ask["closing"] == true {
+            self.close("終了", CLOSE_LIMIT);
+            return line.follow(json!({"closed": true}));
+        }
         let Some(boot) = Boot::read(ask) else {
             return line.follow(json!({"first": true, "problem": "exe と点検表の版が合いません。一式を入れ直してください"}));
         };
@@ -91,18 +100,31 @@ impl Front {
             boot,
             Out::new(move |r| record.send("/api/inner/record", &r)),
             Box::new(line.clone()),
-            move |s| settings.follow(json!({"settings": s})),
+            move |note| settings.follow(note),
         ));
         self.forget();
+        let _one = self.closing.lock().unwrap();
         *self.now.lock().unwrap() = Some((business.clone(), line.alive.clone()));
         let problem = business.start().err().map(|r| format!("{} {}", r.message, r.detail.unwrap_or_default()));
         line.follow(json!({"first": true, "problem": problem}));
     }
 
+    /// 印刷を止め、Excel を閉じる。Python の標準入力を閉じる**前に**呼ぶ
+    pub fn close(&self, reason: &str, limit: Duration) {
+        let _one = self.closing.lock().unwrap();
+        let business = self.now.lock().unwrap().as_ref().map(|(b, _)| b.clone());
+        if let Some(business) = business {
+            business.close(reason, limit);
+        }
+    }
+
     /// Python が終わった・起こし直した。次の「お願いします」まで受け持たない
     pub fn forget(&self) {
-        if let Some((_, alive)) = self.now.lock().unwrap().take() {
+        let _one = self.closing.lock().unwrap();
+        let gone = self.now.lock().unwrap().take();
+        if let Some((business, alive)) = gone {
             alive.store(false, Ordering::SeqCst);
+            business.close("点検表の処理が終わった", Duration::from_secs(5));
         }
     }
 
@@ -136,16 +158,20 @@ impl Front {
             _ => Map::new(),
         };
         let reference = fresh_ref();
-        let (status, text) = with_request(&reference, head("x-screen-id"), || {
-            match business.answer(&Ask { method, path, query: &query, body }) {
-                Ok(v) => (200, jsonify(&v)),
-                Err(r) => {
-                    refused(&business, method, path, &r);
-                    (r.status, jsonify(&error_body(&r, &reference)))
+        let screen = head("x-screen-id");
+        let done = with_request(&reference, screen, || {
+            business.answer(&Ask { method, path, query: &query, screen, body }).inspect_err(|r| {
+                // 画面がすぐ次を頼んでいて、失敗ではないものは残さない
+                if r.code != "SUPERSEDED" {
+                    refused(&business, method, path, r);
                 }
-            }
+            })
         });
-        Some(Ok(reply(status, &reference, text)))
+        Some(Ok(match done {
+            Ok(Done::Json(status, v)) => reply(status, &reference, jsonify(&v)),
+            Ok(Done::File { data, mime, name }) => file_reply(&reference, data, &mime, name.as_deref()),
+            Err(r) => reply(r.status, &reference, jsonify(&error_body(&r, &reference))),
+        }))
     }
 }
 
@@ -177,10 +203,14 @@ fn save_logs(business: &Business, bridge: &Arc<Bridge>, secret: &str, request: &
 
 /// 断ったことを残す(操作の名前は `/api/settings/logs` → `settings.logs`)
 fn refused(business: &Business, method: &str, path: &str, r: &Refusal) {
-    let op = path.trim_start_matches("/api/").replace('/', ".");
+    let op = path.trim_start_matches("/api/").split("/image/").next().unwrap_or("").split("/pdf/").next().unwrap_or("").replace('/', ".");
     let result = if r.status >= 500 { "ng" } else { "refused" };
-    business.out.event(&op, result, json!({"code": r.code, "message": r.message, "detail": r.detail.as_deref().unwrap_or(""),
-                                           "status": r.status, "method": method, "path": path}));
+    let mut fields = json!({"code": r.code, "message": r.message, "detail": r.detail.as_deref().unwrap_or(""),
+                            "status": r.status, "method": method, "path": path});
+    if let (Some(o), Some(more)) = (fields.as_object_mut(), &r.context) {
+        o.extend(more.as_ref().clone());
+    }
+    business.out.event(&op, result, fields);
 }
 
 fn error_body(r: &Refusal, reference: &str) -> Value {
@@ -194,15 +224,32 @@ fn error_body(r: &Refusal, reference: &str) -> Value {
 
 /// 見出しは `app/__init__.py` の `_headers` と同じ
 fn reply(status: u16, reference: &str, text: String) -> Reply {
-    let headers = [
-        ("Content-Type", "application/json"),
+    let headers = heads(reference, "application/json").into_iter()
+        .chain([("Cache-Control", "no-store"), ("Pragma", "no-cache"), ("Expires", "0")]);
+    Reply { status, headers: headers.map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: text.into_bytes() }
+}
+
+/// 絵・PDF。名前(鍵)は中身が変われば変わるので、控えてよい。
+/// PDF は**画面の中に出す**(ダウンロードにしない)。名前の日本語は `filename*`(RFC 5987)
+fn file_reply(reference: &str, data: Vec<u8>, mime: &str, name: Option<&str>) -> Reply {
+    // 字で書かれた形には文字の種類を添える(Flask と同じ)
+    let typed = if mime.starts_with("text/") || mime.ends_with("+xml") { format!("{mime}; charset=utf-8") } else { mime.into() };
+    let mut headers: Vec<(String, String)> = heads(reference, &typed).into_iter().chain([("Cache-Control", "private, max-age=86400")])
+        .map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    if let Some(name) = name {
+        let quoted: String = format!("{name}.pdf").bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"_.-~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        headers.push(("Content-Disposition".into(), format!("inline; filename=\"preview.pdf\"; filename*=UTF-8''{quoted}")));
+    }
+    Reply { status: 200, headers, body: data }
+}
+
+fn heads<'a>(reference: &'a str, mime: &'a str) -> [(&'a str, &'a str); 5] {
+    [
+        ("Content-Type", mime),
         ("X-Content-Type-Options", "nosniff"),
         ("Content-Security-Policy", FRAME_ANCESTORS),
         ("Referrer-Policy", "no-referrer"),
         ("X-Request-Ref", reference),
-        ("Cache-Control", "no-store"),
-        ("Pragma", "no-cache"),
-        ("Expires", "0"),
-    ];
-    Reply { status, headers: headers.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(), body: text.into_bytes() }
+    ]
 }

@@ -1,4 +1,4 @@
-"""点検表の「探す・一覧・設定・配布設定」(台帳の 点1)を、本物の exe で Rust と Python の両方に答えさせて比べる
+"""点検表の「探す・一覧・設定・配布設定」(台帳の 点1)と「プレビュー・印刷」(点2)を、本物の exe で Rust と Python の両方に答えさせて比べる
 
     同じ中身のフォルダ・同じ順の操作 → 応答の本文、設定ファイル、控え、配布設定、出来事の記録が同じ
     (時刻・問い合わせ番号・置き場所の名前だけ、そろえてから比べる)
@@ -25,7 +25,7 @@ PASSWORD = "試験-いま"
 NEXT = "試験-つぎ"
 #: 動かすたびに変わる値(応答・記録・ファイル)
 MOVING = {"ref", "scanned_at", "started_at", "scan_ms", "elapsed_ms", "applied_at", "created_at", "at", "ts", "pid",
-          "admin_password", "related_ref"}
+          "admin_password", "related_ref", "generated_at", "finished_at", "job", "job_id"}
 
 
 def sheets(folder: Path) -> None:
@@ -45,7 +45,7 @@ class InspectionTests(_exe.ExeCase):
     maxDiff = None
 
     # ---- 1台ぶん ------------------------------------------------------
-    def open(self, name: str, python: bool, before=None) -> None:
+    def open(self, name: str, python: bool, before=None, backend: str = "dummy") -> None:
         """手元の領域・点検表フォルダ・配布設定を分けて、1台を起こす。"""
         self.place = self.dir / name
         self.sheets = self.place / "点検表"
@@ -58,7 +58,7 @@ class InspectionTests(_exe.ExeCase):
         portal.write_text(json.dumps({"python_tools": ["inspection"] if python else []}), encoding="utf-8")
         config = json.loads((TOOL / "config" / "inspection.json").read_text(encoding="utf-8"))
         config["root_folder"] = str(self.sheets)
-        config["excel"]["backend"] = "dummy"
+        config["excel"]["backend"] = backend
         (self.place / "inspection.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         if before:
             before()
@@ -266,20 +266,136 @@ class InspectionTests(_exe.ExeCase):
             self.assertEqual(self.ask("POST", "/api/%73ettings", {"theme": "dark"})[0], 200 if tools else 503)
         self.close()
 
-    def test_写しで動くPythonがプレビューできて_内側の口は外から使えない(self) -> None:
+    def test_内側の口は外から使えない(self) -> None:
         self.open("r", False)
         inventory = json.loads(self.ask("GET", "/api/inventory?wait=5")[2])["inventory"]
         self.settled()
         item = inventory["categories"][-1]["subcategories"][0]["items"][0]
-        status, _, raw = self.ask("POST", "/api/preview", {"id": item["id"]})
-        self.assertEqual(status, 200, raw.decode("utf-8"))
         for path in ("follow", "record"):
             status, _, _ = self.ask("POST", f"/api/inner/{path}", {"settings": {"values": {}, "load_error": ""}})
             self.assertEqual(status, 404)
-        # 道の字を変えて Python に届いても、設定は書かない
-        self.assertEqual(self.ask("POST", "/api/%73ettings", {"theme": "dark"})[0], 503)
+        # 道の字を変えて Python に届いても、設定は書かない・Excel も印刷も動かさない(持ち主は1つ)
+        for path, body in (("%73ettings", {"theme": "dark"}), ("%70review", {"id": item["id"]}),
+                           ("%70rint", {"ids": [item["id"]]}), ("excel/%77arm", {})):
+            status, _, raw = self.ask("POST", "/api/" + path, body)
+            self.assertEqual((status, json.loads(raw)["error"]["code"]), (503, "NOT_OWNER"), path)
         self.assertEqual(json.loads(self.ask("GET", "/api/settings")[2])["settings"]["theme"], "default")
+        self.assertEqual(json.loads(self.ask("GET", "/api/print/status")[2])["job"]["state"], "idle")
         self.close()
+
+    # ---- プレビューと印刷(点2)----------------------------------------
+    def print_steps(self) -> list:
+        out = []
+        inventory = json.loads(self.ask("GET", "/api/inventory?wait=5")[2])["inventory"]
+        self.settled()
+        items = {i["file_name"]: i for c in inventory["categories"] for sub in c["subcategories"] for i in sub["items"]}
+        book, book2 = items["梱包_日常点検_コンベア.xlsx"], items["梱包_日常点検_リフト.XLSM"]
+        word = items["梱包_月次_秤.v2.docx"]
+
+        def mark(value):
+            """控えの名前(道と日時から作る)は1台ごとに違う。"""
+            return json.loads(re.sub(r"\b[0-9a-f]{32}\b", "<鍵>", json.dumps(self.level(value), ensure_ascii=False)))
+
+        def do(name, method, path, body=None):
+            status, head, raw = self.ask(method, path, body)
+            value = json.loads(raw)
+            self.assertEqual(raw.decode("utf-8"), json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n", name)
+            out.append((name, status, head.get("content-type"), mark(value)))
+            return value
+
+        def finished(name):
+            end = time.monotonic() + 90
+            while json.loads(self.ask("GET", "/api/print/status")[2])["job"]["active"]:
+                self.assertLess(time.monotonic(), end, "印刷が終わらない")
+                time.sleep(0.05)
+            while not any(e["op"] == "print.end" for e in self.print_left()):    # 記録は、終わりの表示のすぐあと
+                self.assertLess(time.monotonic(), end, "印刷の記録が出ない")
+                time.sleep(0.05)
+            do(name, "GET", "/api/print/status")
+
+        do("印刷の前", "GET", "/api/print/status")
+        do("プリンター", "GET", "/api/printer")
+        do("選んでいない", "POST", "/api/preview", {"id": " "})
+        do("一覧に無い", "POST", "/api/preview", {"id": "無い"})
+        for name, body in (("Excel", {"id": book["id"]}), ("Excel もう一度", {"id": book["id"]}),
+                           ("Excel 作り直す", {"id": book["id"], "force": 1}), ("Word", {"id": word["id"]}),
+                           ("Word を絵で", {"id": word["id"], "image": True})):
+            made = do(name, "POST", "/api/preview", body)
+            for key in ("image_url", "pdf_url"):
+                if made.get(key):
+                    status, head, raw = self.ask("GET", made[key])
+                    out.append((name, key, status, {k: head.get(k) for k in ("content-type", "content-disposition", "cache-control",
+                                                                            "content-length", "x-content-type-options")}, raw))
+        for path in ("image", "pdf"):
+            for key in ("0" * 32, "..", "x"):
+                do(f"無い控え {path} {key}", "GET", f"/api/preview/{path}/{key}")
+        for name, body in (("形が違う", {"ids": "x"}), ("空", {"ids": []}), ("一覧に無い", {"ids": [book["id"], "無い"]}),
+                           ("部数が違う", {"ids": [book["id"]], "copies": "x"}), ("本文が無い", None)):
+            do(f"印刷 {name}", "POST", "/api/print", body)
+        do("中止 動いていない", "POST", "/api/print/cancel", {})
+        status, _, raw = self.ask("POST", "/api/print", {"ids": [book["id"], word["id"], book2["id"]], "copies": "2"})
+        out.append(("印刷", status, json.loads(raw)["job"]["total"]))
+        finished("印刷のあと")
+        do("中止 終わったあと", "POST", "/api/print/cancel", {})
+        return out
+
+    def print_left(self) -> list:
+        """出来事の記録(先に起こしておくのは裏なので、順番だけ見ない)。"""
+        events = []
+        for path in sorted(self.place.rglob("inspection_events_*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                e = json.loads(line)
+                if e["op"].split(".")[0] in ("preview", "print", "excel", "word", "cleanup"):
+                    events.append(self.level(e))
+        return events
+
+    def both_print(self, backend: str) -> tuple:
+        found = []
+        for name, python in (("p", True), ("r", False)):
+            self.open(name, python, backend=backend)
+            steps = self.print_steps()
+            self.close()                                           # 終わるときの記録まで
+            found.append((steps, self.print_left()))
+        (want, want_left), (got, got_left) = found
+        self.assertEqual([w[0] for w in want], [g[0] for g in got])
+        for a, b in zip(want, got):
+            with self.subTest(a[0]):
+                self.assertEqual(a, b)
+        self.assertEqual(want_left, got_left)
+        return found[1]
+
+    def test_プレビューと印刷も同じ_模擬(self) -> None:
+        steps, left = self.both_print("dummy")
+        self.assertIn("application/pdf", str(steps))
+        self.assertEqual([s[3]["job"]["succeeded"] for s in steps if s[0] == "印刷のあと"], [3])
+        self.assertTrue(any(e["op"] == "print.end" for e in left), left)
+
+    @unittest.skipUnless(os.name == "nt", "cscript は Windows だけ")
+    def test_プレビューと印刷も同じ_本物のcscript(self) -> None:
+        """Excel の無い PC(Actions)でも、本物の処理プログラムを起こす所から断りの文までが同じ。"""
+        steps, _ = self.both_print("vbscript")
+        self.assertIn("EXCEL_CREATE_FAILED", str(steps))
+
+    def test_印刷の途中で止めるとその1件で終える(self) -> None:
+        self.open("r", False)
+        inventory = json.loads(self.ask("GET", "/api/inventory?wait=5")[2])["inventory"]
+        self.settled()
+        ids = [i["id"] for c in inventory["categories"] for sub in c["subcategories"] for i in sub["items"]]
+        self.assertIsNone(json.loads(self.ask("GET", "/api/health")[2])["job"])
+        self.assertEqual(self.ask("POST", "/api/print", {"ids": ids})[0], 202)
+        # 印刷中だと Python の側も知っている(画面の帯・ふつうの停止は断る)
+        self.assertIn("印刷", str(json.loads(self.ask("GET", "/api/health")[2])["job"]))
+        code, text = self.call("--stop")
+        self.assertEqual(code, 3, text)
+        self.assertIn("印刷", text)
+        started = time.monotonic()
+        self.close()
+        self.assertLess(time.monotonic() - started, 30)
+        ends = [e for e in self.print_left() if e["op"] == "print.end"]
+        self.assertEqual(len(ends), 1, "印刷の結果を記録してから終わる")
+        self.assertIn(ends[0]["state"], ("cancelled", "done"))
+        texts = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.tool_local.rglob("inspection_2*.log"))
+        self.assertNotIn("Traceback", texts)
 
 
 if __name__ == "__main__":

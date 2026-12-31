@@ -1,11 +1,14 @@
-"""「点検表を探す・一覧・設定・配布設定」を日報複合ツールの exe(Rust)が受け持つときの、Python の側。
+"""点検表の業務(探す・一覧・設定・配布設定・プレビュー・印刷)を日報複合ツールの exe(Rust)が
+受け持つときの、Python の側。
 
-    exe  … 設定ファイル(`user_settings.json`)・一覧・控えの**ただ1つの持ち主**。画面の要求にも exe が答える
-           (`src-tauri/biz/src/inspection/`)
-    ここ … プレビュー・印刷・ログのために、変わるたびに exe から写しを受け取る。探さない・設定を書かない
+    exe  … 設定ファイル(`user_settings.json`)・一覧・控え・Excel と Word の**ただ1つの持ち主**。
+           画面の要求にも exe が答える(`src-tauri/biz/src/inspection/`)
+    ここ … 画面の部品・ログ・「終わってよいか」の答えのために、変わるたびに exe から写しを受け取る。
+           探さない・設定を書かない・Excel を起こさない
 
 始まり方: 起動の途中で `start()` が exe に「お願いします」(知らせ `ask`)と置き場所を渡し、exe が
 配布設定 → 控え → 検索の順に始めて、最初の写し(`first`)を渡すまで待つ。
+終わり方: 記録を書けるうちに、exe に印刷を止めて Excel を閉じてもらう(`close()`)。
 
 Python の処理に戻す: 日報複合ツールの大設定「処理の切り替え」(`python_tools`)。次に開いたときから、
 この入れ物は作られず、これまでどおり Python が全部を受け持つ。ブラウザ版の単体(`Start.vbs`)もそうなる。
@@ -35,6 +38,7 @@ HEADER = "X-Alltools-Inner"
 STEP_HEADER = "X-Alltools-Step"
 KEY_PYTHON_TOOLS = "python_tools"
 START_LIMIT_SEC = 120
+CLOSE_LIMIT_SEC = 130                       # exe が印刷(60秒まで)と Excel(50秒まで)を待つ分より長く
 
 log = get_logger("app.follower")
 bp = Blueprint("follower", __name__)
@@ -75,7 +79,7 @@ def wanted() -> bool:
     if not os.environ.get(ENV) or _teller is None:
         return False
     if python_chosen():
-        log.info("大設定の「処理の切り替え」により、探す・一覧・設定も Python の処理で動きます")
+        log.info("大設定の「処理の切り替え」により、探す・一覧・設定・プレビュー・印刷も Python の処理で動きます")
         return False
     return _shown_dir("data") is not None
 
@@ -115,6 +119,51 @@ class FollowRepository:
 
     def save(self, _data: Dict[str, Any]) -> None:
         raise ApiError(503, "NOT_OWNER", "設定は日報複合ツールの exe が受け持っています。画面を開き直してください。")
+
+
+def _not_owner(*_args: Any, **_kwargs: Any) -> Any:
+    raise ApiError(503, "NOT_OWNER", "この操作は日報複合ツールの exe が受け持っています。画面を開き直してください。")
+
+
+class FollowPreview:
+    """プレビューは exe が作る。ここに届いた要求(道の字を変えたものなど)は断る。"""
+
+    get_preview = get_image = get_pdf = staticmethod(_not_owner)
+
+
+class FollowExcel:
+    """exe が使っている Excel・Word の写し(`ExcelService` のうち、見る側だけ)。"""
+
+    backend_name = ""
+    activity: Optional[str] = None
+    tracked: list = []
+
+    warm_up = staticmethod(_not_owner)
+
+    def shutdown(self, _reason: str) -> None:
+        """閉じるのは exe(`Follower.close`)。"""
+
+    def entries(self) -> list:
+        return self.tracked
+
+
+class FollowPrinting:
+    """exe の印刷の進みの写し(`PrintService` のうち、見る側だけ)。"""
+
+    def __init__(self) -> None:
+        self.now: Dict[str, Any] = {"state": "idle", "active": False}
+        self.busy = False
+
+    start = cancel = staticmethod(_not_owner)
+
+    def status(self) -> Dict[str, Any]:
+        return self.now
+
+    def is_busy(self) -> bool:
+        return self.busy
+
+    def busy_labels(self) -> list:
+        return ["印刷"] if self.busy else []
 
 
 class FollowInspection:
@@ -160,20 +209,23 @@ class Follower:
     def __init__(self, business: Any) -> None:
         self.business = business
         self._first = threading.Event()
+        self._closed = threading.Event()
         self._problem = ""
         self._logs: Any = None
 
     # ---- 始める -----------------------------------------------------
     def places(self) -> Dict[str, Any]:
         from app.services import distribution
+        from app.services.excel_service import WORKER_VBS
         from app.services.settings_service import CONFIG_PATH
 
         biz = self.business
         folder = biz.distribution.dir
         whole = distribution.integrated_path(folder)
-        backup = _shown_dir("backup") or app_config.local_dir("backup")
+        backup, cache, runtime = (_shown_dir(n) or app_config.local_dir(n) for n in ("backup", "cache", "runtime"))
         return {
             "data_dir": str(_shown_dir("data")), "backup_dir": str(backup), "config": str(CONFIG_PATH),
+            "cache_dir": str(cache), "runtime_dir": str(runtime), "worker": str(WORKER_VBS),
             "forced_root": biz.settings.forced_root_folder, "demo": biz.demo, "admin_default": biz.admin.default,
             "distribution": {
                 "dir": str(folder), "integrated": str(whole) if whole else "",
@@ -188,7 +240,7 @@ class Follower:
         待つあいだに外枠が閉じたら False(起動の途中で「終了」を押したとき。待ち続けると、
         日報複合ツールがいつまでも終わらない)。
         """
-        log.info("探す・一覧・設定は exe(Rust)が受け持ちます")
+        log.info("探す・一覧・設定・プレビュー・印刷は exe(Rust)が受け持ちます")
         assert _teller is not None
         _teller("ask", **self.places())
         end = time.monotonic() + START_LIMIT_SEC
@@ -201,6 +253,25 @@ class Follower:
         if self._problem:
             raise RuntimeError(self._problem)
         return True
+
+    def close(self, gone: Callable[[], bool]) -> None:
+        """終わる前に、exe に印刷を止めて Excel を閉じてもらい、済むまで待つ。
+
+        exe が先に終わろうとしている(`gone`。標準入力が閉じた)なら、もう済んでいる。
+        """
+        if _teller is None or not self._first.is_set():
+            return
+        try:
+            _teller("ask", closing=True)
+        except OSError:
+            return
+        end = time.monotonic() + CLOSE_LIMIT_SEC
+        while not self._closed.wait(0.1):
+            if gone():
+                return
+            if time.monotonic() >= end:
+                log.warning("Excel を閉じ終えた知らせが届かないため、待たずに終わります")
+                return
 
     # ---- 写しを受け取る ----------------------------------------------
     def take(self, data: Dict[str, Any]) -> None:
@@ -216,6 +287,13 @@ class Follower:
             biz.inspection.take_inventory(data["inventory"])
         if "status" in data:
             biz.inspection.take_status(data["status"])
+        if "office" in data:
+            now = data["office"]
+            biz.excel.backend_name, biz.excel.activity = now["backend"], now["activity"]
+            biz.excel.tracked = now["tracked"]
+            biz.printing.now, biz.printing.busy = now["printing"], now["busy"]
+        if data.get("closed"):
+            self._closed.set()
         if data.get("first"):
             self._problem = str(data.get("problem") or "")
             self._first.set()

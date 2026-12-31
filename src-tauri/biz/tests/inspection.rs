@@ -9,7 +9,7 @@ use alltools_biz::inspection::list::Tell;
 use alltools_biz::inspection::out::Out;
 use alltools_biz::inspection::scan::{display_name, item_id, keep_unread, Inventory};
 use alltools_biz::inspection::settings::{normalize_folder, Settings};
-use alltools_biz::inspection::{conf, Ask, Boot, Business};
+use alltools_biz::inspection::{conf, Ask, Boot, Business, Reply};
 use common::*;
 use serde_json::{json, Map, Value as J};
 
@@ -78,7 +78,11 @@ fn business(root: &Temp) -> (Business, Arc<Mutex<Vec<J>>>) {
 
 fn post(b: &Business, path: &str, body: J) -> Result<J, (u16, String)> {
     let body = body.as_object().cloned().unwrap_or_else(Map::new);
-    b.answer(&Ask { method: "POST", path, query: &[], body }).map_err(|r| (r.status, r.code))
+    match b.answer(&Ask { method: "POST", path, query: &[], screen: "", body }) {
+        Ok(Reply::Json(_, v)) => Ok(v),
+        Ok(other) => panic!("JSON ではありません: {other:?}"),
+        Err(r) => Err((r.status, r.code)),
+    }
 }
 
 /// 読めないのを「設定が無い」と取り違えて、上書きしたり既定のパスワードで通したりしない

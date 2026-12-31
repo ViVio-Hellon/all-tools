@@ -13,6 +13,10 @@ doctest = false
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# 点検表を開いている人の名前(ANSI)を読む
+encoding_rs = "0.8"
+# プレビューの PNG
+flate2 = "1"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # bundled: SQLite を中に持つ(ラインPC に何も足さない)
@@ -23,3 +27,7 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1 = "0.10"
 sha2 = "0.10"
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+# 見本と比べる前に、実行のたびに変わる番号・時間を消す
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }

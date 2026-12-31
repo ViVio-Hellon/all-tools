@@ -20,15 +20,24 @@ pub struct Refusal {
     pub code: String,
     pub message: String,
     pub detail: Option<String>,
+    /// 画面には出さず、出来事の記録にだけ残すもの(対象の点検表・道など)
+    pub context: Option<Box<Fields>>,
 }
 
 impl Refusal {
     pub fn new(status: u16, code: &str, message: impl Into<String>) -> Self {
-        Self { status, code: code.into(), message: message.into(), detail: None }
+        Self { status, code: code.into(), message: message.into(), detail: None, context: None }
     }
 
     pub fn detail(mut self, text: impl Into<String>) -> Self {
         self.detail = Some(text.into()).filter(|t| !t.is_empty());
+        self
+    }
+
+    pub fn context(mut self, fields: J) -> Self {
+        if let J::Object(o) = fields {
+            self.context.get_or_insert_default().extend(o);
+        }
         self
     }
 
@@ -49,6 +58,11 @@ pub fn with_request<T>(reference: &str, screen: &str, work: impl FnOnce() -> T) 
     let done = work();
     NOW.with(|n| n.replace(before));
     done
+}
+
+/// いま答えている要求の番号(無ければ空)
+pub fn current_ref() -> String {
+    NOW.with(|n| n.borrow().0.clone())
 }
 
 /// 問い合わせ番号 `月日-時分-4文字`。同じ1分の中で同じ番号を2度出さない(元: `event_log.new_ref`)

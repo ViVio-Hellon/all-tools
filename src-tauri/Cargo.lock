@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "all-tools-desktop"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "alltools-core",
  "serde",
@@ -65,8 +65,11 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "encoding_rs",
+ "flate2",
  "hmac",
  "pbkdf2",
+ "regex",
  "rusqlite",
  "serde_json",
  "sha1",
@@ -76,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "alltools-core"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "alltools-biz",
  "axum",

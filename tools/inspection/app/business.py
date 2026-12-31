@@ -50,6 +50,11 @@ class InspectionBusiness:
         self.inspection = follower.FollowInspection() if self.follower else InspectionService(
             self.cfg, self.settings, get_logger("app.inspection"),
             cache_path=os.path.join(str(app_config.local_dir("data")), "inventory_cache.json"))
+        self.default_printer = default_printer
+        if self.follower:
+            self.excel = self.registry = follower.FollowExcel()
+            self.preview, self.printing = follower.FollowPreview(), follower.FollowPrinting()
+            return
         self.registry = process_tracking.registry(logger=get_logger("app.excel"))
         self.excel = ExcelService(self.cfg, get_logger("app.excel"), self.registry,
                                   str(app_config.local_dir("work")))
@@ -58,7 +63,6 @@ class InspectionBusiness:
                                       get_logger("app.preview"))
         self.printing = PrintService(self.inspection, self.excel, default_printer, get_logger("app.print"),
                                      max_copies=self.cfg.max_copies)
-        self.default_printer = default_printer
 
     @property
     def demo(self) -> bool:
@@ -71,9 +75,10 @@ class InspectionBusiness:
             self.log.warning("前回残っていた Excel 関連プロセスを %d 件終了しました", cleaned)
             event_log.record("cleanup", event_log.INFO, leftovers=cleaned,
                              message="前回残っていた Excel 関連プロセスを終了しました(前回は正しく終われていない)")
-        removed = self.preview_cache.prune()
-        if removed:
-            self.log.info("古いプレビュー画像を %d 件削除しました", removed)
+        if not self.follower:
+            removed = self.preview_cache.prune()
+            if removed:
+                self.log.info("古いプレビュー画像を %d 件削除しました", removed)
         # VER1.1.0 までの受け渡しファイルの残り(いまはファイルを使わない)
         _prune_old_dirs(os.path.join(str(app_config.local_dir("work")), "excel_jobs"), 86400)
         # 配布設定(アプリ直下の `配布設定/`)があれば、**一覧より先に**読む ──
@@ -96,6 +101,9 @@ class InspectionBusiness:
         self.inspection.start_scan("起動時")
 
     def on_shutdown(self, reason: str) -> None:
+        if self.follower:                         # 印刷を止めて Excel を閉じるのは exe(`Follower.close`)
+            self.log.info("業務を終了しました(%s)", reason)
+            return
         if self.printing.is_busy():
             self.log.warning("終了時に印刷中のため、いまの1件が終わったところで中止します")
             try:

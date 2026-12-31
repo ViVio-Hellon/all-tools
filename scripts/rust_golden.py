@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -24,6 +26,7 @@ import logging
 import logging.handlers
 import os
 import random
+import re
 import shutil
 import sqlite3
 import sys
@@ -837,15 +840,25 @@ def screens(rng, many):
 # ==================================================================
 # 点1 点検表: 名前の決め方・設定ファイル・読めなかったフォルダを前の一覧から残す
 # ==================================================================
+@contextlib.contextmanager
+def tool_modules(folder):
+    """日報にも `app` があるので、使う間だけそのツールのフォルダを先に見る。"""
+    def mine():
+        return [n for n in sys.modules if n.split(".")[0] in ("app", "core")]
+    aside = {n: sys.modules.pop(n) for n in mine()}
+    try:
+        with mock.patch.object(sys, "path", [str(ROOT / "tools" / folder), *sys.path]):
+            yield
+    finally:
+        for n in mine():
+            del sys.modules[n]
+        sys.modules.update(aside)
+
+
 def inspection(rng, many):
-    # 日報にも `app` があるので、読み込む間だけ点検表のフォルダを先に見る
-    aside = {n: sys.modules.pop(n) for n in list(sys.modules) if n.split(".")[0] in ("app", "core")}
-    with mock.patch.object(sys, "path", [str(ROOT / "tools" / "inspection"), *sys.path]):
+    with tool_modules("inspection"):
         from app.services import inspection_service as sv
         from app.services import settings_service as st
-    for n in [n for n in sys.modules if n.split(".")[0] in ("app", "core")]:
-        del sys.modules[n]
-    sys.modules.update(aside)
 
     parts = ["梱包", "Line A", "ßtraße", "SS", "ﾗｲﾝB", "İx", "日常 点検", "Ａ", "a_b", ""]
     names = []
@@ -902,8 +915,241 @@ def inspection(rng, many):
 
 
 # ==================================================================
+# 点2 点検表: プレビューと印刷。Excel・Word の代わりは `tools/inspection/tests/fake_worker.py`
+# ==================================================================
+FAKE_WORKER = ROOT / "tools" / "inspection" / "tests" / "fake_worker.py"
+OFFICE_TREE = ["梱包_日常_1号機.xlsx", "梱包_日常_fail.xls", "梱包_日常_手順.docx", "梱包_日常_一覧.doc", "梱包_日常_エラー.xlsm"]
+
+
+def office(rng, many):
+    with tool_modules("inspection"):
+        return _office(rng, many)
+
+
+def _office(rng, many):
+    from types import SimpleNamespace
+
+    from app.errors import ApiError
+    from app.repositories.preview_cache import PreviewCache
+    from app.services import excel_service as ex
+    from app.services import inspection_service as sv
+    from app.services import preview_service as pv
+    from app.services import print_service as pr
+    from app.services import settings_service as st
+    from core import event_log
+    from core.process_tracking import TrackedProcessRegistry
+
+    out = {}
+    codes = [*ex.ERROR_MESSAGES, "知らない"]
+    out["messages"] = [[c, ex.message_for(c), ex.message_for(c, "excel"), ex.message_for(c, "word")] for c in codes]
+    out["stages"] = [[s, ex.stage_label(s)] for s in [*ex.STAGE_LABELS, "知らない", ""]]
+    numbers = [f"0x{n:08X}" for n in ex._ERRNO_HINTS] + ["0x1CE", "1ce", " 0X1AD ", "0x5", "", "x", "0x", "462", "-2146827284", "0x800A03EC"]
+    out["errnos"] = [[n, ex.explain_errno(n)] for n in numbers]
+    paths = ["a.xlsx", "b/あ.DOC", "x.docm", "x.docx.xls", "doc", ".doc", "a.b/c", "x.DocX"]
+    out["kinds"] = [[p, ex.kind_of(p)] for p in paths]
+    out["labels"] = [[k, ex.app_label(k)] for k in ([], ["word"], ["excel"], ["excel", "word"], ["word", "word"])]
+
+    owners = []
+    names = ["Yamada", "現場 太郎", "a", "ﾔﾏﾀﾞ", " x ", "", "a\tb"]
+    for _ in range(2000 if many else 60):
+        name = rng.choice(names)
+        ansi = name.encode("cp932")
+        size = rng.choice([len(name), len(ansi), len(name), rng.randint(0, 20)])
+        data = bytes([size]) + ansi
+        data = (data + b" " * 60)[:rng.choice([53, 54, 55, 56])] if rng.random() < .8 else data
+        if rng.random() < .7:
+            data += bytes([rng.choice([size, len(name)]), 0]) + name.encode("utf-16-le")
+        data = data[:rng.choice([len(data), len(data), rng.randint(0, len(data))])]
+        owners.append([data.hex(), ex._owner_name(data)])
+    out["owners"] = owners
+
+    copies = [1, 0, -3, 2.5, 3.5, 100, 101, 1e300, "5", " 7 ", "1_0", "２", "x", "", None, True, "nan", "inf", "0.5", "1.5", [], 99.5]
+    out["copies"] = [[c, most, answer(pr.parse_copies, c, most)] for c in copies for most in (100, 5)]
+    out["pdf_ranges"] = [[a, b, ex.pdf_range_label(a, b)] for a in (0, 1, 5) for b in (0, 1, 3, 5, 9)]
+    out["dummy"] = [ex._dummy_svg("<点検&\"表'>"), ex._dummy_pdf().hex()]
+    values = [None, True, False, 0, 1, 5, 12.7, -4, 1e9, "30", " 40.9 ", "x", "", "nan", "inf", [], "printer", "Printer", "DUMMY", "vbscript"]
+    keys = ["backend", "disable_macros", "block_password_prompt", "preview_timeout_sec", "print_item_timeout_sec", "excel_exit_grace_sec",
+            "keep_alive_sec", "preview_appearance", "preview_scale", "preview_max_pixels", "preview_max_rows", "preview_max_cols",
+            "close_open_copy", "word_preview_pdf", "word_preview_max_pages"]
+    confs = [{}, {"excel": []}, {"print": 5}]
+    confs += [{"excel": {k: v}} for k in keys for v in values] + [{"print": {"max_copies": v}} for v in values]
+    out["confs"] = []
+    place = fresh("office") / "c.json"
+    for raw in confs:
+        place.write_text(json.dumps(raw), encoding="utf-8")
+        cfg = st.load_inspection_config(place)
+        e = cfg.excel
+        service = pv.PreviewService(cfg, None, SimpleNamespace(backend_name=e.backend), None, None)
+        out["confs"].append([raw, [e.backend, e.disable_macros, e.block_password_prompt, e.preview_timeout_sec, e.print_item_timeout_sec,
+                                   e.excel_exit_grace_sec, e.keep_alive_sec, e.preview_scale, cfg.max_copies, e.close_open_copy],
+                             [service._variant(k, p) for k in ("excel", "word") for p in (True, False)]])
+    out["keys"] = [[p, m, n, v, PreviewCache.make_key(p, m, n, v)] for p, m, n, v in
+                   [("/a/あ.xlsx", 1700000000123456789, 5, "x|1"), ("/a/../b.doc", 0, 0, ""), ("rel", 12, 34, "vbscript|screen|2.0")]]
+    if os.name != "nt":                                 # Windows では本物のクリップボードを読むので、見本と比べない
+        out["runs"] = office_runs(SimpleNamespace(**locals()))
+    return out
+
+
+def office_runs(m):
+    """1つの場面 = 指示に足すもの・設定・押した順。答え、記録、ログ、残った控えを見本にする。"""
+    png = "89504e470d0a1a0a00"
+    pdf = b"%PDF-1.7\nx\n%%EOF".hex()
+    one, bad, doc, old, err = range(5)
+    see, image, draw = lambda *i: ["preview", *i], lambda *i: ["image", *i], lambda *i: ["print", *i]
+    scenes = [
+        ["絵(グラフ経由)と控え", {"fake_png_hex": png}, {}, [see(one), see(one), ["force", one]]],
+        ["絵を取れない", {}, {}, [see(one)]],
+        ["コピーに失敗", {"fake_copy_fail": "1"}, {}, [see(one), draw(one)]],
+        ["Excel が無い", {"fake_no_excel": "1"}, {}, [see(one), draw(one, doc)]],
+        ["指示が届かない", {"fake_job_unreadable": "1"}, {}, [see(one), see(doc), draw(one)]],
+        ["途中で落ちる", {"fake_die_after": "1"}, {}, [see(one), see(old), draw(one, doc), draw(old)]],
+        ["入力が切れる", {"fake_stdin_eof": "1"}, {}, [draw(one, doc)]],
+        ["印刷いろいろ", {}, {}, [draw(one, bad, doc), draw(doc, old), draw(one, one)]],
+        ["2件目で止まる", {"fake_hang_at": "2"}, {"print_item_timeout_sec": 1}, [draw(one, old, doc)]],
+        ["残さない設定", {}, {"keep_alive_sec": 0}, [draw(one), draw(doc)]],
+        ["Word の PDF", {}, {}, [see(doc), see(doc), image(doc)]],
+        ["PDF のページ", {"fake_pages": "30", "fake_pdf_hex": pdf}, {"word_preview_max_pages": 20}, [see(old)]],
+        ["PDF にしない設定", {}, {"word_preview_pdf": False}, [see(doc)]],
+        ["PDF の形でない", {"fake_pdf": "bad"}, {}, [see(doc)]],
+        ["古い Word", {"fake_pdf": "none"}, {}, [see(doc)]],
+        ["Word が無い", {"fake_no_word": "1"}, {}, [see(doc), draw(one, doc)]],
+        ["Word で開けない", {"fake_word_open_fail": "1"}, {}, [see(doc), draw(doc, one)]],
+        ["Word が開く所で止まる", {"fake_word_hang": "open"}, {"preview_timeout_sec": 1, "print_item_timeout_sec": 1}, [see(doc), draw(doc)]],
+        ["Word が印刷で止まる", {"fake_word_hang": "print"}, {"print_item_timeout_sec": 1}, [draw(doc, one)]],
+        ["利用者の Word", {"fake_user_word": "1", "fake_shared_window": "1"}, {}, [see(doc), draw(doc, old)]],
+        ["利用者の文書", {"fake_user_doc": "1"}, {}, [draw(doc)]],
+        ["開いたまま", {"fake_open_here": "1,3"}, {}, [see(doc), draw(one, bad, doc)]],
+        ["開いたままを閉じない", {"fake_open_here": "1"}, {"close_open_copy": False}, [see(doc), draw(one)]],
+        ["ほかの人が開いている", {}, {}, [["owner", doc], ["owner", one], see(doc), draw(one, doc, bad)]],
+        ["無いファイル", {}, {}, [["delete", one], see(one), draw(one)]],
+        ["断り", {}, {}, [["preview", None], ["print"], ["print", None, one], ["copies", "x", one], ["copies", 250, one], ["cancel"]]],
+        ["中止", {}, {}, [["stop", one, doc]]],
+    ]
+    for gone in ("open", "pdf", "page", "print"):
+        for times in ("", ":twice"):
+            scenes.append([f"Word が {gone} で終わる{times}", {"fake_word_gone": gone + times}, {}, [see(doc), draw(doc, one)]])
+    return [[name, extra, conf, steps, run_scene(m, extra, conf, steps)] for name, extra, conf, steps in scenes]
+
+
+def run_scene(m, extra, conf, steps):
+    root = fresh("scene")
+    folder = root / "表" / "梱包" / "日常"
+    folder.mkdir(parents=True)
+    inv = m.sv.Inventory(root=str(root / "表"), root_exists=True, scanned_at=1.0)
+    sub_ = m.sv.SubCategory("日常")
+    for name in OFFICE_TREE:
+        path = folder / name
+        path.write_bytes(b"x")
+        base = m.sv.display_name("梱包", "日常", path.stem, True)
+        sub_.items.append(m.sv.InspectionItem(id=m.sv.make_item_id("梱包", "日常", name), name=base, file_name=name, category="梱包",
+                                              subcategory="日常", path=str(path), ext=path.suffix[1:], size=1, modified=1.0))
+    inv.categories.append(m.sv.Category("梱包", [sub_]))
+    items = sub_.items
+    said, logs = [], []
+
+    class Catch(logging.Handler):
+        def emit(self, r):
+            if r.levelno >= logging.INFO:
+                logs.append([r.name, r.levelname, r.getMessage()])
+
+    def logger(name):
+        got = logging.Logger(name)
+        got.addHandler(Catch())
+        return got
+
+    class Backend(m.ex.VbsExcelBackend):
+        def _command(self):
+            return [sys.executable, str(FAKE_WORKER), "session", json.dumps(extra)]
+
+    def record(op, result="info", *, ref="", why=None, **fields):
+        said.append([op, result, {k: v for k, v in fields.items() if k != "screen" and v is not None and v != ""}])
+        return ref
+
+    raw = {"preview_timeout_sec": 5, "print_item_timeout_sec": 5, "excel_exit_grace_sec": 1, **conf}
+    cfg = m.st.InspectionConfig(excel=m.st.ExcelConfig(backend="vbscript", **raw))
+    registry = m.TrackedProcessRegistry(str(root / "runtime" / "tracked_processes.json"), logger("app.excel"))
+    inspection_ = m.SimpleNamespace(get_item=lambda i: next((x for x in items if x.id == i), None))
+    results = []
+
+    def step(fn):
+        try:
+            return ["ok", fn()]
+        except m.ApiError as exc:
+            return ["断り", exc.status, exc.code, exc.message, exc.detail or "", {k: v for k, v in exc.context.items() if v is not None and v != ""}]
+
+    # 見本作りの間は記録を止めてある。ここだけは、記録も見本にする
+    before = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    try:
+        return _scene(m, steps, items, results, said, logs, root, step, record, Backend, cfg, registry, inspection_, logger)
+    finally:
+        logging.disable(before)
+
+
+def _scene(m, steps, items, results, said, logs, root, step, record, Backend, cfg, registry, inspection_, logger):
+    with mock.patch.object(m.event_log, "record", record), \
+            mock.patch.dict(os.environ, {"ISP_FAKE_TEMP": str(root / "temp")}):
+        excel = m.ex.ExcelService(cfg, logger("app.excel"), registry, str(root / "work"))
+        excel.backend = Backend(cfg, str(root / "work"), registry, logger("app.excel"))
+        excel.backend.printer_provider = lambda: "P1"
+        cache = m.PreviewCache(str(root / "cache"))
+        preview = m.pv.PreviewService(cfg, inspection_, excel, cache, logger("app.preview"))
+        printing = m.pr.PrintService(inspection_, excel, lambda: "P1", logger("app.print"), max_copies=100)
+        for what, *targets in steps:
+            ids = [items[t].id if isinstance(t, int) else "無い" for t in targets[what == "copies":] if t is None or isinstance(t, int)]
+            if what in ("preview", "force", "image"):
+                got = step(lambda: preview.get_preview(ids[0], force=what == "force", as_image=what == "image"))
+                if got[0] == "ok":
+                    data, mime = cache.read(got[1]["key"])
+                    got.append([hashlib.sha1(data).hexdigest(), mime])
+                results.append(got)
+            elif what in ("print", "copies", "stop"):
+                raw_copies = 2
+                if what == "copies":
+                    raw_copies = targets[0]
+                got = step(lambda: printing.start(ids, raw_copies, "s1"))
+                if got[0] == "ok":
+                    if what == "stop":
+                        printing.cancel()
+                    printing.wait_idle(60)
+                    got = ["ok", printing.status()]
+                results.append(got)
+            elif what == "cancel":
+                results.append(step(printing.cancel))
+            elif what == "owner":
+                item = Path(items[targets[0]].path)
+                (item.parent / ("~$" + (item.name[2:] if targets[0] == 2 else item.name))).write_bytes(owner_file("現場 太郎"))
+            elif what == "delete":
+                os.remove(items[targets[0]].path)
+        excel.shutdown("試験")
+        left = len(registry.entries())
+    return steady(no_place([results, said, sorted(logs) if any(s[0] == "stop" for s in steps) else logs, left], root))
+
+
+#: 実行のたびに変わるもの(時刻・番号・かかった時間)。Rust の試験(`biz/tests/office.rs`)も同じ決まりで消す
+CHANGING = ("started_at", "finished_at", "generated_at", "elapsed_ms", "job", "job_id", "ref")
+CHANGING_TEXT = [(r"\b[0-9a-f]{32}\b", "<鍵>"), (r"\b(job|pid)=[0-9a-f]+", r"\1=0"), (r"\b\d+ ?ms", "0ms"), (r"\b\d+\.\d秒", "0秒")]
+
+
+def steady(value):
+    if isinstance(value, dict):
+        return {k: (0 if k in CHANGING and v else steady(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [steady(v) for v in value]
+    if isinstance(value, str):
+        for pattern, to in CHANGING_TEXT:
+            value = re.sub(pattern, to, value)
+    return value
+
+
+def owner_file(name):
+    head = bytes([len(name)]) + name.encode("cp932")
+    return head.ljust(54, b" ") + bytes([len(name), 0]) + name.encode("utf-16-le")
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
-         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection}
+         "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office}
 
 
 def text_of(data) -> str:

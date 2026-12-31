@@ -291,6 +291,9 @@ def make_server_class():
 
         def stop(self) -> None:
             """終了してよいことを外枠へ知らせる。外枠が標準入力を閉じて終わる。"""
+            business = self.app.extensions.get("inspection") if self.app is not None else None
+            if business is not None and business.follower and not self._stop_requested:
+                business.follower.close(gone=lambda: self._stop_requested)
             with self._stop_lock:
                 if self._stop_requested:
                     return

@@ -187,6 +187,8 @@ impl Shell {
             let made = Bridge::new(spec, bridge::new_token());
             if tool.id == inspection::ID {
                 inspection_secret = secret.clone();
+                let front = inspection.clone();
+                made.set_on_closing(move |limit| front.close("日報複合ツールの終了・起こし直し", limit.min(Duration::from_secs(60))));
                 let (front, weak, secret) = (inspection.clone(), Arc::downgrade(&made), secret);
                 made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
                     // 知らせを読むスレッドを止めない(始める仕事は、この通り道を使う)
