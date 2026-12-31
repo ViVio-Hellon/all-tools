@@ -34,11 +34,13 @@ class NoticeShellTests(SettingsCase):
         conn.close()
         guide_store.reset()
         guide_store.first_seen(rule.parse([rule.FIRST_ROW]), datetime(2026, 11, 9, 6, 0))
-        real = guide_store.due_now
-        patcher = mock.patch.object(guide_store, "due_now",
-                                    side_effect=lambda *a, **kw: real(*a, **{**kw, "now": datetime(2026, 11, 9, 15, 1)}))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # 出す・押すの両方を同じ時計にする(押した記録は月ごとの CSV なので、片方だけ止めると月がずれる)
+        for name in ("due_now", "record"):
+            real = getattr(guide_store, name)
+            patcher = mock.patch.object(guide_store, name, side_effect=lambda *a, _real=real, **kw: _real(
+                *a, **{**kw, "now": datetime(2026, 11, 9, 15, 1)}))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_日報のタブが無いPCでも出て_名前を選んで押すまで閉じない(self) -> None:
         # この端末は看板だけ(日報のタブを出していない)
