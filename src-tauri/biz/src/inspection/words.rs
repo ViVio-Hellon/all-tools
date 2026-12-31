@@ -143,22 +143,60 @@ fn errno_hint(number: u32) -> Option<&'static str> {
 }
 
 /// 日本語 Windows の文字(CP932)を読む。読めない字があれば None
-fn ansi(raw: &[u8]) -> Option<String> {
+pub fn cp932(raw: &[u8]) -> Option<String> {
     let (text, _, bad) = encoding_rs::SHIFT_JIS.decode(raw);
     (!bad).then(|| text.into_owned())
 }
 
-/// 処理プログラムの標準エラー(その PC の文字)
-pub fn console_text(raw: &[u8]) -> String {
-    match std::str::from_utf8(raw) {
-        Ok(t) => t.into(),
-        Err(_) => encoding_rs::SHIFT_JIS.decode(raw).0.into_owned(),
+/// その PC の文字の決まりで読む(Python の `mbcs`・`oem`)。`strict` なら、読めない字があれば None
+#[cfg(windows)]
+fn local(raw: &[u8], page: u32, strict: bool) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, from_len: i32, to: *mut u16, to_len: i32) -> i32;
     }
+    const MB_ERR_INVALID_CHARS: u32 = 8;
+    if raw.is_empty() {
+        return Some(String::new());
+    }
+    let len = i32::try_from(raw.len()).ok()?;
+    // 1バイトが2つを超える UTF-16 になることは無い
+    let mut wide = vec![0u16; raw.len() * 2];
+    let flags = if strict { MB_ERR_INVALID_CHARS } else { 0 };
+    // SAFETY: どちらの長さも、渡した並びの実際の長さ
+    let made = unsafe { MultiByteToWideChar(page, flags, raw.as_ptr(), len, wide.as_mut_ptr(), wide.len() as i32) };
+    (made > 0).then(|| String::from_utf16_lossy(&wide[..made as usize]))
+}
+
+/// 所有者ファイルの名前(ANSI)の読み方。その PC の決まり → 日本語、の順に試す
+fn ansi(raw: &[u8]) -> Vec<String> {
+    #[cfg(windows)]
+    let first = local(raw, 0, true);
+    #[cfg(not(windows))]
+    let first = None;
+    first.into_iter().chain(cp932(raw)).collect()
+}
+
+/// 処理プログラムの標準エラー(その PC の黒い画面の文字)
+pub fn console_text(raw: &[u8]) -> String {
+    #[cfg(windows)]
+    if let Some(text) = local(raw, 1, false) {
+        return text;
+    }
+    String::from_utf8(raw.to_vec()).unwrap_or_else(|_| encoding_rs::SHIFT_JIS.decode(raw).0.into_owned())
+}
+
+/// 見えない字(書式の字・外字など。Python の `isprintable` が偽になるもの)
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || (crate::pynum::is_space(c) && c != ' ')
+        || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                       | '\u{2060}'..='\u{206f}' | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}')
 }
 
 fn printable(text: &str) -> Option<String> {
     let text = strip(text.trim_matches(['\0', ' ']));
-    (!text.is_empty() && !text.chars().any(|c| c.is_control() || (crate::pynum::is_space(c) && c != ' '))).then(|| text.into())
+    (!text.is_empty() && !text.chars().any(hidden)).then(|| text.into())
 }
 
 /// 所有者ファイル(`~$…`)の中身 → 開いている人の名前(Office のユーザー名)。
@@ -166,6 +204,11 @@ fn printable(text: &str) -> Option<String> {
 /// 先頭1バイトが名前の長さ、続けて ANSI の名前。54 バイト目のあたりに同じ名前の
 /// UTF-16 がある(Word・Excel で位置が1つ前後する)
 pub fn owner_name(data: &[u8]) -> Option<String> {
+    owner_name_by(data, ansi)
+}
+
+/// `read` は、ANSI の名前の読み方(先に試すものから)
+pub fn owner_name_by(data: &[u8], read: impl Fn(&[u8]) -> Vec<String>) -> Option<String> {
     let size = *data.first()? as usize;
     if data.len() < 2 || size == 0 {
         return None;
@@ -180,7 +223,7 @@ pub fn owner_name(data: &[u8]) -> Option<String> {
             return Some(name);
         }
     }
-    printable(&ansi(&data[1..data.len().min(1 + size)])?)
+    read(&data[1..data.len().min(1 + size)]).iter().find_map(|t| printable(t))
 }
 
 /// ほかの人(ほかの PC)が開いている点検表なら、その人の名前。開かれていなければ空。

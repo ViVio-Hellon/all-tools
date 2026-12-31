@@ -47,7 +47,7 @@ fn 文と部数と設定が全件同じ() {
         d.same(|| "呼び名".into(), m, &json!([m[0], app_label(list(&m[0]).iter().map(|k| kind(s(k))))]));
     }
     for m in list(&g["owners"]) {
-        d.same(|| format!("開いている人 {}", m[0]), &m[1], &json!(owner_name(&unhex(s(&m[0]))).unwrap_or_default()));
+        d.same(|| format!("開いている人 {}", m[0]), &m[1], &json!(owner_name_by(&unhex(s(&m[0])), |raw| cp932(raw).into_iter().collect()).unwrap_or_default()));
     }
     for m in list(&g["copies"]) {
         let raw = if m[0].is_object() { json!(float(&m[0])) } else { m[0].clone() };
