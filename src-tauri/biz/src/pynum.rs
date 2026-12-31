@@ -59,7 +59,7 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Float(v) => repr(*v),
             Value::Text(s) => s.clone(),
-            Value::Blob(b) => String::from_utf8_lossy(b).into_owned(),
+            Value::Blob(b) => bytes_repr(b),
         }
     }
 
@@ -79,6 +79,25 @@ impl Value {
     pub fn text_or_empty(&self) -> String {
         if self.truthy() { self.py_str() } else { String::new() }
     }
+}
+
+/// Python の `repr(bytes)`
+fn bytes_repr(b: &[u8]) -> String {
+    let quote = if b.contains(&b'\'') && !b.contains(&b'"') { '"' } else { '\'' };
+    let mut out = format!("b{quote}");
+    for &x in b {
+        match x {
+            b'\\' => out += "\\\\",
+            b'\t' => out += "\\t",
+            b'\n' => out += "\\n",
+            b'\r' => out += "\\r",
+            b' '..=b'~' if x as char == quote => out.extend(['\\', quote]),
+            b' '..=b'~' => out.push(x as char),
+            _ => out += &format!("\\x{x:02x}"),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// Python の `str.isspace` にあたる空白(Rust の `is_whitespace` に U+001C〜1F を足したもの)

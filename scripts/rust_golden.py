@@ -1957,9 +1957,90 @@ def heard():
 
 
 # ==================================================================
+# ==================================================================
+# 看1 看板: 状態の決まり・管理番号・出来事・注文できない日の案内
+# ==================================================================
+os.environ["KANBAN_CONFIG"] = str(WORK / "local" / "kanban" / "config.json")
+MARKS = ["", "〇", " 〇 ", "○", "×", "\u3000〇", "0"]
+FIELDS = ("want", "unwant", "ordered_at", "shipped", "confirmed_at", "permanent", "hold", "hold_at")
+
+
+def kanban_parts():
+    with mock.patch.object(sys, "path", [str(ROOT / "tools" / "kanban"), *sys.path]):
+        names = ("closed_day", "config", "keys", "domain.events", "domain.models", "domain.printing", "domain.state", "presenters.stats", "trace")
+        return SimpleNamespace(**{n.split(".")[-1]: importlib.import_module(f"kanban.{n}") for n in names})
+
+
+def kanban_rules(rng, many):
+    k = kanban_parts()
+    now = datetime(2026, 7, 14, 9, 5, 3)
+
+    def refused(fn, *args):
+        try:
+            return list(fn(*args).items())
+        except k.models.DomainError as exc:
+            return {"err": str(exc), "kind": type(exc).__name__}
+
+    def item(marks):
+        want, shipped, hold, permanent = marks
+        return k.models.KanbanItem("LVC", "1", want=want, unwant="〇", ordered_at="2026/7/1 8:00", shipped=shipped,
+                                   confirmed_at="x", permanent=permanent, hold=hold, hold_at="y")
+    items = []
+    for want in MARKS:
+        for shipped in MARKS:
+            for hold in MARKS:
+                it = item((want, shipped, hold, rng.choice(MARKS)))
+                moves = [refused(k.models.order_button_changes, it, False, now), refused(k.models.order_button_changes, it, True, now),
+                         refused(k.models.ship_button_changes, it, now), refused(k.models.hold_button_changes, it, now),
+                         refused(k.models.acknowledge_cancelled_shipping_changes, it), list(k.models.batch_reset_changes().items()),
+                         list(k.models.batch_ship_changes(it, now).items())]
+                done = [None if isinstance(m, dict) else [k.events.classify(it, dict(m)), [getattr(it.with_changes(dict(m)), f) for f in FIELDS]]
+                        for m in moves]
+                flags = [it.is_ordered, it.is_shipped, it.is_non_permanent, it.is_held, it.needs_shipping, it.is_cancelled_while_shipping,
+                         it.is_delivered_candidate]
+                row = {k.config.COL_WANT: want, k.config.COL_SHIPPED: shipped, k.config.COL_HOLD: hold}
+                items.append([[want, shipped, hold, it.permanent], flags, moves, done, k.state.active_labels(row),
+                              k.state.active_labels(row, with_color=True), k.state.is_active(row)])
+    changes = []
+    for _ in range(4000 if many else 200):
+        it = item([rng.choice(MARKS) for _ in range(4)])
+        given = [[f, rng.choice(MARKS)] for f in rng.sample(["want", "shipped", "hold"], rng.randint(0, 3))]
+        changes.append([[it.want, it.shipped, it.hold, it.permanent], given, k.events.classify(it, dict(given))])
+
+    times = ["", " ", "2026/1/28 13:48", "2026/01/28 13:48:09", "2026-1-2 3:4", "2026-01-02 03:04:05", "2026/2/30", "2026/2/3", "2026-2-3", " 2026/2/3 ",
+             "26/2/3", "2026/2/3 24:00", "2026/2/3  9:05", "2026/2/3 9:5", "あした", "2026/2/3\t9:05", "２０２６/2/3", "2026/13/1", "2026/2/3 9:05:60"]
+    for _ in range(4000 if many else 100):
+        times.append(f"{rng.choice([2026, 1999, 999])}{rng.choice('/-')}{rng.randint(0, 13)}{rng.choice('/-')}{rng.randint(0, 32)}"
+                     + rng.choice(["", f" {rng.randint(0, 25)}:{rng.randint(0, 61):02d}", f" {rng.randint(0, 24):02d}:{rng.randint(0, 60)}:{rng.randint(0, 62)}"]))
+    times = [[t, (lambda d: d and [d.year, d.month, d.day, d.hour, d.minute, d.second])(k.models.parse_datetime(t)), k.models.format_display_time(t)]
+             for t in times]
+
+    values = [None, True, False, 0, 1, -1, 1.0, 1.5, -0.0, 1e16, 1e22, 1.5e300, float("inf"), float("nan"), b"\x31", bytes(range(256)), b"a'b", b"a'\"b", *TEXTS, "1.0", "１", " 1 ", "1.", "+1", "-1.0",
+              "1.50", "01", "1.00x", "A-1", "ａ１", "1e3", "1000", "12345678901234567890", "1\n", "٣", "+", "1.0.0", "１．０", "1,0"]
+    values += random_floats(rng, 2000 if many else 60) + random_texts(rng, 2000 if many else 60)
+    norms = [[enc(v), k.keys.normalize(v)] for v in values]
+    sames = []
+    for _ in range(5000 if many else 300):
+        a, b = rng.choice(values), rng.choice(["1", "1.0", 1, 1.5, "1.50", "1000", 1000.0, "inf", rng.choice(values)])
+        sames.append([enc(a), enc(b), k.keys.same(a, b)])
+    shapes = ["1", "1.0", "１", " 1", "01", "2", "2.0", "２", "A", "Ａ", "a", "", "3"]
+    pairs = []
+    for _ in range(5000 if many else 200):
+        a, b = rng.choices(shapes, k=rng.randint(0, 6)), rng.choices(shapes, k=rng.randint(0, 6))
+        got, unclear = k.keys.pair(a, b)
+        pairs.append([a, b, list(got.items()), sorted(unclear)])
+    first, days = date(1948, 1, 1) if many else date(2025, 1, 1), 60000 if many else 1100
+    notices = [[d.isoformat(), t] for d in (first + timedelta(days=n) for n in range(days)) if (t := k.closed_day.notice(d))]
+    lines = [[i.code, i.display_name, i.warehouse_target, i.shipping_disabled, k.config.table_name_for(i.code)] for i in k.config.LINE_MASTER]
+    return {"lines": lines, "items": items, "changes": changes, "times": times, "norms": norms, "sames": sames, "pairs": pairs,
+            "days": [first.isoformat(), days], "notices": notices, "screen": k.state.for_screen(), "initial": list(k.state.INITIAL_STATE.items()),
+            "kinds": list(k.events.ALL_KINDS), "now": k.models.now_string(now), "unknown": k.config.display_name("無い")}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
-         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings}
+         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
+         "看1_決まり.json": kanban_rules}
 
 
 def text_of(data) -> str:
