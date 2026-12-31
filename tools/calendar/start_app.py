@@ -697,22 +697,13 @@ def _initialize(srv, *, watch_idle: bool = True) -> None:
     # **初期化より先に**立てる(初期化に失敗した PC も、お願いで止まるように)
     _watch_remote_stop(srv)
 
-    # 配布設定(ツール直下の `配布設定/`)があれば、**同期より先に**読む
-    # ── 置き場所が入っているので、読む前に同期を始めると既定の場所を見る。
-    # その端末にすでにある設定は読まない(`calendar_app/distribution.py`)
-    try:
-        from calendar_app import distribution
+    # デスクトップ版: 切り替えた業務は、日報複合ツールの exe に受け持ってもらう。そのときは
+    # 配布設定・予約・アクセス権限・同期の始まりも exe の仕事(設定ファイルの持ち主を2つにしない)
+    from calendar_app import follower
 
-        log().info("%s", distribution.describe())
-        loaded = distribution.apply_on_start()
-        if loaded.kept:
-            log().info("配布設定: この端末で決めた値なので読まなかったもの: %s"
-                       "(揃えるときは設定画面の「配布設定を読み込み直す」)", "、".join(loaded.kept))
-        if loaded.applied:
-            # 読む前に同期が出来ていたら、古い参照パスのまま動いている
-            sync_service.get_service().reload()
-    except Exception as exc:                      # noqa: BLE001 - 起動を止めない
-        log().warning("配布設定を読み込めませんでした: %s", exc)
+    ask_exe = follower.wanted()
+    if not ask_exe:
+        _read_distribution(sync_service)
 
     try:
         srv.mark_stage("アプリを準備中", "prepare")
@@ -734,6 +725,41 @@ def _initialize(srv, *, watch_idle: bool = True) -> None:
     # 送れないことと、アプリが使えないことは別(送信待ちに残って
     # 次の機会にやり直す)
     srv.mark_stage("Accessと同期しています", "sync")
+    by_exe = False
+    if ask_exe:
+        try:
+            by_exe = follower.start()
+        except Exception as exc:                  # noqa: BLE001 - 頼めなければ Python が受け持つ
+            log().warning("exe に頼めないので、登録・同期・設定・印刷も Python の処理で動きます: %s", exc)
+            _read_distribution(sync_service)
+    if not by_exe:
+        _begin_by_python(db, sync_service)
+
+    srv.mark_ready(True)
+
+
+def _read_distribution(sync_service) -> None:
+    """配布設定を、この端末に無いものだけ読む。"""
+    # 配布設定(ツール直下の `配布設定/`)があれば、**同期より先に**読む
+    # ── 置き場所が入っているので、読む前に同期を始めると既定の場所を見る。
+    # その端末にすでにある設定は読まない(`calendar_app/distribution.py`)
+    try:
+        from calendar_app import distribution
+
+        log().info("%s", distribution.describe())
+        loaded = distribution.apply_on_start()
+        if loaded.kept:
+            log().info("配布設定: この端末で決めた値なので読まなかったもの: %s"
+                       "(揃えるときは設定画面の「配布設定を読み込み直す」)", "、".join(loaded.kept))
+        if loaded.applied:
+            # 読む前に同期が出来ていたら、古い参照パスのまま動いている
+            sync_service.get_service().reload()
+    except Exception as exc:                      # noqa: BLE001 - 起動を止めない
+        log().warning("配布設定を読み込めませんでした: %s", exc)
+
+
+def _begin_by_python(db, sync_service) -> None:
+    """予約 → アクセス権限 → 同期を始める(Python が受け持つとき)。"""
     # **前もって決めておいたラインがあれば、ここで受け取る。**
     # 同期を始める前に済ませる ── 受け取った直後の報告で、実績として
     # 一覧に出したい(マスタ確認で「効いた」ことが分かる)
@@ -760,22 +786,10 @@ def _initialize(srv, *, watch_idle: bool = True) -> None:
     except Exception as exc:                      # noqa: BLE001 - 起動を止めない
         log().warning("アクセス権限を確かめられませんでした: %s", exc)
 
-    # デスクトップ版: 切り替えた業務(登録・同期・印刷)を、日報複合ツールの exe に受け持ってもらう
-    by_exe = False
     try:
-        from calendar_app import follower
-
-        by_exe = follower.start()
-    except Exception as exc:                      # noqa: BLE001 - 頼めなければ Python が受け持つ
-        log().warning("exe に頼めないので、登録・同期・印刷も Python の処理で動きます: %s", exc)
-
-    if not by_exe:
-        try:
-            sync_service.get_service().start()
-        except Exception as exc:                  # noqa: BLE001 - 同期で起動を止めない
-            log().warning("同期を始められませんでした: %s", exc)
-
-    srv.mark_ready(True)
+        sync_service.get_service().start()
+    except Exception as exc:                      # noqa: BLE001 - 同期で起動を止めない
+        log().warning("同期を始められませんでした: %s", exc)
 
 
 def _watch_for_idle(srv) -> None:

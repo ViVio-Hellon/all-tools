@@ -147,7 +147,7 @@ impl Auto {
                 held.0 = true;
             }
             import_table(conn, master, access::TABLE).map_err(|e| e.to_string())?;
-            access::enforce(conn, local)
+            access::enforce(conn, local).map(|_| ())
         })();
         if members.is_ok() && rights.is_ok() {
             if wrote {

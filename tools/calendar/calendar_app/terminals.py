@@ -412,15 +412,8 @@ def publish() -> bool:
     ここでは断る理由になりません ── 記録できないことと、設定を変えられた
     ことは別の話です。
     """
-    from . import follower, sources
+    from . import sources
 
-    owner = follower.owner()
-    if owner is not None:
-        try:
-            return owner.publish()
-        except follower.ExeFailed as exc:
-            log.warning("端末設定を記録できませんでした: %s", exc)
-            return False
     try:
         found = sources.find_data_db()
         if found is None:

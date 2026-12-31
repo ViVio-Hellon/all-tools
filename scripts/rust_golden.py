@@ -1276,6 +1276,7 @@ SHARE_DUMP = ["SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%'
 MASTER_DUMP = ["SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%' ORDER BY name", "SELECT * FROM \"アクセス権限\""]
 _WHEN = re.compile(r"\d{4}([/-])\d\d\1\d\d[ T]\d\d:\d\d(:\d\d)?")
 _ID = re.compile(r"\b[0-9a-f]{32}\b")
+_HASH = re.compile(r"pbkdf2\$[^\"\s]+")
 
 
 class Steady:
@@ -1290,6 +1291,7 @@ class Steady:
 
     def __call__(self, value):
         if isinstance(value, str):
+            value = _HASH.sub("<撹拌した値>", value)
             value = _ID.sub(lambda m: self.ids.setdefault(m[0], f"<送信{len(self.ids) + 1}>"), value)
             return no_place(_WHEN.sub(self.when, value), self.root)
         if isinstance(value, dict):
@@ -1319,7 +1321,7 @@ class Terminal:
     """1台の PC。モジュールが覚えているものを、使う間だけ入れ替える。"""
 
     def __init__(self, m, root, name, conf):
-        self.m, self.home, self.service, self.seen = m, root / name, None, OrderedDict()
+        self.m, self.home, self.service, self.seen, self.backed = m, root / name, None, OrderedDict(), {}
         self.home.mkdir()
         (self.home / "settings.json").write_text(json.dumps(conf, ensure_ascii=False), encoding="utf-8")
         self.env = {"CALENDAR_HOME": str(self.home), "CALENDAR_LOCAL_DIR": str(self.home), "CALENDAR_PC_NAME": name, "CALENDAR_LOGIN_ID": "User1"}
@@ -1329,7 +1331,7 @@ class Terminal:
         m = self.m
         m.view_rights.reset()
         with mock.patch.dict(os.environ, self.env), mock.patch.object(m.sync_service, "_service", self.service), \
-                mock.patch.object(m.route, "_SEEN_SUBMITS", self.seen):
+                mock.patch.object(m.route, "_SEEN_SUBMITS", self.seen), mock.patch.object(m.source_db, "_LAST_BACKUP", self.backed):
             yield
             self.service = m.sync_service._service
 
@@ -1341,7 +1343,8 @@ def sync_step(m, term, root, client, step):
         got = client.get(rest[0], headers=m.head)
         return [got.status_code, got.get_json()]
     if kind == "post":
-        got = client.post(f"/api/{rest[0]}", headers=m.head, json=rest[1])
+        body = {k: v.replace(PLACE, str(root)) if isinstance(v, str) else v for k, v in rest[1].items()} if isinstance(rest[1], dict) else rest[1]
+        got = client.post(f"/api/{rest[0]}", headers=m.head, json=body)
         return [got.status_code, got.get_json()]
     if kind == "sync":
         return service.run_now(receive=rest[0])
@@ -1359,6 +1362,15 @@ def sync_step(m, term, root, client, step):
         path = term.home / "settings.json"
         path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **rest[0]}, ensure_ascii=False), encoding="utf-8")
         service.reload()
+        return None
+    if kind == "start":
+        m.start_app._read_distribution(m.sync_service)
+        m.start_app._begin_by_python(m.db, m.sync_service)
+        return None
+    if kind == "file":
+        path = root / rest[0]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes.fromhex(rest[1]))
         return None
     if kind == "exit":
         return m.sync_service.send_before_exit(5)
@@ -1475,11 +1487,12 @@ def sync_scenes(rng, many):
     return out
 
 
-def calendar_sync(rng, many):
+def calendar_sync(rng, many, make=sync_scenes, more=False):
+    """場面を順に動かし、答えと、変わった中身を残す。``more`` なら、設定ファイル・配布設定・控えも見る。"""
     with tool_modules("calendar"):
         from app import create_app
         from app.routes import calendar as route
-        from calendar_app import app_config, config, db, importer, repository, sync_service, terminals, view_rights
+        from calendar_app import app_config, config, db, distribution, importer, logging_utils, repository, settings as conf_, sync_service, terminals, view_rights
         from calendar_app.dbkit import outbox_sync
         from calendar_app.presenters import calendar as p1, history as p2, settings as p3
         from calendar_app.sync import business_rules
@@ -1491,7 +1504,8 @@ def calendar_sync(rng, many):
 
         clock = SimpleNamespace(**{**vars(datetime_module), "date": Today})
         m = SimpleNamespace(route=route, db=db, importer=importer, sync_service=sync_service, terminals=terminals, view_rights=view_rights,
-                                  head={"X-Tool-Token": "t"})
+                            start_app=load("calendar_start_app", "tools", "calendar", "start_app.py"), head={"X-Tool-Token": "t"},
+                            source_db=importlib.import_module("calendar_app.dbkit.source_db"))
         scenes = []
         with contextlib.ExitStack() as patches:
             put = lambda *a: patches.enter_context(mock.patch.object(*a))                                       # noqa: E731
@@ -1500,8 +1514,28 @@ def calendar_sync(rng, many):
             put(sync_service.SyncService, "request", lambda self, *, receive=True: False)
             put(repository, "operator_name", lambda: "<だれ>")
             put(app_config, "version_label", lambda: "VER9.9.9")
-            for name, share, master, given, steps in sync_scenes(rng, many):
+            put(sync_service.SyncService, "start", lambda self: None)
+            put(app_config, "version", lambda: "9.9.9")
+            put(app_config, "display_name", lambda: "見本カレンダー")
+            put(app_config, "load_error", lambda: "")
+            put(app_config, "version_problem", lambda: "版の書き方が違います")
+            put(config, "ADMIN_PASSWORD", MADE_UP)
+
+            def where():
+                """ログの書き先(本物のログファイルは作らない)。"""
+                text, home = conf_.log_dir_setting(), config.app_home()
+                bad = "書けない" in text
+                folder = home / "logs" if bad or not text else logging_utils.folder_for(text)
+                return {"setting": text, "default": str(home / "logs"), "folder": str(folder), "file": str(folder / "x.log"),
+                        "fallback_reason": "書けません" if bad else "", "keep_days": logging_utils.KEEP_DAYS}
+            for f in ("status", "reconfigure"):
+                put(logging_utils, f, where)
+            put(logging_utils, "current_folder", lambda: where()["folder"])
+            for name, share, master, given, steps in make(rng, many):
                 root = fresh("calendar_sync")
+                put(distribution, "DIR", root / "配布設定")
+                put(app_config, "CONFIG_PATH", root / "config" / "app.json")
+                patches.enter_context(mock.patch.dict(os.environ, {"ALLTOOLS_DISTRIBUTION_DIR": str(root / "まとめ")}))
                 put_root = mock.patch.object(app_config, "APP_ROOT", root)
                 outbox_sync.reset_op_id_cache()
                 business_rules.reset_added_column_cache()
@@ -1529,6 +1563,9 @@ def calendar_sync(rng, many):
                                 key_ = f"{key}{now if key == 'local' else ''}.{i}"
                                 if last.get(key_, ()) != table:
                                     last[key_] = left[key_] = table
+                        for key_, seen in left_more(root, terms[now].home, now, steady).items() if more else ():
+                            if last.get(key_, ()) != seen:
+                                last[key_] = left[key_] = seen
                         done.append([now, step, steady(answer), left])
                     lines = [json.loads((t.home / "settings.json").read_text(encoding="utf-8")).get("PCライン") for t in terms]
                 scenes.append({"name": name, "share": share, "master": master, "conf": given, "steps": done, "lines": lines})
@@ -1536,9 +1573,150 @@ def calendar_sync(rng, many):
 
 
 # ==================================================================
+# 暦3 カレンダー: 設定・配布設定・マスタ管理・起動したときの仕事
+# ==================================================================
+#: 見本だけで使う、作り物の管理者パスワード
+MADE_UP, CHANGED = "見本の合言葉", "変えた合言葉9"
+VIEW_DUMP = ["SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%' ORDER BY name", "SELECT * FROM \"閲覧権限\" ORDER BY 1"]
+
+
+def left_more(root, home, now, steady):
+    """設定ファイル・配布設定・控えの数・カレンダーマスタの中身。"""
+    def text(path):
+        return steady(path.read_bytes().decode("utf-8")) if path.is_file() else None
+
+    def count(folder):
+        names = sorted(re.sub(r"\d{6,}", "<時刻>", p.name) for p in folder.glob("*")) if folder.is_dir() else []
+        return names
+    return {f"conf{now}": text(home / "settings.json"), f"backup{now}": count(home / "backup"),
+            "dist": [text(root / "配布設定" / n) for n in ("設定.json", "はじめに読む.txt")] + count(root / "配布設定"),
+            "view": steady(dump_db(root / "share" / "カレンダーマスタ.sqlite3", VIEW_DUMP) or [])}
+
+
+def setting_scenes(rng, many):
+    share, master = [[s] for s in SHARE], [[s] for s in MASTER] + [["INSERT INTO \"班員名簿\" VALUES (?,?,?,?,?,?)", *r] for r in MEMBERS]
+    share = share + [["INSERT INTO \"休み管理\" (\"日付\",\"区分\",\"登録内容\",\"識別コード\",\"班\",\"ライン\") VALUES ('2026/11/10','休み','見本 二郎','A2','B','コイル')"]] + [
+        ["INSERT INTO \"削除履歴\" (\"削除日時\",\"対象日付\",\"区分\",\"登録内容\",\"ライン\") VALUES (?,?,?,?,?)", f"2026/10/{d:02d} 08:00:00", "2026/10/01", "休み", f"見本{d}", "HVC"] for d in (3, 1, 2)]
+    conf = {"保存用DBフォルダ": "share", "マスタDBフォルダ": "share", "PCライン": "コイル"}
+    see, sync, ok = ["get", "/api/settings"], ["sync", True], {"password": MADE_UP}
+    post = lambda what, **body: ["post", what, body]                                                             # noqa: E731
+    line = lambda name, **more: post("settings/line", line=name, **more)                                         # noqa: E731
+    paths = lambda **body: post("settings/paths", **body)                                                        # noqa: E731
+    word = lambda **body: post("settings/admin-password", **body)                                                # noqa: E731
+    dist = lambda what, **body: post(f"settings/distribution/{what}", **body)                                    # noqa: E731
+    look = lambda table, more="": ["get", f"/api/master?table={table}{more}"]                                    # noqa: E731
+    row = lambda what, table, **body: post(f"master/{what}", table=table, **body)                                # noqa: E731
+    text = lambda name, value: ["file", name, (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)).encode().hex()]  # noqa: E731
+    right = lambda *r: ["INSERT INTO \"アクセス権限\" VALUES (?,?,?,?,?,?)", *r]                                 # noqa: E731
+    every = ["保存用DBフォルダ", "マスタDBフォルダ", "自動同期", "自動同期間隔秒", "ログフォルダ", "管理者パスワード", "PCライン"]
+    old = "2020/01/01 00:00:00"
+    tables = ("班員名簿", "端末設定", "アクセス権限", "閲覧権限", "削除履歴")
+    terminals = [["CREATE TABLE \"端末設定\" (\"PC名\" TEXT PRIMARY KEY, \"ログインID\" TEXT, \"ライン\" TEXT)"], ["INSERT INTO \"端末設定\" VALUES ('PC-9','','HVC')"]]
+    out = [
+        ("ライン", share, master, conf, [
+            see, sync, see, line("コイル"), line("HVC"), line("HVC", password="違う"), line("HVC", **ok), line(" LVC ", **ok), line("無い", **ok), line(""), line(None), ["post", "settings/line", {}], see]),
+        ("権限で決まっている", share, master + [right(1, "user1", "", "HVC", 1, None), right(2, "", "PC-2", "LVC", 1, ""), right(3, "", "pc-2", "作業長", 1, ""), right(4, "", "", "コイル", 1, ""),
+                                                right(5, "x", "", "mode:field", 1, "")], conf, [
+            see, ["start"], sync, see, line("コイル", **ok), line("HVC"), ["start"], ["at", 1], sync, ["start"], see, line("コイル", **ok), line("作業長", **ok)]),
+        ("参照パス", share, master, conf, [
+            sync, paths(), paths(data_db_dir="無い"), paths(data_db_dir="share"), paths(data_db_dir=""), paths(data_db_dir="", master_db_dir="", **ok), see, look("班員名簿"), line("HVC", **ok),
+            post("sync/now"), post("import"), paths(data_db_dir=" \"share\" ", **ok), see, paths(master_db_dir="share", password="x"), paths(master_db_dir="share", data_db_dir="share", **ok), see,
+            paths(data_db_dir="PC-1", **ok), see, paths(data_db_dir="share/連絡帳.sqlite3", **ok), paths(data_db_dir=5, **ok), paths(data_db_dir=None, **ok)]),
+        ("自動同期と見た目", share, master, conf, [
+            post("settings/auto-sync"), post("settings/auto-sync", enabled=False), see, *[post("settings/auto-sync", interval=v) for v in ("x", 4, 5, 3600, 3601, " 30 ", 12.7, None, True, "")],
+            post("settings/auto-sync", enabled="はい", interval=60), *[post("settings/theme", theme=v) for v in ("dark", " light ", "auto", "x", None)], post("settings/theme"), see, ["conf", {"画面の見た目": "x", "自動同期間隔秒": "x"}], see]),
+        ("ログフォルダ", share, master, conf, [
+            text("記録/x.txt", "x"), text("書けない/x.txt", "x"), post("settings/log-dir"), post("settings/log-dir", log_dir="無い"), post("settings/log-dir", log_dir="記録"), see, post("settings/log-dir", log_dir="記録/x.txt"),
+            post("settings/log-dir", log_dir="書けない"), see, post("settings/log-dir", log_dir=" "), see]),
+        ("パスワード", share, master, conf, [
+            word(), word(current="x", new=CHANGED, confirm=CHANGED), word(current=MADE_UP, new="短い", confirm="短い"), word(current=MADE_UP, new=CHANGED, confirm="x"), word(current=MADE_UP, new=MADE_UP, confirm=MADE_UP),
+            word(current=MADE_UP, new=CHANGED, confirm=CHANGED), see, line("HVC", **ok), line("HVC", password=CHANGED), word(reset=True, current="x"), word(reset=True, current=CHANGED), see, line("コイル", **ok),
+            text("PC-1/settings.json", "{こわれた"), see, line("HVC", **ok), word(current=MADE_UP, new=CHANGED, confirm=CHANGED), dist("export", items=every, **ok)]),
+        ("フォルダを見る", share, master, conf, [
+            text("置き場/b.CSV", "x"), text("置き場/A.db", "x"), text("置き場/c.txt", "x"), text("置き場/中/x.csv", "x"), text("空/x/y.txt", ""), *[post("settings/browse", path=p) for p in ("<場所>/置き場", " \"<場所>/置き場\" ", "<場所>/置き場/b.CSV", "<場所>/無い", "<場所>/空", "<場所>/空/x", "無い")]]),
+        ("取り込む", share, master, conf, [
+            post("import", target="x"), post("import"), post("import", target="data"), post("import", target="master"), post("rest", date="2026/11/10", code="A1", shift="1"), post("import"), post("import", force=True),
+            post("import/csv"), post("import/csv", path="無い.csv"), text("a.txt", "x"), post("import/csv", path="<場所>/a.txt"), text("名簿.csv", "管理番号,名前,担当ライン\nX1,甲,コイル\n"), post("import/csv", path=" \"<場所>/名簿.csv\" "),
+            text("だめ.CSV", ""), post("import/csv", path="<場所>/だめ.CSV"), see, post("sync/now"), ["move", "share/梱包資材マスタ.sqlite3", "a.sqlite3"], post("import"), post("import", target="master"), see,
+            ["move", "share", "away"], post("import"), post("sync/now"), see, look("班員名簿"), look("端末設定")]),
+        ("配布設定", share, master, {**conf, "自動同期": True, "自動同期間隔秒": 45}, [
+            text("記録/x.txt", "x"), dist("export", items=every), dist("export", items=every, password="x"), dist("export", items=[], **ok), dist("export", items=["無い", "x"], **ok), dist("export", items="x", **ok),
+            dist("export", items=[1], **ok), dist("export", **ok), dist("reapply", **ok), dist("export", items=["ログフォルダ"], **ok), dist("export", items=every, **ok), see, post("settings/log-dir", log_dir="記録"),
+            word(current=MADE_UP, new=CHANGED, confirm=CHANGED), dist("export", items=every[:6], password=CHANGED), see, ["at", 1], ["start"], see, ["start"], line("HVC", password=CHANGED), post("settings/auto-sync", interval=99),
+            ["start"], dist("reapply"), dist("reapply", password="x"), dist("reapply", password=CHANGED), see, line("LVC", **ok), dist("remove"), dist("remove", password=CHANGED), see, dist("reapply", password=CHANGED), ["start"]]),
+        ("まとめた配布設定", share, master, {}, [
+            ["start"], see, text("まとめ/日報複合ツール.json", {"format": 1, "created_at": old, "tools": {"calendar": {"format": 1, "created_at": old, "created_on": "PC-0", "version": "1", "settings": {
+                "保存用DBフォルダ": "share", "マスタDBフォルダ": "share", "PCライン": "HVC", "知らない": 1, "管理者パスワード": CHANGED}}}}), see, ["start"], see,
+            text("配布設定/設定.json", {"format": 1, "created_at": "2021/01/01 00:00:00", "settings": {"PCライン": "LVC", "自動同期": False, "ログフォルダ": ""}}), see, ["start"], see, dist("reapply", password=CHANGED),
+            text("配布設定/設定.json", {"format": 2, "settings": {"PCライン": "コイル"}}), see, ["start"], text("まとめ/日報複合ツール.json", {"tools": {"calendar": None}}), ["start"], see, text("配布設定/設定.json", {"format": 1, "settings": {}}), ["start"]]),
+        ("マスタを見る", share + terminals, master, conf, [
+            *[look(t) for t in (*tables, "無い表")], sync, *[look(t) for t in tables], ["get", "/api/master"], look("班員名簿", "&q=みほん"), look("班員名簿", "&q=A 見本"), look("班員名簿", "&sort=名前&desc=1"),
+            look("班員名簿", "&sort=管理番号&desc=true"), look("班員名簿", "&sort=無い"), look("班員名簿", "&sort=読み&desc=0"), look("削除履歴", "&q=見本2"), ["at", 1], sync, ["at", 0], look("端末設定", "&sort=ライン")]),
+        ("名簿を直す", share, master, conf, [
+            sync, row("save", "班員名簿", key="A1", values={"班": "B", "無い列": "x", "管理番号": "ZZ"}), row("save", "班員名簿", key="A1", values={"班": "C"}, expected={"班": "A", "苗字": "見本"}, view={"q": "見本", "sort": "班", "desc": True}),
+            row("save", "班員名簿", key="A1", values={"班": "C"}, expected={"班": "B", "苗字": "見本"}), row("save", "班員名簿", key="A1", values={"名前": " "}), row("save", "班員名簿", key="A1", values={}), row("save", "班員名簿", key="A1"),
+            row("save", "班員名簿", key="", values={"班": "A"}), row("save", "班員名簿", key="無い", values={"班": "A"}), row("add", "班員名簿", values={"管理番号": "N1", "名前": "新 人", "担当ライン": None, "苗字": 5}), row("add", "班員名簿", values={"管理番号": "N1", "名前": "新"}),
+            row("add", "班員名簿", values={"名前": "新"}), row("add", "班員名簿"), row("add", "班員名簿", values={"管理番号": "N2"}), row("delete", "班員名簿", key="N1"), row("delete", "班員名簿", key="N1"), row("delete", "班員名簿", key=" "),
+            post("master/save", key="A2", values={"班": "D"}), row("save", "無い表", key="1", values={"x": 1}), row("delete", "削除履歴", key="2026/10/01 08:00:00"), row("save", "削除履歴", key="x", values={"ライン": "x"}), ["get", "/api/workers"],
+            ["sql", "share/梱包資材マスタ.sqlite3", [["CREATE TRIGGER \"断る\" BEFORE UPDATE ON \"班員名簿\" BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"]]], row("save", "班員名簿", key="A2", values={"班": "A"})]),
+        ("端末の予約", share + terminals, master, conf, [
+            look("端末設定"), row("add", "端末設定", values={"PC名": "PC-8", "次のライン": "HVC"}), sync, look("端末設定"), row("add", "端末設定", values={"PC名": "PC-2", "次のライン": "HVC"}), row("add", "端末設定", values={"PC名": "PC-2", "次のライン": "HVC"}, **ok), row("add", "端末設定", values={"PC名": "PC-2"}), row("add", "端末設定", values={"PC名": "PC-3", "ログインID": "u"}),
+            row("add", "端末設定", values={"ログインID": "u"}), row("save", "端末設定", key="PC-9", values={"次のライン": "LVC"}, **ok), row("save", "端末設定", key="PC-9", values={"ライン": "LVC"}, **ok), row("save", "端末設定", key="PC-9", values={"次のライン": ""}, **ok),
+            row("save", "端末設定", key="u@PC-3", values={"次のライン": "無いライン"}, **ok), row("delete", "端末設定", key="PC-9"), ["at", 1], ["start"], sync, see, ["start"], look("端末設定"),
+            ["sql", "share/連絡帳.sqlite3", [["UPDATE \"端末設定\" SET \"次のライン\"='無いライン' WHERE \"PC名\"='PC-2'"]]], ["start"], look("端末設定")]),
+        ("アクセス権限を直す", share, master, conf, [
+            sync, look("アクセス権限"), row("add", "アクセス権限", values={"ログインID": "User1", "権限": "HVC"}), row("add", "アクセス権限", values={"ログインID": "User1", "権限": " HVC "}, **ok), see,
+            *[row("add", "アクセス権限", values=v, **ok) for v in ({"権限": "コイル"}, {"PC名": "PC-1"}, {"PC名": "PC-1", "権限": "LVC", "有効": "x"}, {"PC名": "PC-1", "権限": "LVC", "有効": "0"}, {"管理番号": 77, "PC名": "PC-7", "権限": "mode:field", "備考": "他"})],
+            row("save", "アクセス権限", key="1", values={"有効": 0}, **ok), row("save", "アクセス権限", key="1", values={"ログインID": "", "PC名": ""}, **ok), row("save", "アクセス権限", key="2", values={"有効": "", "権限": "作業長"}, **ok), see,
+            row("delete", "アクセス権限", key="2"), row("delete", "アクセス権限", key="2", **ok), ["at", 1], sync, see]),
+        ("閲覧権限を直す", share, master, conf, [
+            sync, look("閲覧権限"), row("add", "閲覧権限", values={"ライン": "LVC", "休みを見るライン": "全部"}), *[row("add", "閲覧権限", values=v, **ok) for v in (
+                {"ライン": "LVC", "休みを見るライン": "全部", "連絡を見るライン": "コイル,HVC"}, {"PC名": "PC-1", "休みを見るライン": "コイル以外", "連絡を見るライン": "自分", "宛先を選べる": "1"}, {"休みを見るライン": "全部"},
+                {"ライン": "無い"}, {"ライン": "LVC", "休みを見るライン": "x"}, {"ライン": "LVC", "有効": "2"}, {"ライン": "LVC", "宛先を選べる": "2"})],
+            ["get", "/api/day/2026/11/10"], ["get", "/api/comment-targets"], row("save", "閲覧権限", key="1", values={"休みを見るライン": "自分"}, expected={"休みを見るライン": "x"}, **ok), row("save", "閲覧権限", key="1", values={"有効": "0"}, **ok), row("delete", "閲覧権限", key="5", **ok),
+            row("delete", "閲覧権限", key="99", **ok), look("閲覧権限")]),
+        ("権限の表が無い", share, master[:1] + master[2:], conf, [
+            sync, look("アクセス権限"), row("add", "アクセス権限", values={"PC名": "PC-1", "権限": "コイル"}, **ok), look("アクセス権限"), row("delete", "アクセス権限", key="1", **ok)]),
+    ]
+    for i in range(120 if many else 6):
+        steps = [sync]
+        for _ in range(rng.randint(8, 25)):
+            pw = rng.choice([{}, ok, ok, ok, {"password": CHANGED}])
+            k = rng.randrange(10)
+            lines = ["コイル", "HVC", "LVC", "作業長", "無い", ""]
+            if k == 0:
+                steps.append(line(rng.choice(lines), **pw))
+            elif k == 1:
+                steps.append(paths(**{rng.choice(["data_db_dir", "master_db_dir"]): rng.choice(["share", "", "無い"])}, **pw))
+            elif k == 2:
+                steps.append(rng.choice([sync, post("sync/now"), post("import"), ["start"], ["at", rng.randrange(2)]]))
+            elif k == 3:
+                steps.append(dist(rng.choice(["export", "reapply", "remove"]), items=rng.sample(every, rng.randint(1, 7)), **pw))
+            elif k == 4:
+                steps.append(word(current=rng.choice([MADE_UP, CHANGED]), new=rng.choice([MADE_UP, CHANGED]), confirm=CHANGED, reset=rng.random() < .3))
+            elif k == 5:
+                steps.append(row("save", "班員名簿", key=rng.choice(["A1", "A2", "B1"]), values={rng.choice(["班", "名前", "読み"]): rng.choice(["A", "9", ""])}, expected=rng.choice([None, {"班": "A"}])))
+            elif k == 6:
+                steps.append(row(rng.choice(["add", "add", "delete"]), "アクセス権限", key=str(rng.randint(1, 4)), values={"PC名": rng.choice(["PC-1", "pc-2", ""]), "権限": rng.choice(lines), "有効": rng.choice(["0", "1", ""])}, **pw))
+            elif k == 7:
+                steps.append(row(rng.choice(["add", "save"]), "端末設定", key=rng.choice(["User1@PC-1", "PC-2"]), values={"PC名": rng.choice(["PC-2", "PC-5"]), "次のライン": rng.choice(lines)}, **pw))
+            elif k == 8:
+                steps.append(look(rng.choice(tables), rng.choice(["", "&q=1", "&sort=PC名&desc=1", "&sort=班", "&q=見本 a"])))
+            else:
+                steps.append(see)
+        out.append((f"乱数{i}", share, master, {**conf, "PCライン": rng.choice(["コイル", "", "HVC"])}, steps))
+    return out
+
+
+def calendar_settings(rng, many):
+    made = calendar_sync(rng, many, setting_scenes, True)
+    return {"admin": MADE_UP, "view": VIEW_DUMP, **{k: v for k, v in made.items() if k != "schema"}}
+
+
+# ==================================================================
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
-         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync}
+         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings}
 
 
 def text_of(data) -> str:

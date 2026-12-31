@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OpenFlags};
 
+use super::access::ALL_LINES;
 use super::records::rows;
 use crate::log;
 use crate::pynum::{strip, Value};
@@ -17,11 +18,11 @@ use crate::sqlite_toolkit::{error_text, Row};
 
 const NAME: &str = "view_rights";
 pub const FILE: &str = "カレンダーマスタ.sqlite3";
-const TABLE: &str = "閲覧権限";
-const ALL: &str = "全部";
-const MINE: &str = "自分";
+pub const TABLE: &str = "閲覧権限";
+pub const ALL: &str = "全部";
+pub const MINE: &str = "自分";
 const EXCEPT: &str = "以外";
-const OTHER: &str = "その他";
+pub const OTHER: &str = "その他";
 /// 「有効」の欄で、無効と読む書き方
 const DISABLED: [&str; 8] = ["0", "false", "no", "n", "×", "x", "無効", "off"];
 
@@ -31,6 +32,19 @@ fn text(v: &Value) -> String {
 
 fn tokens(spec: &str) -> Vec<String> {
     strip(&nfkc(spec)).split(['、', '・', '/', ';', ' ', ',']).map(strip).filter(|t| !t.is_empty()).map(String::from).collect()
+}
+
+/// 見るラインの書き方の、直すところ(無ければ空)
+pub fn spec_problem(spec: &str) -> String {
+    let known = |t: &String| {
+        let name = t.strip_suffix(EXCEPT).filter(|n| !n.is_empty()).unwrap_or(t);
+        [ALL, MINE].contains(&name) || ALL_LINES.contains(&name)
+    };
+    let bad: Vec<String> = tokens(spec).into_iter().filter(|t| !known(t)).collect();
+    if bad.is_empty() {
+        return String::new();
+    }
+    format!("{} は読めません。「全部」「自分」・ライン名({})・「コイル以外」のような「◯以外」を , で並べてください。", bad.join("・"), ALL_LINES.join("・"))
 }
 
 /// 見るラインの書き方 `spec` で、ライン `line` の登録を見せるか
@@ -125,6 +139,11 @@ struct Seen {
 pub struct Table(Mutex<Seen>);
 
 impl Table {
+    /// 直したあと。次に読むとき、すぐ読み直す
+    pub fn forget(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Seen::default();
+    }
+
     /// 表の行。読めなければ None(プログラムの決まりで動く)。`place` は表のファイルの道を探す
     pub fn rows(&self, place: impl FnOnce() -> Option<PathBuf>) -> Option<Vec<Row>> {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());

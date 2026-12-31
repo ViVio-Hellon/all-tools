@@ -35,7 +35,7 @@ fn text(body: &Body, key: &str) -> String {
     body.get(key).map_or_else(String::new, |v| strip(&py_str(v)).to_string())
 }
 /// `int(値)`
-fn int(v: &J) -> Option<i64> {
+pub(super) fn int(v: &J) -> Option<i64> {
     match v {
         J::Bool(b) => Some((*b).into()),
         J::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),

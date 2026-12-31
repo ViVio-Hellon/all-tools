@@ -36,3 +36,28 @@ pub fn squeeze(text: &str) -> String {
 pub fn head(text: &str, n: usize) -> &str {
     text.char_indices().nth(n).map_or(text, |(i, _)| &text[..i])
 }
+
+/// `difflib.SequenceMatcher` の、合っている字の数
+fn matched(a: &[char], b: &[char]) -> usize {
+    let (mut at, mut best) = ((0, 0), 0);
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            let n = a[i..].iter().zip(&b[j..]).take_while(|(x, y)| x == y).count();
+            if n > best {
+                (at, best) = ((i, j), n);
+            }
+        }
+    }
+    if best == 0 { 0 } else { best + matched(&a[..at.0], &b[..at.1]) + matched(&a[at.0 + best..], &b[at.1 + best..]) }
+}
+
+/// `difflib.get_close_matches(word, among, n=1, cutoff)`(短い字だけ。200字からの間引きはしない)
+pub fn close_match<'a>(word: &str, among: &[&'a str], cutoff: f64) -> Option<&'a str> {
+    let word: Vec<char> = word.chars().collect();
+    let score = |x: &str| {
+        let x: Vec<char> = x.chars().collect();
+        2.0 * matched(&x, &word) as f64 / (x.len() + word.len()).max(1) as f64
+    };
+    let found = among.iter().map(|x| (score(x), *x)).filter(|(s, _)| *s >= cutoff);
+    found.max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1))).map(|(_, x)| x)
+}

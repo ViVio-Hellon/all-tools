@@ -1,20 +1,24 @@
-//! カレンダー(`tools/calendar`)の業務の Rust 版。台帳の 暦1(印刷)と 暦2(休み・連絡・履歴・同期)。
+//! カレンダー(`tools/calendar`)の業務の Rust 版。台帳の 暦1(印刷)・暦2(休み・連絡・履歴・同期)・暦3(設定・マスタ)。
 //!
-//! 手元DB と、共有の 休み管理・削除履歴・端末設定 への書き込みの持ち主はここ。
-//! 設定ファイルは読むだけ(持ち主は、台帳の 暦3 まで Python)
+//! 手元DB・設定ファイルと、共有への書き込みの持ち主はここ(ログファイルだけは Python が書く)
 
 pub mod access;
+pub mod admin;
+pub mod browse;
 pub mod deletes;
 pub mod entry;
 pub mod holiday;
 pub mod importer;
 pub mod local;
+pub mod master;
 pub mod notices;
 pub mod outbox;
+pub mod panel;
 pub mod print;
 pub mod records;
 pub mod rules;
 pub mod screens;
+pub mod site;
 pub mod sources;
 pub mod store;
 pub mod sync;
@@ -31,7 +35,6 @@ use rusqlite::Connection;
 use serde_json::{json, Value as J};
 
 use entry::{refuse, Answer, Body, Seen};
-use importer::Fail;
 use local::{Host, Local, Silent};
 use screens::{Choices, Eyes};
 use sources::Places;
@@ -48,8 +51,33 @@ pub fn total_pending(conn: &Connection) -> store::Sql<i64> {
     Ok(outbox::unsent(conn, &outbox::REST)? + deletes::pending_count(conn)?.max(history))
 }
 
+/// 設定画面と配布設定に要る、決まったこと
+#[derive(Clone, Default)]
+pub struct Facts {
+    pub version: String,
+    pub display_name: String,
+    /// 設定画面の「直したほうがよいところ」に、いつも出すもの(版の書き方など)
+    pub problems: Vec<String>,
+    pub app_root: String,
+    pub data_home: String,
+    pub settings_file: String,
+    pub sqlite_file: String,
+    pub backup: String,
+    pub logs: String,
+    pub local_root: String,
+    pub config_file: String,
+    /// カレンダーだけの配布設定の置き場所と、一式の中での案内(単体なら空)
+    pub dist: PathBuf,
+    pub dist_where: String,
+    /// 日報複合ツールがまとめた配布設定
+    pub dist_whole: Option<PathBuf>,
+    /// 管理者パスワードの既定(値はここに書かない)と、環境変数で決めたものか
+    pub admin: String,
+    pub admin_given: bool,
+}
+
 /// 始めるときに Python から受け取るもの
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Boot {
     /// 手元の `data` フォルダ。**先にあるほうを使う**(Store 版の Python は、書いたものを別の所へ振り替える)
     pub homes: Vec<PathBuf>,
@@ -62,6 +90,31 @@ pub struct Boot {
     pub operator: String,
     /// 紙に出す版(`VER4.5.0`)
     pub version: String,
+    pub facts: Facts,
+}
+
+impl Facts {
+    fn read(data: &J) -> Option<Facts> {
+        let text = |k: &str| data.get(k)?.as_str().map(String::from);
+        Some(Facts {
+            version: text("version")?,
+            display_name: text("display_name")?,
+            problems: data.get("problems")?.as_array()?.iter().map(py_str).collect(),
+            app_root: text("app_root")?,
+            data_home: text("data_home")?,
+            settings_file: text("settings_file")?,
+            sqlite_file: text("sqlite_file")?,
+            backup: text("backup")?,
+            logs: text("logs")?,
+            local_root: text("local_root")?,
+            config_file: text("config_file")?,
+            dist: text("dist")?.into(),
+            dist_where: text("dist_where")?,
+            dist_whole: text("dist_whole").filter(|t| !t.is_empty()).map(Into::into),
+            admin: text("admin")?,
+            admin_given: data.get("admin_given")?.as_bool()?,
+        })
+    }
 }
 
 impl Boot {
@@ -81,6 +134,7 @@ impl Boot {
             pc: text("pc")?,
             operator: text("operator")?,
             version: text("version")?,
+            facts: Facts::read(data.get("facts")?)?,
         })
     }
 }
@@ -126,7 +180,7 @@ impl Business {
 
     /// 読むだけの口か
     pub fn reads(path: &str) -> bool {
-        ["/api/calendar", "/api/workers", "/api/comment-targets", "/api/history", "/api/sync"].contains(&path)
+        ["/api/calendar", "/api/workers", "/api/comment-targets", "/api/history", "/api/sync", "/api/settings", "/api/master"].contains(&path)
             || path.starts_with("/api/day/") || path.starts_with("/api/history/day/")
     }
 
@@ -150,10 +204,21 @@ impl Business {
         if path == "/api/sync" {
             return Some((200, self.service.to_json(today)));
         }
+        if path == "/api/master" {
+            let word = |key: &str, default: &str| query.iter().find(|(k, _)| k == key).map_or(default, |(_, v)| v.as_str()).to_string();
+            let wish = master::Wish { query: word("q", ""), sort: word("sort", ""), desc: ["1", "true"].contains(&word("desc", "").as_str()) };
+            return Some((200, master::page(&self.local, &word("table", store::MEMBERS), &wish)));
+        }
+        let conn = self.local.connect().ok()?;
+        if path == "/api/settings" {
+            return self.settings_view(&conn).ok().map(|v| (200, v));
+        }
         let mine = self.local.my_line();
+        if path == "/api/workers" {
+            return screens::worker_options(&conn, &mine).ok().map(|v| (200, v));
+        }
         let rights = self.local.rights(&mine);
         let eyes = Eyes { line: &mine, rights: &rights };
-        let conn = self.local.connect().ok()?;
         use chrono::Datelike;
         let listed = || Choices::read(&conn, today, &eyes).ok()?;
         let not_listed = |text: String| Some(refuse(422, "not_listed", text));
@@ -165,7 +230,6 @@ impl Business {
                     v
                 })
             }
-            "/api/workers" => screens::worker_options(&conn, &mine),
             "/api/comment-targets" => screens::comment_targets(&conn, &eyes),
             "/api/history" => {
                 let listed = listed()?;
@@ -197,52 +261,26 @@ impl Business {
     pub fn ask(&self, what: &str, given: &J, today: NaiveDate) -> Result<J, String> {
         let body = || given.get("body").and_then(J::as_object).cloned().unwrap_or_default();
         let reply = |work: fn(&Self, &Body, NaiveDate) -> Answer| work(self, &body(), today).map(|(status, body)| json!({"status": status, "body": body}));
-        let flag = |k: &str| given.get(k).and_then(J::as_bool).unwrap_or(false);
-        let word = |k: &str| given.get(k).map_or_else(String::new, py_str);
         let limit = |k: &str| Duration::try_from_secs_f64(given.get(k).and_then(J::as_f64).unwrap_or(0.0)).unwrap_or_default();
-        let taken = |done: Result<J, Fail>| Ok(done.unwrap_or_else(|e| {
-            let kind = match e {
-                Fail::Pending(_) => "pending",
-                Fail::Local { operational: true, .. } => "local",
-                Fail::Local { .. } => "local_other",
-                Fail::Source(_) => "source",
-                Fail::Bad(_) => "bad",
-            };
-            json!({"failed": kind, "why": e.to_string()})
-        }));
+        if let Some(done) = self.panel(what, &body(), today) {
+            return done.map(|(status, body)| json!({"status": status, "body": body}));
+        }
         match what {
             "rest" => reply(Self::rest),
             "comment" => reply(Self::comment),
             "delete" => reply(Self::delete),
-            "ack" => {
-                let count = notices::acknowledge(&self.open()?).map_err(|e| error_text(&e))?;
-                Ok(json!({"count": count, "sync": self.service.to_json(today)}))
-            }
             "sync" => {
                 let s = self.service.status();
                 Ok(json!({"state": s.state.key().to_uppercase(), "pending": s.pending, "message": s.message, "sent_at": s.sent_at, "received_at": s.received_at,
                           "busy": self.service.is_busy(), "configured": self.service.configured(), "reachable": self.service.reachable(), "enabled": self.service.enabled()}))
             }
             "busy" => Ok(self.service.is_busy().into()),
-            "reload" => {
-                self.service.reload();
-                Ok(J::Null)
-            }
             "start" => {
-                self.service.start();
+                self.begin();
                 Ok(J::Null)
             }
-            "request" => {
-                self.service.request(flag("receive"));
-                Ok(J::Null)
-            }
-            "run_now" => Ok(self.service.run_now(flag("receive"), limit("wait")).into()),
             "unsent" => Ok(self.service.unsent().into()),
             "before_exit" => Ok(self.leaving(limit("wait")).into()),
-            "publish" => Ok(terminals::publish(&self.local, &self.open()?).into()),
-            "import" => taken(importer::import_source(&self.open()?, &PathBuf::from(word("path")), flag("force")).map(|t| json!({"text": t}))),
-            "import_csv" => taken(importer::import_members_csv(&self.open()?, &PathBuf::from(word("path"))).map(|n| json!({"count": n}))),
-            "import_table" => taken(importer::import_table(&self.open()?, &PathBuf::from(word("path")), &word("table")).map(|n| json!({"count": n}))),
             other => Err(format!("知らない頼みです: {other}")),
         }
     }

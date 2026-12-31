@@ -1,7 +1,7 @@
 //! カレンダーの業務(`alltools_biz::calendar`)と、画面・カレンダーの Python とのつなぎ目。
 //!
-//! 受け持つもの(台帳の 暦1・暦2): 印刷用の1枚・月と日の表示・休みと連絡の登録と削除・履歴・共有との同期。
-//! 手元DB と同期の持ち主はここ。画面が読むだけの要求にはここで答え、書く要求は、Python が画面の鍵と
+//! 受け持つもの(台帳の 暦1〜暦3): 印刷用の1枚・月と日の表示・休みと連絡の登録と削除・履歴・共有との同期・
+//! 設定・配布設定・マスタ管理。手元DB・設定ファイル・同期の持ち主はここ(ログファイルだけは Python が書く)。画面が読むだけの要求にはここで答え、書く要求は、Python が画面の鍵と
 //! 送り元を確かめたあとで、知らせ `ask` の「仕事」(`do`)として頼んでくる。
 //!
 //! 受け持つのは、Python が「お願いします」(`ask`)と言ってきたときだけなので、大設定で Python の
@@ -33,7 +33,7 @@ const EXIT_SEND: Duration = Duration::from_secs(5);
 /// 起こし直しのとき、前の代の同期が終わるのを待つ上限
 const LAST_SYNC: Duration = Duration::from_secs(20);
 
-/// 業務から、記録と設定の保存を Python に頼む
+/// 業務から、記録と、ログの書き先のことを Python に頼む
 struct Python(Line);
 
 impl Host for Python {
@@ -47,11 +47,9 @@ impl Host for Python {
         self.0.send("/api/inner/record", &json!({"log": name, "level": level, "trace": trace, "text": text}));
     }
 
-    fn save_line(&self, line: &str) -> Result<(), String> {
-        if !self.0.alive.load(Ordering::SeqCst) {
-            return Err("カレンダーの処理が終わっています".into());
-        }
-        self.0.ask("/api/inner/save-line", &json!({"line": line}))
+    fn logs(&self, again: bool) -> Result<Value, String> {
+        let body = self.0.ask("/api/inner/logs", &json!({"again": again})).map_err(|e| format!("ログの書き先を聞けませんでした: {e}"))?;
+        serde_json::from_slice(&body).map_err(|e| e.to_string())
     }
 }
 

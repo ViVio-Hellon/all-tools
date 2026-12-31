@@ -37,8 +37,8 @@ impl Line {
         }
     }
 
-    /// 渡して、受け取れたかを確かめる
-    pub fn ask(&self, path: &str, body: &Value) -> Result<(), String> {
+    /// 渡して、答えの本文を受け取る
+    pub fn ask(&self, path: &str, body: &Value) -> Result<Vec<u8>, String> {
         let headers = vec![
             ("Host".into(), TOOL_HOST.into()),
             ("Content-Type".into(), "application/json".into()),
@@ -46,7 +46,7 @@ impl Line {
         ];
         let data = body.to_string();
         match self.bridge.call_with("POST", path, "", headers, data.as_bytes(), TELL_LIMIT)? {
-            r if r.status == 200 => Ok(()),
+            r if r.status == 200 => Ok(r.body),
             r => Err(r.status.to_string()),
         }
     }

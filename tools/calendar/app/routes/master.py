@@ -28,11 +28,12 @@ from calendar_app import admin_password, config, master_admin
 from calendar_app.logging_utils import get_logger
 from calendar_app.presenters import master as presenter
 
-from . import get_db
+from . import get_db, relay_posts
 
 log = get_logger("app.routes.master")
 
 bp = Blueprint("master", __name__)
+bp.before_request(relay_posts)
 
 #: 断りの種別を HTTP に写す(``docs/設計.md`` §1)。
 #:   400 … 入力の形が違う。**サーバの状態は動いていない**

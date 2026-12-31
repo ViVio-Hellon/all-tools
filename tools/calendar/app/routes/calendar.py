@@ -36,13 +36,13 @@ from typing import Any, Optional
 
 from flask import Blueprint, Response, jsonify, render_template, request
 
-from calendar_app import config, follower, printing, settings as user_settings, sync_service
+from calendar_app import config, printing, settings as user_settings, sync_service
 from calendar_app.logging_utils import get_logger
 from calendar_app.presenters import calendar as presenter
 from calendar_app.repository import Repository
 
 from .. import shell
-from . import get_db
+from . import get_db, relay
 
 log = get_logger("app.routes.calendar")
 
@@ -119,15 +119,6 @@ def comment_targets():
 # ---------------------------------------------------------------------------
 # 登録・削除
 # ---------------------------------------------------------------------------
-def _by_exe(what: str) -> Optional[Any]:
-    """exe が受け持っていれば、確かめる・書く・答えるまでを頼む。Python が受け持っていれば None。"""
-    owner = follower.owner()
-    if owner is None:
-        return None
-    status, body = owner.screen(what, request.get_json(silent=True) or {})
-    return jsonify(body), status
-
-
 def _require_source() -> Optional[Any]:
     """書き先が決まっていなければ断る。通れば ``None``。
 
@@ -156,7 +147,7 @@ def register_rest():
     直・残業繋ぎ・早出繋ぎは、**3交替(A/B/C/D班)の人だけ**に聞く。
     昼勤・日勤の人は直そのものが無いので、送られてきても捨てる。
     """
-    done = _by_exe("rest")
+    done = relay("rest")
     if done is not None:
         return done
     blocked = _require_source()
@@ -210,7 +201,7 @@ def register_rest():
 @bp.post("/api/comment")
 def register_comment():
     """コメント・連絡を登録する (tkinter 版 ``_register_comment``)。"""
-    done = _by_exe("comment")
+    done = relay("comment")
     if done is not None:
         return done
     blocked = _require_source()
@@ -260,7 +251,7 @@ def delete():
     最終確認は画面側のモーダルで取る ── 取り消せない操作なので、
     トーストではなく止める確認にしてある。
     """
-    done = _by_exe("delete")
+    done = relay("delete")
     if done is not None:
         return done
     blocked = _require_source()

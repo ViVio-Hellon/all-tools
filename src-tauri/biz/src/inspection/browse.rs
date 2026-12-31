@@ -20,7 +20,7 @@ fn roots() -> Vec<J> {
 }
 
 /// pathlib の `suffix`(頭と終わりの `.` は見ない)
-fn suffix(name: &str) -> &str {
+pub(crate) fn suffix(name: &str) -> &str {
     match name.rfind('.') {
         Some(i) if i > 0 && i + 1 < name.len() => &name[i..],
         _ => "",

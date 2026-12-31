@@ -1,7 +1,9 @@
-"""カレンダー(台帳の 暦1・暦2)を、本物の exe で Rust と Python の両方に動かさせて比べる
+"""カレンダー(台帳の 暦1〜暦3)を、本物の exe で Rust と Python の両方に動かさせて比べる
 
     印刷     同じ手元DB・設定・カレンダーマスタ → 応答の本文と見出しが同じ(出力日時だけ、そろえてから比べる)
     同じ操作 登録・削除・同期・取り込み・設定・履歴 → 応答・手元DB・共有・ログの操作の行が同じ
+    設定     参照パス・ライン・パスワード・ログフォルダ・配布設定・マスタ管理 → 応答・設定ファイル・共有・配布設定が同じ
+    起動     配布設定・予約・アクセス権限を、開いたときに受け取る
     終わり方 共有が見えないまま終わる → 残した数を覚え、次に開いたときに送る
 """
 from __future__ import annotations
@@ -21,12 +23,15 @@ from tests import _exe                                             # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LINES = ("コイル", "LVC", "HVC", "作業長")
+#: 試験だけの管理者パスワード(環境変数で決める)
+WORD = "shiken-no-aikotoba"
 KEPT = ("content-type", "cache-control", "referrer-policy", "x-content-type-options")
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
 class CalendarTests(_exe.ExeCase):
     maxDiff = 3000
+    reserve = False
 
     def open(self, name: str, python: bool, line: str) -> None:
         """手元の領域と共有(写し)を分けて、1台を起こす。"""
@@ -34,6 +39,13 @@ class CalendarTests(_exe.ExeCase):
         share = self.place / "共有"
         share.mkdir(parents=True)
         self.shared(share)
+        if self.reserve:
+            conn = sqlite3.connect(share / "連絡帳.sqlite3")
+            names = ("端末キー", "PC名", "ログインID", "ライン", "次のライン", "版", "最終更新", "予約日時", "予約者")
+            conn.execute(f'CREATE TABLE "端末設定" ({", ".join(chr(34) + n + chr(34) + " TEXT NOT NULL DEFAULT " + chr(39) * 2 for n in names)})')
+            conn.execute('INSERT INTO "端末設定" ("端末キー","PC名","次のライン") VALUES (\'PC-1\',\'PC-1\',\'LVC\')')
+            conn.commit()
+            conn.close()
         self.data = self.place / "LineCalendar" / "data"
         self.data.mkdir(parents=True)
         (self.data / "settings.json").write_text(json.dumps(
@@ -44,7 +56,7 @@ class CalendarTests(_exe.ExeCase):
         self.env.update(ALLTOOLS_LOCAL_DIR=str(self.place / "AllTools"), ALLTOOLS_SETTINGS_PATH=str(portal),
                         ALLTOOLS_DISTRIBUTION_DIR=str(self.place / "まとめた配布設定"), LOCALAPPDATA=str(self.place),
                         XDG_DATA_HOME=str(self.place), CALENDAR_DISTRIBUTION_DIR=str(self.place / "配布設定"),
-                        CALENDAR_PC_NAME="PC-1", CALENDAR_LOGIN_ID="user1")
+                        CALENDAR_PC_NAME="PC-1", CALENDAR_LOGIN_ID="user1", CALENDAR_ADMIN_PASSWORD=WORD)
         self.run_ = self.start()
         portal_url = self.run_.wait_for("ready")["url"].split("?")[0].rstrip("/")
         page = _exe.http(portal_url + "/")[2].decode("utf-8")
@@ -149,6 +161,7 @@ class CalendarTests(_exe.ExeCase):
             return value
         value = value.replace(json.dumps(str(self.place))[1:-1], "<場所>").replace(str(self.place), "<場所>")
         value = re.sub(r"\b[0-9a-f]{32}\b", "<送信ID>", value)
+        value = re.sub(r"pbkdf2\$[^\"\s]+", "<撹拌した値>", value)
 
         def when(m):
             at = datetime.fromisoformat(m[0].replace("/", "-"))
@@ -248,6 +261,97 @@ class CalendarTests(_exe.ExeCase):
                     self.assertEqual(want[table], got[table])
         self.assertEqual(by_python[3], by_rust[3], "ログ")
         self.assertGreater(len(by_rust[3]), 20)
+
+    def arrange(self, name: str, python: bool) -> tuple:
+        self.open(name, python, "作業長")
+        try:
+            share, out, ok = self.place / "共有", [], {"password": WORD}
+            do = lambda *a, **k: out.append(self.ask(*a, **k))                                     # noqa: E731
+            post = lambda what, **body: do("POST", f"/api/{what}", body)                           # noqa: E731
+            see = lambda: (self.idle(), do("GET", "/api/settings"))                                # noqa: E731
+            self.ask("POST", "/api/screen/claim", {"screen_id": "gamen-1", "force": True})
+            post("settings/auto-sync", enabled=False, interval=3600)
+            see()
+            do("POST", "/api/settings/theme", {"theme": "dark"}, **{"X-Screen-Id": "betsu"})
+            do("POST", "/api/settings/theme", [])
+            for theme in ("dark", "x"):
+                post("settings/theme", theme=theme)
+            for more in ({}, {"password": "x"}, ok):
+                post("settings/line", line="HVC", **more)
+            post("settings/paths", data_db_dir=str(self.place / "無い"), **ok)
+            post("settings/paths", data_db_dir=str(share), master_db_dir=str(share), **ok)
+            (self.place / "記録").mkdir()
+            for folder in (str(self.place / "無い"), str(self.place / "記録")):
+                post("settings/log-dir", log_dir=folder)
+            self.assertTrue(list((self.place / "記録" / "PC-1").glob("*.log")), "指定の所へ書かない")
+            see()
+            post("settings/log-dir", log_dir="")
+            for path in (str(share), str(self.place / "記録"), str(self.place / "無い"), ""):
+                post("settings/browse", path=path)
+            post("settings/admin-password", current="x", new="tsugi-no-aikotoba", confirm="tsugi-no-aikotoba")
+            post("settings/admin-password", current=WORD, new="tsugi-no-aikotoba", confirm="tsugi-no-aikotoba")
+            post("settings/line", line="LVC", **ok)
+            post("settings/admin-password", current="tsugi-no-aikotoba", reset=True)
+            items = ["PCライン", "自動同期", "保存用DBフォルダ", "マスタDBフォルダ", "ログフォルダ"]
+            post("settings/distribution/export", items=items)
+            post("settings/distribution/export", items=items, **ok)
+            see()
+            given = [self.steady((self.place / "配布設定" / n).read_bytes().decode("utf-8")) for n in ("設定.json", "はじめに読む.txt")]
+            post("settings/line", line="コイル", **ok)
+            post("settings/distribution/reapply", **ok)
+            see()
+            for table in ("班員名簿", "端末設定", "アクセス権限", "閲覧権限", "削除履歴", "x"):
+                do("GET", f"/api/master?table={table}&q=&sort=PC名&desc=1")
+            post("master/save", table="班員名簿", key="9001", values={"班": "B"}, expected={"班": "A"}, view={"q": "見本"})
+            post("master/save", table="班員名簿", key="9001", values={"班": "C"}, expected={"班": "A"})
+            post("master/add", table="班員名簿", values={"管理番号": "9009", "名前": "見本 九", "担当ライン": "HVC"})
+            post("master/delete", table="班員名簿", key="無い")
+            post("master/add", table="閲覧権限", values={"PC名": "PC-1", "休みを見るライン": "全部"}, **ok)
+            post("master/add", table="アクセス権限", values={"PC名": "PC-1", "権限": "HVC"}, **ok)
+            post("master/add", table="端末設定", values={"PC名": "PC-5", "次のライン": "LVC"}, **ok)
+            see()
+            post("settings/distribution/remove", **ok)
+            self.assertFalse((self.place / "配布設定").exists())
+            tables = [self.tables(share / n) for n in ("連絡帳.sqlite3", "梱包資材マスタ.sqlite3", "カレンダーマスタ.sqlite3")]
+            logs = [re.sub(r"^.*?\| (INFO|WARNING|ERROR) +\|", r"\1 |", self.steady(line)) for line in self.log().splitlines()
+                    if re.search(r"操作 |断りました|変えました|変えます|変更しました|書き出しました|読み込み|戻しました|直しました|追加しました|アクセス権限", line)]
+            # 書いた糸の名前・操作の番号・かかった時間と、開発用の細かい記録は、作りが違えば変わる(水準・部品の名前・文を比べる)
+            logs = [re.sub(r"\(\d+ms\)|\b[rs]=\w+", "", " | ".join(p for i, p in enumerate(line.split(" | ")) if i not in (2, 3)))
+                    for line in logs if "| DEBUG |" not in line]
+            self.assertNotIn(WORD, self.log(), "パスワードをログに出した")
+            return out, self.steady((self.data / "settings.json").read_text(encoding="utf-8")), given, *tables, sorted(logs)
+        finally:
+            self._end(self.run_)
+
+    def test_設定とマスタの答えも残る中身も同じ(self) -> None:
+        by_python, by_rust = self.arrange("sp", True), self.arrange("sr", False)
+        for want, got in zip(by_python[0], by_rust[0]):
+            with self.subTest(what=want[:3]):
+                self.assertEqual(want, got)
+        for part, want, got in zip(("設定ファイル", "配布設定", "連絡帳", "マスタ", "カレンダーマスタ", "ログ"), by_python[1:], by_rust[1:]):
+            with self.subTest(part=part):
+                self.assertEqual(want, got)
+
+    def test_開いたときに配布設定と予約と権限を受け取る(self) -> None:
+        for python in (True, False):
+            with self.subTest(python=python):
+                name = f"boot{python}"
+                share = self.dir / name / "共有"
+                dist = self.dir / name / "配布設定"
+                dist.mkdir(parents=True)
+                (dist / "設定.json").write_text(json.dumps({"format": 1, "settings": {"自動同期間隔秒": 77, "PCライン": "HVC"}}, ensure_ascii=False), encoding="utf-8")
+                self.reserve = True
+                self.open(name, python, "コイル")
+                try:
+                    conf = json.loads((self.data / "settings.json").read_text(encoding="utf-8"))
+                    self.assertEqual((conf["自動同期間隔秒"], conf["PCライン"]), (77, "LVC"), "配った設定は無いものだけ・予約は受け取る")
+                    self.assertNotIn("LVC", str([r[5] for r in self.tables(share / "連絡帳.sqlite3")["端末設定"][1:]]), "予約が残っている")
+                    for text in ("配布設定を読み込みました: 取り込み間隔(秒)", "予約されていたラインを設定しました: LVC"):
+                        self.assertIn(text, self.log())
+                    self.assertNotIn("Traceback", self.log())
+                finally:
+                    self.reserve = False
+                    self._end(self.run_)
 
     def test_送れないまま終わっても次に送る(self) -> None:
         self.open("exit", False, "作業長")

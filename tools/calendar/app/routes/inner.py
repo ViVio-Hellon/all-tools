@@ -1,7 +1,7 @@
 """日報複合ツールの exe から来る、内側の口
 
     POST /api/inner/record      exe の記録を、このツールのログに書く
-    POST /api/inner/save-line   この端末のラインを設定ファイルに保存する(アクセス権限の表に合わせるとき)
+    POST /api/inner/logs        ログの書き先を答える(``again`` なら、設定を読み直して決め直す)
     POST /api/inner/follow      用意が済んだ返事
     POST /api/inner/reply       頼んだ仕事の答え
 
@@ -16,7 +16,6 @@ import logging
 from flask import Blueprint, abort, jsonify, request
 
 from calendar_app import follower, logging_utils
-from calendar_app import settings as user_settings
 from calendar_app.logging_utils import get_logger
 
 bp = Blueprint("inner", __name__)
@@ -41,10 +40,9 @@ def record():
     return jsonify({"ok": True})
 
 
-@bp.post("/api/inner/save-line")
-def save_line():
-    user_settings.save_my_line(request.get_json()["line"])
-    return jsonify({"ok": True})
+@bp.post("/api/inner/logs")
+def logs():
+    return jsonify(logging_utils.reconfigure() if request.get_json()["again"] else logging_utils.status())
 
 
 @bp.post("/api/inner/follow")

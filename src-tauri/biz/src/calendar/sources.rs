@@ -1,5 +1,5 @@
 //! この端末の設定と、取り込み元の置き場所(元: `calendar_app/settings.py` `config.py` `sources.py`)。
-//! 設定ファイルは読むだけ(書くのは、台帳の 暦3 まで Python)
+//! 書くのは `local.rs`
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,13 +63,18 @@ impl Places {
     /// 打たれた道を、実際に見に行く道にする。空なら None
     pub fn resolve(&self, given: &str) -> Option<PathBuf> {
         let trimmed = Some(strip(given).trim_matches('"')).filter(|t| !t.is_empty())?;
-        let path = match trimmed.strip_prefix('~') {
+        let path = self.expand(trimmed);
+        Some(if path.is_absolute() || trimmed.starts_with("\\\\") { path } else { abspath(&self.app_dir.join(path)) })
+    }
+
+    /// `Path.expanduser()`
+    pub fn expand(&self, given: &str) -> PathBuf {
+        match given.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => {
                 self.home.join(rest.trim_start_matches(['/', std::path::MAIN_SEPARATOR]))
             }
-            _ => PathBuf::from(trimmed),
-        };
-        Some(if path.is_absolute() || trimmed.starts_with("\\\\") { path } else { abspath(&self.app_dir.join(path)) })
+            _ => PathBuf::from(given),
+        }
     }
 
     fn folder(&self, values: &Values, key: &str, default: &str) -> Option<PathBuf> {
@@ -82,8 +87,12 @@ impl Places {
     }
 
     /// マスタDB。フォルダに届かなければ断る(保存用のフォルダの古いマスタを使わない)
+    pub fn master_folder(&self, values: &Values) -> Option<PathBuf> {
+        self.folder(values, "マスタDBフォルダ", &self.master_dir)
+    }
+
     pub fn master_db(&self, values: &Values) -> Source<Option<PathBuf>> {
-        for folder in [self.folder(values, "マスタDBフォルダ", &self.master_dir), self.folder(values, "保存用DBフォルダ", &self.data_dir)].into_iter().flatten() {
+        for folder in [self.master_folder(values), self.data_folder(values)].into_iter().flatten() {
             if let Some(found) = find(&folder, MASTER, true)? {
                 return Ok(Some(found));
             }

@@ -39,7 +39,7 @@ use proc::Registry;
 use settings::{Admin, Settings, Values, THEMES};
 use worker::Machine;
 
-use crate::admin_password::{MIN_LENGTH, SALT_BYTES};
+use crate::admin_password::{salt, MIN_LENGTH};
 use crate::pyjson::py_str;
 use crate::pynum::{py_float, strip};
 use crate::pypath::normpath;
@@ -428,13 +428,4 @@ fn cscript() -> String {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let at = Path::new(&root).join("System32").join("cscript.exe");
     if at.is_file() { at } else { proc::which("cscript.exe").unwrap_or(at) }.display().to_string()
-}
-
-/// 毎回ちがう16バイト
-fn salt() -> [u8; SALT_BYTES] {
-    let mut out = [0; SALT_BYTES];
-    for b in &mut out {
-        *b = out::random_below(256) as u8;
-    }
-    out
 }

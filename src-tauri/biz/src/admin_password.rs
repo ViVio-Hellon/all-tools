@@ -6,6 +6,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
+use crate::inspection::out::random_below;
 use crate::log;
 use crate::pystr::head;
 use crate::user_settings::{is_set, Settings};
@@ -16,6 +17,11 @@ const SCHEME: &str = "pbkdf2";
 pub const ITERATIONS: u32 = 200_000;
 pub const SALT_BYTES: usize = 16;
 pub const MIN_LENGTH: usize = 4;
+
+/// 毎回ちがう16バイト
+pub fn salt() -> [u8; SALT_BYTES] {
+    std::array::from_fn(|_| random_below(256) as u8)
+}
 
 /// `pbkdf2$<繰り返し>$<塩>$<結果>`
 pub fn encode(password: &str, salt: &[u8], iterations: u32) -> String {

@@ -71,7 +71,7 @@ TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
 #:                       (exe の合言葉で確かめる。``routes/inner.py``)
 SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive", "/api/ui-memory",
                                  "/api/shutdown", "/api/client-log", "/api/inner/record",
-                                 "/api/inner/save-line", "/api/inner/follow", "/api/inner/reply"})
+                                 "/api/inner/logs", "/api/inner/follow", "/api/inner/reply"})
 
 #: 受け付けるホスト名。DNS リバインディング対策(上の 2 番)
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})

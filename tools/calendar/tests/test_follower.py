@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
@@ -13,7 +12,7 @@ from unittest import mock
 
 from ._web import auth, make_client
 
-from calendar_app import follower, sync_service
+from calendar_app import follower, logging_utils, sync_service
 
 
 class FollowerTests(unittest.TestCase):
@@ -51,7 +50,7 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(name, "ask")
         self.assertEqual(second["do"], "start", "同期も exe が始める")
         self.assertIsInstance(sync_service.get_service(), follower.RemoteService)
-        self.assertEqual(set(values), {"homes", "backups", "operator", "app_dir", "home", "data_dir", "master_dir", "login", "pc", "version"})
+        self.assertEqual(set(values), {"homes", "backups", "operator", "app_dir", "home", "data_dir", "master_dir", "login", "pc", "version", "facts"})
         json.dumps(values)
 
     def test_頼まないとき(self) -> None:
@@ -94,25 +93,49 @@ class FollowerTests(unittest.TestCase):
     def test_仕事を頼んで答えを受け取る(self) -> None:
         self.assertTrue(follower.start())
         owner = follower.owner()
-        self.answers.update(rest={"status": 409, "body": {"error": "x"}}, ack={"count": 2}, busy=True, before_exit=3,
+        self.answers.update(rest={"status": 409, "body": {"error": "x"}}, busy=True, before_exit=3,
                             sync={"state": "OFFLINE", "pending": 1, "message": "m", "sent_at": "a", "received_at": "b", "busy": False,
                                   "configured": True, "reachable": False, "enabled": True})
         self.assertEqual(owner.screen("rest", {"code": "1"}), (409, {"error": "x"}))
         self.assertEqual(self.told[-1][1]["given"], {"body": {"code": "1"}})
-        self.assertEqual((owner.acknowledge(), owner.busy_labels(), sync_service.send_before_exit(1)), (2, [sync_service.BUSY_LABEL], 3))
+        self.assertEqual((owner.busy_labels(), sync_service.send_before_exit(1)), ([sync_service.BUSY_LABEL], 3))
         status = owner.status()
         self.assertEqual((status.state.name, status.pending, status.last_sent_at, owner.reachable), ("OFFLINE", 1, "a", False))
 
-    def test_取り込みの断りはPythonと同じ例外(self) -> None:
-        from calendar_app import importer
-        from calendar_app.dbkit.source_db import SourceError
+    def test_設定とマスタの変更はまとめてexeへ回す(self) -> None:
         self.assertTrue(follower.start())
-        for kind, error in (("pending", importer.PendingChangesError), ("local", sqlite3.OperationalError), ("source", SourceError), ("bad", ValueError)):
-            self.answers["import"] = {"failed": kind, "why": "理由"}
-            with self.subTest(kind=kind), self.assertRaisesRegex(error, "理由"):
-                importer.import_source(None, "x.sqlite3")
-        self.answers["import"] = {"text": "x から取り込み"}
-        self.assertEqual(importer.import_source(None, "x.sqlite3").describe(), "x から取り込み")
+        client = make_client()
+        self.answers["sync"] = {"state": "OFFLINE", "pending": 0, "message": "", "sent_at": "", "received_at": "", "busy": False, "configured": True, "reachable": True, "enabled": True}
+        self.answers["busy"] = False
+        for path in ("settings/line", "settings/distribution/export", "sync/now", "sync/skipped/ack", "import/csv", "master/save"):
+            self.answers[path] = {"status": 422, "body": {"path": path}}
+            with self.subTest(path=path):
+                res = client.post(f"/api/{path}", json={"a": 1}, headers=auth())
+                self.assertEqual((res.status_code, res.get_json()), (422, {"path": path}))
+                self.assertEqual(self.told[-1][1]["given"], {"body": {"a": 1}})
+        client.post("/api/settings/line", json=[1], headers=auth())
+        self.assertEqual(self.told[-1][1]["given"], {"body": {}})
+        count = len(self.told)
+        self.assertEqual(client.get("/settings").status_code, 200, "見るだけの口は回さない")
+        self.assertEqual([t for t in self.told[count:] if t[1].get("do") not in ("sync", "busy")], [])
+
+    def test_始めるのに失敗しても持ち主は2つにならない(self) -> None:
+        del self.answers["start"]
+        with mock.patch.object(follower.RemoteService, "start", side_effect=follower.ExeFailed("止まった")), self.assertLogs(follower.log, "WARNING"):
+            self.assertTrue(follower.start())
+        self.assertIsNotNone(follower.owner())
+
+    def test_パスワードを記録に出さない(self) -> None:
+        from calendar_app import config
+        with mock.patch.object(follower.log, "info") as seen:
+            follower.start()
+        self.assertNotIn(config.ADMIN_PASSWORD, str(seen.call_args_list))
+
+    def test_ログの書き先を答える(self) -> None:
+        client, headers = make_client(), {**auth(), follower.HEADER: "abc"}
+        with mock.patch.dict(os.environ, {follower.ENV: "abc"}), mock.patch.object(logging_utils, "reconfigure", return_value={"folder": "あと"}):
+            self.assertEqual(client.post("/api/inner/logs", json={"again": True}, headers=headers).get_json(), {"folder": "あと"})
+            self.assertEqual(client.post("/api/inner/logs", json={"again": False}, headers=headers).get_json(), logging_utils.status())
 
     def test_答えが無いときに待ち続けない(self) -> None:
         self.assertTrue(follower.start())

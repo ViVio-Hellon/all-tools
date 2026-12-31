@@ -54,11 +54,12 @@ from calendar_app.logging_utils import get_logger
 from calendar_app.presenters import settings as presenter
 
 from .. import shell
-from . import get_db
+from . import get_db, relay_posts
 
 log = get_logger("app.routes.settings")
 
 bp = Blueprint("settings", __name__)
+bp.before_request(relay_posts)
 
 #: CSV の拡張子 (班員名簿の逃げ道)
 CSV_SUFFIXES = (".csv",)

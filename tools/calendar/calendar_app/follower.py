@@ -1,11 +1,11 @@
 """切り替えた業務を、日報複合ツールの exe(Rust)に受け持ってもらうときの、Python の側
 
-exe が受け持つもの(``docs/Rust移行台帳.md`` の 暦1・暦2): 印刷用の1枚・月と日の表示・休みと連絡の登録と削除・
-履歴・共有との同期・取り込み。
+exe が受け持つもの(``docs/Rust移行台帳.md`` の 暦1〜暦3): 印刷用の1枚・月と日の表示・休みと連絡の登録と削除・
+履歴・共有との同期・取り込み・設定・配布設定・マスタ管理。
 
-    exe  … **手元DB と同期の、ただ1つの持ち主。** 登録・削除・送信・取り込み・端末設定の報告は exe が書く
+    exe  … **手元DB・設定ファイル・同期の、ただ1つの持ち主。** 共有(マスタも)へ書くのも exe だけ
     ここ … 画面の鍵・送り元・画面の錠を確かめ、操作の記録を残す。仕事は ``call()`` で exe に頼む。
-           設定ファイル・マスタ管理・ログファイルの持ち主は、まだこちら(暦3 で移す)
+           ログファイルに書くのは、こちらだけ
 
 始まり方: 起動の終わりに ``start()`` が、置き場所を exe に渡して「お願いします」(知らせ ``ask``)と言い、
 用意が済んだ返事(``first``)を待つ。返事に困りごとがあれば exe には退いてもらい、Python が受け持つ。
@@ -45,7 +45,7 @@ _STORE_FAMILY = re.compile(
 START_LIMIT_SEC = 120.0
 #: ふだんの頼みの答えを待つ上限(手元DB の錠を待つ 5 秒より長く)
 CALL_LIMIT_SEC = 60.0
-#: 同期・取り込みの答えを待つ上限
+#: 同期・取り込み・共有を見る設定の答えを待つ上限
 LONG_LIMIT_SEC = 600.0
 
 log = get_logger("follower")
@@ -122,16 +122,38 @@ def places() -> dict[str, Any]:
     who = identity()
     return {"homes": homes(), "backups": homes(app_config.local_dir("backup")), "operator": operator_name(), "app_dir": str(app_config.APP_ROOT), "home": str(Path.home()),
             "data_dir": config.default_data_db_dir(), "master_dir": config.default_master_db_dir(),
-            "login": who.login_id, "pc": who.pc_name, "version": app_config.version_label()}
+            "login": who.login_id, "pc": who.pc_name, "version": app_config.version_label(), "facts": facts()}
 
 
-def start() -> bool:
-    """exe に受け持ってもらう。受け持ったら True(同期も exe が始める)。"""
-    global _problem
+def facts() -> dict[str, Any]:
+    """設定画面・配布設定・管理者パスワードに要る、決まったこと。**既定のパスワードが入るので、記録に出さない。**"""
+    from . import admin_password, distribution
+
+    secret, origin = admin_password.default_secret()
+    whole = distribution.integrated_path()
+    return {"version": app_config.version(), "display_name": app_config.display_name(),
+            "problems": [t for t in (app_config.load_error(), app_config.version_problem()) if t],
+            "app_root": str(app_config.APP_ROOT), "data_home": str(config.app_home()), "settings_file": str(config.settings_path()),
+            "sqlite_file": str(config.sqlite_path()), "backup": str(app_config.local_dir("backup")), "logs": str(app_config.local_dir("logs")),
+            "local_root": str(app_config.local_root()), "config_file": str(app_config.CONFIG_PATH), "dist": str(distribution.DIR),
+            "dist_where": distribution.integrated_where(distribution.DIR), "dist_whole": str(whole) if whole else "",
+            "admin": secret, "admin_given": origin == admin_password.SOURCE_ENV}
+
+
+def wanted() -> bool:
+    """exe に頼めるか(外枠の中で動いていて、大設定で Python の処理に戻していない)。"""
     if not os.environ.get(ENV) or _teller is None:
         return False
     if python_chosen():
-        log.info("大設定の「処理の切り替え」により、登録・同期・印刷も Python の処理で動きます")
+        log.info("大設定の「処理の切り替え」により、登録・同期・設定・印刷も Python の処理で動きます")
+        return False
+    return True
+
+
+def start() -> bool:
+    """exe に受け持ってもらう。受け持ったら True(配布設定・予約・アクセス権限・同期の始まりも exe が受け持つ)。"""
+    global _problem
+    if not wanted():
         return False
     _first.clear()
     _problem = ""
@@ -152,8 +174,12 @@ def start() -> bool:
 
     service = RemoteService()
     sync_service.use(service)
-    service.start()
-    log.info("登録・同期・履歴・印刷は exe(Rust)が受け持ちます")
+    log.info("登録・同期・履歴・設定・印刷は exe(Rust)が受け持ちます")
+    try:
+        service.start()
+    except ExeFailed as exc:
+        # もう exe が持ち主になっている。ここで Python が始めると、持ち主が2つになる
+        log.warning("起動のときの設定と同期を exe が始めたか確かめられません: %s", exc)
     return True
 
 
@@ -249,37 +275,16 @@ class RemoteService:
 
         return [BUSY_LABEL] if self.is_busy() else []
 
-    def reload(self) -> None:
-        call("reload")
-
     def start(self) -> None:
-        call("start")
+        call("start", LONG_LIMIT_SEC)
 
     def stop(self) -> None:
         """止めるのは exe(終わるときに自分で止める)。"""
 
-    def request(self, *, receive: bool = True) -> bool:
-        call("request", receive=receive)
-        return True
-
-    def run_now(self, *, receive: bool = True, wait_sec: float = 60.0) -> bool:
-        return bool(call("run_now", LONG_LIMIT_SEC, receive=receive, wait=wait_sec))
-
-    def sync_now(self, *, receive: bool = True) -> Any:
-        self.run_now(receive=receive)
-        return self.status()
-
-    # ---- 同期のほかに、手元DB・共有へ書く仕事 ----------------------------
     def screen(self, what: str, body: Any) -> tuple[int, dict[str, Any]]:
-        """登録・削除(``rest`` ``comment`` ``delete``)。状態の番号と本文。"""
-        done = call(what, body=body)
+        """画面からの頼み(``/api/`` の後ろの道)。状態の番号と本文。"""
+        done = call(what, CALL_LIMIT_SEC if what in ("rest", "comment", "delete") else LONG_LIMIT_SEC, body=body)
         return done["status"], done["body"]
-
-    def acknowledge(self) -> int:
-        return int(call("ack")["count"])
-
-    def publish(self) -> bool:
-        return bool(call("publish", LONG_LIMIT_SEC))
 
     def send_before_exit(self, timeout: float) -> int:
         try:
@@ -288,17 +293,3 @@ class RemoteService:
             # 外枠が先に閉じたときは、exe が自分で送ってから閉じている
             log.info("終わる前の送信は exe に任せました: %s", exc)
             return 0
-
-    def take_in(self, what: str, **given: Any) -> dict[str, Any]:
-        """取り込み(``import`` ``import_table`` ``import_csv``)。断りは、Python の取り込みと同じ例外にする。"""
-        import sqlite3
-
-        from .dbkit.source_db import SourceError
-        from .importer import PendingChangesError
-
-        done = call(what, LONG_LIMIT_SEC, **given)
-        if "failed" in done:
-            kinds = {"pending": PendingChangesError, "local": sqlite3.OperationalError, "local_other": sqlite3.DatabaseError,
-                     "source": SourceError}
-            raise kinds.get(done["failed"], ValueError)(done["why"])
-        return done

@@ -101,6 +101,7 @@ fn 印刷の1枚が1字も違わない() {
             login: "user1".into(),
             pc: "PC-1".into(),
             version: "VER9.<9>".into(),
+            ..Boot::default()
         });
         let html = business.print(p["year"].as_i64().unwrap(), p["month"].as_i64().unwrap(), now).unwrap();
         let want = s(&p["html"]);

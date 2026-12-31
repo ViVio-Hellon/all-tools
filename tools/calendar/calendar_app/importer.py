@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import config, db, follower, sources
+from . import config, db, sources
 from .dbkit import outbox_sync, source_db
 from .logging_utils import debug_log
 from .sync import reconcile_after_reimport, total_pending_count
@@ -54,16 +54,12 @@ class ImportResult:
     skipped: list[str] = field(default_factory=list)
     #: どの開き方で読めたか。**「手元への写し」なら中身が少し古いことがある**
     opened_by: str = ""
-    #: exe が取り込んだときの、出来上がりの文(``follower``)
-    text: str = ""
 
     @property
     def total(self) -> int:
         return sum(self.tables.values())
 
     def describe(self) -> str:
-        if self.text:
-            return self.text
         parts = [f"{name}: {count} 件" for name, count in self.tables.items()]
         text = f"{Path(self.source).name} から取り込み -> " + ", ".join(parts)
         if self.skipped:
@@ -296,10 +292,6 @@ def import_source(conn: sqlite3.Connection, path: str | Path, *,
     書くだけなので一瞬で済む。待ちきれなかった登録は画面に「もう一度」を
     出す(``app/routes/calendar.py``)── 黙って消えるよりずっとよい。
     """
-    owner = follower.owner()
-    if owner is not None:
-        done = owner.take_in("import", path=str(Path(path)), force=force)
-        return ImportResult(source=str(path), text=done["text"])
     # 入口の数は記録のためだけ。**断るかどうかは入れ替える直前に決める**
     # (下の BEGIN IMMEDIATE の中)。名簿だけの取り込み元なら断らない
     pending = total_pending_count(conn)
@@ -403,9 +395,6 @@ def import_master_table(conn: sqlite3.Connection, path: str | Path,
     気にせず単独で入れ直せる。書き戻しのある表を渡された場合は、
     その安全確認を飛ばすことになるので断る。
     """
-    owner = follower.owner()
-    if owner is not None:
-        return owner.take_in("import_table", path=str(Path(path)), table=table_name)["count"]
     if table_name in _SPEC_BY_SOURCE_TABLE:
         raise ValueError(
             f"{table_name} は取り込み元へ書き戻す表なので、"
@@ -449,9 +438,6 @@ def import_members_csv(conn: sqlite3.Connection, csv_path: str | Path) -> int:
     import csv as _csv
 
     path = Path(csv_path)
-    owner = follower.owner()
-    if owner is not None:
-        return owner.take_in("import_csv", path=str(path))["count"]
     expected = ["管理番号", "苗字", "班", "名前", "読み", "担当ライン"]
 
     # Excel が書き出す CSV は BOM 付き UTF-8 か CP932 のことが多い

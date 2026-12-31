@@ -6,11 +6,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use alltools_biz::calendar::importer::{import_members_csv, import_source, import_table};
 use alltools_biz::calendar::local::Host;
 use alltools_biz::calendar::sources::Places;
-use alltools_biz::calendar::{Boot, Business};
+use alltools_biz::calendar::{terminals, Boot, Business, Facts};
 use alltools_biz::log::Level;
+use alltools_biz::pyjson::dumps;
 use alltools_biz::pytime::strptime;
 use chrono::{Local, NaiveDate, TimeDelta};
 use common::*;
@@ -20,13 +23,16 @@ fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 11, 9).unwrap()
 }
 
-/// 設定ファイルを書くのは Python の代わり
-struct Settings(PathBuf);
-impl Host for Settings {
+/// Python の代わり。ログの書き先だけを答える(見本の `where` と同じ決まり)
+struct Logs(PathBuf);
+impl Host for Logs {
     fn record(&self, _: &str, _: Level, _: &str, _: &str) {}
-    fn save_line(&self, line: &str) -> Result<(), String> {
-        change(&self.0, &json!({"PCライン": line}));
-        Ok(())
+    fn logs(&self, _: bool) -> Result<J, String> {
+        let conf: J = std::fs::read_to_string(self.0.join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let text = conf["ログフォルダ"].as_str().unwrap_or("").to_string();
+        let (own, bad) = (self.0.join("logs"), text.contains("書けない"));
+        let folder = if bad || text.is_empty() { own.clone() } else { self.0.parent().unwrap().join(&text).join(self.0.file_name().unwrap()) };
+        Ok(json!({"setting": text, "default": own, "folder": folder, "file": folder.join("x.log"), "fallback_reason": if bad { "書けません" } else { "" }, "keep_days": 30}))
     }
 }
 
@@ -35,7 +41,7 @@ fn change(path: &Path, more: &J) {
     for (k, v) in more.as_object().unwrap() {
         now[k] = v.clone();
     }
-    std::fs::write(path, now.to_string()).unwrap();
+    std::fs::write(path, dumps(&now)).unwrap();
 }
 
 /// 実行のたびに変わる値を、見本と同じ決まった字に替える
@@ -48,6 +54,11 @@ impl Steady {
     fn text(&self, given: &str) -> String {
         let (mut out, mut rest) = (String::new(), given);
         while let Some(c) = rest.chars().next() {
+            if rest.starts_with("pbkdf2$") {
+                out += "<撹拌した値>";
+                rest = &rest[rest.find(['"', ' ', '\n']).unwrap_or(rest.len())..];
+                continue;
+            }
             let hex = rest.bytes().take_while(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')).count();
             if hex == 32 {
                 let mut ids = self.ids.borrow_mut();
@@ -115,39 +126,51 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn new(root: &Path, name: &str, conf: &J) -> Self {
+    fn new(root: &Path, name: &str, conf: &J, admin: &str) -> Self {
         let home = root.join(name);
         std::fs::create_dir(&home).unwrap();
-        std::fs::write(home.join("settings.json"), conf.to_string()).unwrap();
+        std::fs::write(home.join("settings.json"), dumps(conf)).unwrap();
+        let text = |p: PathBuf| p.display().to_string();
         let boot = Boot {
             homes: vec![home.clone()],
             backups: vec![home.join("backup")],
-            places: Places { app_dir: root.into(), ..Places::default() },
+            places: Places { app_dir: root.into(), home: root.into(), ..Places::default() },
             login: "User1".into(),
             pc: name.into(),
             operator: "<だれ>".into(),
             version: "VER9.9.9".into(),
+            facts: Facts {
+                version: "9.9.9".into(), display_name: "見本カレンダー".into(), problems: vec!["版の書き方が違います".into()], app_root: text(root.into()), data_home: text(home.clone()),
+                settings_file: text(home.join("settings.json")), sqlite_file: text(home.join("calendar.db")), backup: text(home.join("backup")), logs: text(home.join("logs")),
+                local_root: text(home.clone()), config_file: text(root.join("config").join("app.json")), dist: root.join("配布設定"), dist_where: String::new(),
+                dist_whole: Some(root.join("まとめ").join("日報複合ツール.json")), admin: admin.into(), admin_given: false,
+            },
         };
-        let business = Business::with_host(boot, Arc::new(Settings(home.join("settings.json"))), true);
+        let business = Business::with_host(boot, Arc::new(Logs(home.clone())), true);
         Self { home, business }
     }
 
     fn step(&self, root: &Path, step: &J) -> J {
         let b = &self.business;
         let ask = |what: &str, given: J| b.ask(what, &given, today()).unwrap();
-        let place = |v: &J| json!(root.join(s(v)).display().to_string());
-        let taken = |v: J, key: &str| if v["failed"].is_null() { v[key].clone() } else { json!({"err": v["why"]}) };
+        let conn = b.local.connect().unwrap();
+        let place = |v: &J| root.join(s(v));
         match s(&step[0]) {
             "get" => {
                 let (path, query) = unpercent(s(&step[1]));
                 b.read(&path, &query, today()).map_or(J::Null, |(status, body)| json!([status, body]))
             }
-            "post" if step[1] == "sync/skipped/ack" => json!([200, ask("ack", json!({}))["sync"]]),
             "post" => {
-                let got = ask(s(&step[1]), json!({"body": step[2]}));
+                let mut body = step[2].clone();
+                for v in body.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+                    if let J::String(t) = v {
+                        *t = t.replace("<場所>", &root.display().to_string());
+                    }
+                }
+                let got = ask(s(&step[1]), json!({"body": body}));
                 json!([got["status"], got["body"]])
             }
-            "sync" => ask("run_now", json!({"receive": step[1], "wait": 5})),
+            "sync" => json!(b.service.run_now(step[1] == true, Duration::from_secs(5))),
             "sql" => {
                 let path = if step[1] == "local" { self.home.join("calendar.db") } else { root.join(s(&step[1])) };
                 make_db(&path, &step[2]);
@@ -159,19 +182,55 @@ impl Terminal {
             }
             "conf" => {
                 change(&self.home.join("settings.json"), &step[1]);
-                ask("reload", J::Null)
+                b.service.reload();
+                J::Null
+            }
+            "start" => ask("start", J::Null),
+            "file" => {
+                let path = place(&step[1]);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, unhex(s(&step[2]))).unwrap();
+                J::Null
             }
             "exit" => ask("before_exit", json!({"wait": 5})),
-            "publish" => ask("publish", J::Null),
-            "import" => taken(ask("import", json!({"path": place(&step[1]), "force": step[2]})), "text"),
-            "import_table" => taken(ask("import_table", json!({"path": place(&step[1]), "table": step[2]})), "count"),
+            "publish" => json!(terminals::publish(&b.local, &conn)),
+            "import" => said(import_source(&conn, &place(&step[1]), step[2] == true), |t| json!(t)),
+            "import_table" => said(import_table(&conn, &place(&step[1]), s(&step[2])), |n| json!(n)),
             "import_csv" => {
                 std::fs::write(root.join("名簿.csv"), unhex(s(&step[1]))).unwrap();
-                taken(ask("import_csv", json!({"path": place(&json!("名簿.csv"))})), "count")
+                said(import_members_csv(&conn, &root.join("名簿.csv")), |n| json!(n))
             }
             other => panic!("知らない手順: {other}"),
         }
     }
+}
+
+/// 設定ファイル・配布設定・控えの数・カレンダーマスタの中身(見本の `left_more` と同じ)
+fn left_more(root: &Path, home: &Path, now: usize, steady: &Steady, view: &J) -> Vec<(String, J)> {
+    let text = |p: PathBuf| std::fs::read(p).ok().map_or(J::Null, |b| steady.json(&json!(String::from_utf8(b).unwrap())));
+    let count = |p: PathBuf| -> Vec<J> {
+        let mut names: Vec<String> = std::fs::read_dir(p).into_iter().flatten().map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            let mut out = String::new();
+            let mut rest = name.as_str();
+            while let Some(c) = rest.chars().next() {
+                let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if n >= 6 {
+                    out += "<時刻>";
+                } else {
+                    out += &rest[..n.max(c.len_utf8())];
+                }
+                rest = &rest[n.max(c.len_utf8())..];
+            }
+            out
+        }).collect();
+        names.sort();
+        names.into_iter().map(J::from).collect()
+    };
+    let dist = root.join("配布設定");
+    vec![(format!("conf{now}"), text(home.join("settings.json"))), (format!("backup{now}"), count(home.join("backup")).into()),
+         ("dist".into(), [vec![text(dist.join("設定.json")), text(dist.join("はじめに読む.txt"))], count(dist)].concat().into()),
+         ("view".into(), dump(&root.join("share").join("カレンダーマスタ.sqlite3"), view).iter().map(|t| steady.json(t)).collect())]
 }
 
 #[test]
@@ -179,6 +238,15 @@ fn 登録から同期までの答えと残る中身が全部同じ() {
     let g = golden("暦2_同期.json");
     let mut d = Diff::default();
     d.same(|| "手元DB の表の文".into(), &g["schema"][0], &json!(include_str!("../src/calendar/store.sql")));
+    play(&g, d, "暦2 同期");
+}
+
+#[test]
+fn 設定とマスタの答えと残る中身が全部同じ() {
+    play(&golden("暦3_設定.json"), Diff::default(), "暦3 設定");
+}
+
+fn play(g: &J, mut d: Diff, name: &str) {
     for scene in list(&g["scenes"]) {
         let root = Temp::new("biz_calendar_sync");
         let (root, share) = (&root.0, root.0.join("share"));
@@ -187,7 +255,7 @@ fn 登録から同期までの答えと残る中身が全部同じ() {
             make_db(&share.join("連絡帳.sqlite3"), &scene["share"]);
             make_db(&share.join("梱包資材マスタ.sqlite3"), &scene["master"]);
         }
-        let terms = ["PC-1", "PC-2"].map(|n| Terminal::new(root, n, &scene["conf"]));
+        let terms = ["PC-1", "PC-2"].map(|n| Terminal::new(root, n, &scene["conf"], g["admin"].as_str().unwrap_or("x")));
         let steady = Steady { root: root.clone(), ids: RefCell::default() };
         let mut last: HashMap<String, J> = HashMap::new();
         let at = Cell::new(0);
@@ -207,6 +275,14 @@ fn 登録から同期までの答えと残る中身が全部同じ() {
                     }
                 }
             }
+            if !g["view"].is_null() {
+                for (key, seen) in left_more(root, &term.home, now, &steady, &g["view"]) {
+                    if last.get(&key) != Some(&seen) {
+                        left[&key] = seen.clone();
+                        last.insert(key, seen);
+                    }
+                }
+            }
             let what = |part: &str| format!("{} の {}番目 {} の{part}", scene["name"], at.get(), step[1]);
             d.same(|| what("答え"), &step[2], &answer);
             let mut keys: Vec<&String> = step[3].as_object().unwrap().keys().chain(left.as_object().unwrap().keys()).collect();
@@ -223,7 +299,7 @@ fn 登録から同期までの答えと残る中身が全部同じ() {
         let lines: J = terms.iter().map(|t| t.business.local.conf().get("PCライン").cloned().unwrap_or_default()).collect();
         d.same(|| format!("{} のラインの設定", scene["name"]), &scene["lines"], &lines);
     }
-    d.end("暦2 同期");
+    d.end(name);
 }
 
 // ------------------------------------------------------------------ 本当に同時に動かす
@@ -268,7 +344,7 @@ fn settle(terms: &[Terminal]) {
 fn 二台が同時に書いて途中で共有が消えても1件ずつ届く() {
     let root = Temp::new("biz_calendar_race");
     let share = share_of(&root.0);
-    let terms = ["PC-1", "PC-2"].map(|n| Terminal::new(&root.0, n, &conf()));
+    let terms = ["PC-1", "PC-2"].map(|n| Terminal::new(&root.0, n, &conf(), "x"));
     settle(&terms);
     let codes = ["A1", "A2", "B1", "B2", "B3"];
     std::thread::scope(|s| {
@@ -310,7 +386,7 @@ fn 二台が同時に書いて途中で共有が消えても1件ずつ届く() {
 fn 同じ送信が同時に来ても1件だけ書く() {
     let root = Temp::new("biz_calendar_twice");
     let share = share_of(&root.0);
-    let terms = [Terminal::new(&root.0, "PC-1", &conf())];
+    let terms = [Terminal::new(&root.0, "PC-1", &conf(), "x")];
     settle(&terms);
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -330,8 +406,8 @@ fn 同じ送信が同時に来ても1件だけ書く() {
 fn 裏の同期が登録を送り_止めると止まる() {
     let root = Temp::new("biz_calendar_loop");
     let share = share_of(&root.0);
-    let hand = Terminal::new(&root.0, "PC-1", &conf());
-    let business = Business::with_host(hand.business.local.boot.clone(), Arc::new(Settings(hand.home.join("settings.json"))), false);
+    let hand = Terminal::new(&root.0, "PC-1", &conf(), "x");
+    let business = Business::with_host(hand.business.local.boot.clone(), Arc::new(Logs(hand.home.clone())), false);
     business.ask("start", &J::Null, today()).unwrap();
     let wait = |what: &dyn Fn() -> bool| {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
