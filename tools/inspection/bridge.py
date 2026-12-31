@@ -209,6 +209,8 @@ def make_server_class():
             self.writer = writer
             self.reader = reader
             self.url = f"http://{DEFAULT_HOST}/"
+            from app import follower
+            follower.set_gone(self._stopped.is_set)
 
         def build(self) -> None:
             # 画面は外枠の窓から来る。Host の確認(DNS リバインディング対策)は

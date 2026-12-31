@@ -2,7 +2,7 @@
 # 起動・停止・状態(連携契約 v1)、各ツールの Python(bridge.py)との通り道、要求の振り分け(窓・Axum)
 [package]
 name = "alltools-core"
-version = "1.8.0"
+version = "1.8.1"
 edition = "2021"
 publish = false
 

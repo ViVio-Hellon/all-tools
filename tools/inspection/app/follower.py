@@ -19,6 +19,7 @@ import os
 import platform
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -40,11 +41,18 @@ bp = Blueprint("follower", __name__)
 
 #: 外枠へ知らせを出す口(`bridge.py` が入れる)
 _teller: Optional[Callable[..., None]] = None
+#: 外枠が閉じたか(`bridge.py` が入れる)。閉じたら、exe からはもう何も届かない
+_gone: Callable[[], bool] = lambda: False
 
 
 def set_teller(func: Optional[Callable[..., None]]) -> None:
     global _teller
     _teller = func
+
+
+def set_gone(func: Callable[[], bool]) -> None:
+    global _gone
+    _gone = func
 
 
 def python_chosen() -> bool:
@@ -174,15 +182,25 @@ class Follower:
                 "node": platform.node(), "pid": os.getpid()},
         }
 
-    def start(self) -> None:
-        """exe に始めてもらい、設定と(在れば)前回の一覧が届くまで待つ。"""
+    def start(self) -> bool:
+        """exe に始めてもらい、設定と(在れば)前回の一覧が届くまで待つ。
+
+        待つあいだに外枠が閉じたら False(起動の途中で「終了」を押したとき。待ち続けると、
+        日報複合ツールがいつまでも終わらない)。
+        """
         log.info("探す・一覧・設定は exe(Rust)が受け持ちます")
         assert _teller is not None
         _teller("ask", **self.places())
-        if not self._first.wait(START_LIMIT_SEC):
-            raise RuntimeError("日報複合ツールの exe から設定が届きません")
+        end = time.monotonic() + START_LIMIT_SEC
+        while not self._first.wait(0.1):
+            if _gone():
+                log.info("起動の途中で外枠が閉じたので、始めずに終わります")
+                return False
+            if time.monotonic() >= end:
+                raise RuntimeError("日報複合ツールの exe から設定が届きません")
         if self._problem:
             raise RuntimeError(self._problem)
+        return True
 
     # ---- 写しを受け取る ----------------------------------------------
     def take(self, data: Dict[str, Any]) -> None:

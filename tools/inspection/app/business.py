@@ -79,7 +79,8 @@ class InspectionBusiness:
         # 配布設定(アプリ直下の `配布設定/`)があれば、**一覧より先に**読む ──
         # 点検表フォルダが入っているので、読む前に探すと既定の場所を見る
         if self.follower:
-            self.follower.start()                 # 配布設定・ログの保存先・前回の一覧・検索は exe が始める
+            if not self.follower.start():         # 配布設定・ログの保存先・前回の一覧・検索は exe が始める
+                return
         else:
             if not self.demo:
                 self.distribution.apply_on_start()
