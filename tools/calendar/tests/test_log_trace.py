@@ -244,6 +244,13 @@ class WebTests(LogPlace):
         self.assertNotIn("ひみつの合言葉", text)
         self.assertIn('"password": "***"', text)
 
+    def test_パスワードを変えるときの値も残さない(self) -> None:
+        self.client.post("/api/settings/admin-password", headers=_web.auth(),
+                         json={"current": "いまのひみつ", "new": "つぎのひみつ", "confirm": "つぎのひみつ"})
+        text = self.read(self.default)
+        self.assertIn("/api/settings/admin-password", text)
+        self.assertNotIn("ひみつ", text)
+
     def test_読むだけの要求は残さない(self) -> None:
         """1秒ごとの問い合わせで、肝心の操作が埋もれないように。"""
         self.client.get("/api/sync", headers=_web.auth())

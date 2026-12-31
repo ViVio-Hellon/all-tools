@@ -31,6 +31,8 @@ const STATUSES: [(&str, &str); 3] = [("open", "未着手"), ("doing", "対策中
 pub const WHY_COUNT: usize = 5;
 const NOTE_MAX: usize = 400;
 const SECRET_WORDS: [&str; 6] = ["password", "passwd", "token", "secret", "合言葉", "パスワード"];
+/// 管理者パスワードを変えるときの鍵。文字の値だけ伏せる
+const CHANGE_KEYS: [&str; 3] = ["current", "new", "confirm"];
 const INPUT_MAX_ITEMS: usize = 40;
 const INPUT_MAX_LEN: usize = 80;
 const MESSAGE_MAX: usize = 500;
@@ -134,7 +136,8 @@ pub fn summarize_input(data: &J) -> Record {
         out.found.insert(path.into(), json!(clip(&squeeze(value), INPUT_MAX_LEN)));
     }
     fn walk(out: &mut Out, value: &J, path: &str, depth: u32) {
-        if !path.is_empty() && is_secret(path.rsplit('.').next().unwrap_or("")) {
+        let leaf = path.rsplit('.').next().unwrap_or("");
+        if !path.is_empty() && (is_secret(leaf) || (CHANGE_KEYS.contains(&leaf) && value.is_string())) {
             if !matches!(value, J::Null) && value.as_str() != Some("") {
                 put(out, path, "***");
             }

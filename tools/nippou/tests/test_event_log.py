@@ -74,6 +74,11 @@ class LogicTests(unittest.TestCase):
             self.assertEqual(got[key], "***")
         self.assertNotIn("nisk", json.dumps(got, ensure_ascii=False))
 
+    def test_パスワードを変えるときの値も伏せる(self) -> None:
+        got = rule.summarize_input({"current": "いまの", "new": "つぎの", "confirm": "つぎの"})
+        self.assertEqual(set(got.values()), {"***"})
+        self.assertEqual(rule.summarize_input({"confirm": True}), {"confirm": "True"}, "確かめの印は残す")
+
     def test_中身が多すぎれば数だけ言う(self) -> None:
         got = rule.summarize_input({f"k{i}": "x" * 200 for i in range(60)})
         self.assertLessEqual(len(got), rule.INPUT_MAX_ITEMS + 1)

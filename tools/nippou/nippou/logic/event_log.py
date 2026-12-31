@@ -89,6 +89,8 @@ NOTE_MAX = 400
 
 #: 入力の要約で、**値を残さない**鍵(含んでいれば伏せる)
 SECRET_WORDS = ("password", "passwd", "token", "secret", "合言葉", "パスワード")
+#: 管理者パスワードを変えるときの鍵(いま・新しい値・確認)。**文字の値だけ**伏せる
+CHANGE_KEYS = ("current", "new", "confirm")
 #: 要約に残す項目の数と、1つの値の長さ
 INPUT_MAX_ITEMS = 40
 INPUT_MAX_LEN = 80
@@ -171,7 +173,8 @@ def summarize_input(data: Any, *, max_items: int = INPUT_MAX_ITEMS,
         out[path] = text
 
     def walk(value: Any, path: str, depth: int) -> None:
-        if path and is_secret(path.rsplit(".", 1)[-1]):
+        leaf = path.rsplit(".", 1)[-1]
+        if path and (is_secret(leaf) or (leaf in CHANGE_KEYS and isinstance(value, str))):
             if value not in (None, ""):
                 put(path, "***")
             return

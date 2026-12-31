@@ -48,6 +48,8 @@ BODY_LIMIT = 400
 
 #: 伏せる入力。**合言葉はログに残さない**(共有フォルダに置かれうる)
 _SECRET_HINTS = ("password", "pass", "パスワード", "token")
+#: 管理者パスワードを変えるときの項目(いま・新しい値・確認)
+_SECRET_KEYS = ("current", "new", "confirm")
 
 _repeat_lock = threading.Lock()
 _repeats: dict[tuple[int, str, str], list[float]] = {}
@@ -134,7 +136,7 @@ def unexpected_reply(exc: BaseException):
 # ---------------------------------------------------------------------------
 def _is_secret(key: str) -> bool:
     lowered = key.lower()
-    return any(hint in lowered for hint in _SECRET_HINTS)
+    return lowered in _SECRET_KEYS or any(hint in lowered for hint in _SECRET_HINTS)
 
 
 def _mask(value: Any) -> Any:

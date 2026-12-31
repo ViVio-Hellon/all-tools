@@ -13331,3 +13331,8 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 作れないとき(exe から起こしていない・答えが返らない・形を断られた)は前の作り方で書く。exe が動かなければ10分は頼まない。
 - 設定 `csv_maker`(既定 `rust`。`python` で前の作り方)。`services/csv_check` の裏での照合は続ける。
 - 試験: `tests/test_csv_rust.py`・入口 `tests/test_exe_csv_check.py`(本物の exe。前の作り方とフォルダごと比べる)。
+
+## パスワードを変えるときの値を記録に残さない (v4.56.1)
+
+- `POST …/admin-password` の `current`・`new`・`confirm` が、操作の記録にそのまま残っていた。文字の値なら `***` にする(`logic/event_log.py` `CHANGE_KEYS`)。
+- 前の版が書いた記録は変えない。

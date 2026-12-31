@@ -562,7 +562,8 @@ def logs(rng, many):
     labels = [[m, u, b, rule.request_label(m, u, b)] for m, u in [("POST", "/api/entry/save"), ("POST", "/api/settings/admin"), ("GET", "/")]
               for b in bodies]
     inputs = [{"password": "作り物", "x": {"token": "", "y": None}}, {"a": list(range(13)), "b": [], "c": [1, [2, [3, [4, [5]]]]]}, "x", 3, None,
-              {f"k{i}": i for i in range(50)}, {"長い": "あ  い\n" * 40}, {"新しいパスワード": "x", "Secret_Key": 5, "deep": {"a": {"b": {"c": {"d": 1}}}}}]
+              {f"k{i}": i for i in range(50)}, {"長い": "あ  い\n" * 40}, {"新しいパスワード": "x", "Secret_Key": 5, "deep": {"a": {"b": {"c": {"d": 1}}}}},
+              {"current": "作り物1", "new": "作り物2", "confirm": "作り物2", "x": {"confirm": True, "current": 3}}]
     inputs += [random_json(rng) for _ in range(150 * big)]
     events = [random_event(rng, rule, day.replace(hour=8) + timedelta(seconds=rng.randrange(7200))) for _ in range(50 * big)]
     records = [e[4] for e in events]
