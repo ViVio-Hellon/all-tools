@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{calendar, inspection};
+use crate::{calendar, inspection, kanban};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -181,6 +181,9 @@ impl Shell {
             if tool.id == calendar::ID {
                 env.push((calendar::ENV.to_string(), secret.clone()));
             }
+            if tool.id == kanban::ID {
+                env.push((kanban::ENV.to_string(), secret.clone()));
+            }
             let spec = Spec {
                 id: tool.id.clone(),
                 dir: tool.dir.clone(),
@@ -208,10 +211,18 @@ impl Shell {
             if tool.id == calendar::ID {
                 let front = calendar.clone();
                 made.set_on_closing(move |limit| front.close(limit));
-                let (front, weak) = (calendar.clone(), Arc::downgrade(&made));
+                let (front, weak, secret) = (calendar.clone(), Arc::downgrade(&made), secret.clone());
                 made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
                     (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
                     _ => front.forget(),
+                });
+            }
+            if tool.id == kanban::ID {
+                let (weak, secret) = (Arc::downgrade(&made), secret);
+                made.set_on_ask(move |ask| {
+                    if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
+                        kanban::begin(&bridge, &secret, ask);
+                    }
                 });
             }
             bridges.insert(tool.id.clone(), made);

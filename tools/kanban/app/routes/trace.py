@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 from flask import Blueprint, current_app, jsonify, request
 
-from kanban import applog, config, trace
+from kanban import applog, config, follower, trace
 
 bp = Blueprint("trace", __name__)
 log = applog.get_logger("app.routes.trace")
@@ -107,8 +107,18 @@ def _root():
     return trace.directory() or trace.root_for(_cfg().resolved_log_dir())
 
 
+def _exe(what: str):
+    """exe に頼む。頼まない・答えが無いときは None。"""
+    root = _root()
+    return follower.ask(what, args=request.args.to_dict(), root=str(root), reads=follower.homes(root),
+                        me=str(trace._context.get("pc", "")))
+
+
 @bp.get("/api/trace")
 def search():
+    got = _exe("trace")
+    if got:
+        return jsonify(got["body"]), got["status"]
     q = _query(request.args)
     root = _root()
     rows = trace.search(q, root)
@@ -137,6 +147,9 @@ def _brief(r: dict) -> dict:
 
 @bp.get("/api/trace/item")
 def item():
+    got = _exe("trace_item")
+    if got:
+        return jsonify(got["body"]), got["status"]
     ref = str(request.args.get("ref", "")).strip()
     found = trace.find(ref, _root())
     if not found:
@@ -152,13 +165,16 @@ def item():
 
 @bp.get("/api/trace/csv")
 def search_csv():
-    q = _query(request.args)
-    rows = trace.to_csv_rows(trace.search(q, _root()))
-    buf = io.StringIO()
-    csv.writer(buf, lineterminator="\r\n").writerows(rows)
-    name = f"記録_{q.since:%Y%m%d}_{q.until:%Y%m%d}.csv"
+    got = _exe("trace_csv")
+    if got:
+        name, text = got["name"], got["text"]
+    else:
+        q = _query(request.args)
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="\r\n").writerows(trace.to_csv_rows(trace.search(q, _root())))
+        name, text = f"記録_{q.since:%Y%m%d}_{q.until:%Y%m%d}.csv", buf.getvalue()
     return current_app.response_class(
-        ("﻿" + buf.getvalue()).encode("utf-8"), mimetype="text/csv",
+        ("﻿" + text).encode("utf-8"), mimetype="text/csv",
         headers={"Content-Disposition": f"attachment; filename=records.csv; filename*=UTF-8''{quote(name)}"},
     )
 

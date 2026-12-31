@@ -6,7 +6,8 @@ use std::hash::Hash;
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, TimeDelta};
 use serde_json::{json, Map, Value as J};
 
-use super::lines::{display_name, line_info, line_order, LINE_MASTER};
+use super::lines::{display_name, line_info, line_order, table_name_for, COL_MATERIAL, COL_SIZE, LINE_MASTER};
+use super::shared::{Fail, Read, SharedDb};
 use super::{events, models::parse_datetime};
 use crate::pynum::{is_space, py_float, py_int, repr, strip};
 use crate::pystr::nfkc;
@@ -598,4 +599,58 @@ pub fn view(data: &Dataset, months: &[String], line: &str, mistake_minutes: i64,
         "warehouse": warehouse_stats(&cycles), "hold_kanbans": per_kanban_holds(&cycles, now), "usage": per_kanban_usage(&cycles, months),
         "mistake_minutes": minutes, "history_path": data.history_path,
     })
+}
+
+// ------------------------------------------------------------------ 読む
+/// 出来事(看板履歴)と、ラインごとの看板の枚数(共有DB)を読む。`Err` は思わぬ失敗
+pub fn load(shared: &SharedDb, history: &SharedDb) -> Result<Dataset, String> {
+    let mut data = Dataset::default();
+    match fill(&mut data, shared, history) {
+        Ok(()) => {}
+        Err(Fail::Shared(why)) => data.why = why,
+        Err(Fail::Crash(why)) => return Err(why),
+    }
+    Ok(data)
+}
+
+fn fill(data: &mut Dataset, shared: &SharedDb, history: &SharedDb) -> Read<()> {
+    let stop = |why: &str| Err(Fail::Shared(why.into()));
+    let because = |why: &'static str| move |e: Fail| match e {
+        Fail::Shared(e) => Fail::Shared(format!("{why}: {e}")),
+        other => other,
+    };
+    if !shared.exists() {
+        return stop("共有DBに届きません。「接続先」を確かめてください。");
+    }
+    let mut names = shared.table_names()?;
+    for l in LINE_MASTER.iter().filter(|l| names.contains(&table_name_for(l.code))) {
+        let rows = shared.read_table(&table_name_for(l.code)).map_err(because("共有DBを読めませんでした。少しして自動でやり直します"))?;
+        let filled = |r: &Row, c: &str| !strip(&r.get(c).text_or_empty()).is_empty();
+        data.totals.insert(l.code.into(), rows.iter().filter(|r| filled(r, COL_MATERIAL) && filled(r, COL_SIZE)).count() as i64);
+    }
+    data.available = true;
+    if names.iter().any(|n| n == "看板コメント") {
+        let sql = "SELECT [日時] AS at, [ライン] AS line, [管理番号] AS mgmt_no, [書いた側] AS side, [本文] AS body FROM [看板コメント] WHERE [種類] = 'コメント' ORDER BY [日時]";
+        let rows = match shared.select(sql, &[]) {
+            Err(Fail::Crash(e)) => return Err(Fail::Crash(e)),
+            found => found.unwrap_or_default(),
+        };
+        data.comments = rows.iter().filter_map(|r| {
+            let t = |c: &str| r.get(c).text_or_empty();
+            Some(Comment { at: parse_datetime(&t("at"))?, line: t("line"), mgmt_no: t("mgmt_no"), side: t("side"), body: t("body") })
+        }).collect();
+    }
+    let mut source = shared;
+    // 以前の置き場所(共有DB)の記録を読むのは、看板履歴のファイルが無いと確かめられたときだけ
+    if !history.confirmed_missing() {
+        names = history.table_names().map_err(because("看板履歴を読めません。少しして自動でやり直します"))?;
+        source = history;
+    }
+    data.history_path.clone_from(&source.path);
+    if !names.iter().any(|n| n == "看板履歴") {
+        return stop("まだ記録がありません。看板を出す・発送する・届いた(赤を消す)と、その端末が書き戻すときに記録されます。");
+    }
+    data.history_rows = source.read_table("看板履歴")?;
+    data.events = parse_events(&data.history_rows);
+    Ok(())
 }

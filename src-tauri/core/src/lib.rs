@@ -19,6 +19,7 @@ pub mod csv_day;
 pub mod inner;
 pub mod inspection;
 pub mod instance;
+pub mod kanban;
 pub mod logs;
 pub mod pages;
 pub mod places;

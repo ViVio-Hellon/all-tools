@@ -262,6 +262,9 @@ def make_server_class():
                 except (BrokenPipeError, OSError):
                     pass                          # 外枠が先に終わった
 
+            from kanban import follower
+            gone = threading.Event()
+            follower.start(self.writer.event, gone.is_set)
             log.info("外枠からの要求を受け付けます(ポートは使いません): mode=%s", self.mode)
             self.writer.event("started")
             try:
@@ -284,8 +287,12 @@ def make_server_class():
                     if frame is None:
                         log.info("外枠が閉じました")
                         break
-                    pool.submit(answer, *frame)
+                    if frame[0].get("path") == "/api/inner/reply":
+                        answer(*frame)            # 待っている要求を起こすだけ(待たない)
+                    else:
+                        pool.submit(answer, *frame)
             finally:
+                gone.set()                        # ここから先、exe の答えは届かない
                 pool.shutdown(wait=True, cancel_futures=False)
                 self._stop_requested = True
                 self._stopped.set()

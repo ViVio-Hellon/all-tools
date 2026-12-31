@@ -64,7 +64,7 @@ fn copy_bytes(src: &Path, dest: &Path) -> io::Result<()> {
     io::copy(&mut std::fs::File::open(src)?, &mut std::fs::File::create(dest)?).map(|_| ())
 }
 
-fn do_copy(src: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn do_copy(src: &Path, target: &Path) -> io::Result<()> {
     for extra in SIDECARS {
         let (side, beside) = (with_suffix(src, extra), with_suffix(target, extra));
         pyos::unlink(&beside)?;

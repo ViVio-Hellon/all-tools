@@ -38,6 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "src-tauri" / "biz" / "tests" / "golden"
@@ -2102,10 +2103,138 @@ def kanban_reports(rng, many):
     return {"stats": stats, "quantities": quantities, "months": months, "defaults": defaults, "papers": papers, "modes": {m: list(v) for m, v in pages.MODE_KINDS.items()}}
 
 
+class FixedDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 7, 14)
+
+
+def kanban_records(rng, many):
+    """記録のファイル(看板のもの・前の場所のもの・ほかのツールのもの・壊れた行)。{相対の道: 中身}"""
+    files, refs = {}, []
+    names = [("kanban/記録", "kanban_記録_{pc}_{day}.jsonl")] * 6 + [("KanbanSystem/記録", "{pc}_{day}.jsonl")] * 2 + [
+        ("KanbanSystem/記録", "nippou_{pc}_{day}.jsonl"), ("KanbanSystem/記録", "kanban_記録_{pc}_{day}.jsonl"), ("kanban/記録", "{pc}_{day}.jsonl"),
+        ("kanban/記録", "kanban_記録_{pc}_{day}.txt"), ("kanban/記録", "kanban_記録__{day}.jsonl"), ("kanban/記録", "kanban_記録_{pc}_2026139.jsonl")]
+    values = ["", None, 0, 5, 1.5, True, "あ い", "Ａ", "ß", "a,b", 'q"q', "改\n行", "'x'", ["a", None, 1.0], {"k": "v\u3000w", "n": [False]}]
+    for _ in range(60 if many else 25):
+        where, form = rng.choice(names)
+        day = date(2026, 7, 14) - timedelta(days=rng.choice([0, 0, 1, 2, 3, 6, 7, 30, 200, 399, 401, -1]))
+        lines = []
+        for n in range(rng.randint(0, 25)):
+            ref = rng.choice(refs) if refs and rng.random() < .3 else f"{rng.choice('REWI')}-{day:%m%d}-{rng.randint(0, 235959):06d}-{rng.randint(0, 65535):04x}"
+            refs.append(ref)
+            r = {"ref": rng.choice([ref] * 12 + [""]), "at": f"{day:%Y/%m/%d} {rng.randint(0, 23):02d}:00:{rng.randint(0, 3):02d}.000", "level": rng.choice(["ERROR", "WARNING", "INFO"]),
+                 "kind": rng.choice(["error", "warning", "refused", "operation", "client", "startup", "謎"]), "where": rng.choice(["POST /api/x", "kanban.db (a.py:1 f)"]),
+                 "what": rng.choice(["共有DBに届きません", "長い" * 60, "押した"]), "pc": "PC-1", "login": "u", "mode": rng.choice(["site", ""]), "line": rng.choice(["", "LVC", None]),
+                 "version": "3.6.0", "pid": rng.choice([10, 11])}
+            if rng.random() < .6:
+                r["request"] = {"ref": ref, "method": "POST", "path": rng.choice(["/api/board/order", ""]), "args": rng.choice([None, {"a": "1"}]), "body": rng.choice([None, {}, {"line": "LVC", "n": rng.choice(values)}]), "screen": "s"}
+            if rng.random() < .5:
+                r["response"] = {"status": 400, **rng.choice([{}, {"code": "bad", "message": rng.choice(["だめです", ""])}])}
+            if rng.random() < .4:
+                r["exception"] = {"chain": [{"type": f"E{i}", "message": rng.choice(["x", "y\nz", ""]), "at": "a.py:3 f"} for i in range(rng.randint(0, 6))], "traceback": "t"}
+            if rng.random() < .4:
+                r["state"] = {"接続先": rng.choice(values), "未反映": rng.choice(values)}
+            if rng.random() < .3:
+                del r[rng.choice(["ref", "line", "what", "at", "pid", "version"])]
+            lines.append(json.dumps(r, ensure_ascii=False))
+            if rng.random() < .1:
+                lines.append(rng.choice(["", "  ", "{こわれた", '{"ref": ']))
+        files[f"{where}/{day:%Y%m}/{form.format(pc=rng.choice(['PC-1', 'PC-1', 'PC-2', 'PC_2_x']), day=f'{day:%Y%m%d}')}"] = "\n".join(lines) + rng.choice(["\n", ""])
+    return files, refs
+
+
+def kanban_reads(rng, many):
+    """共有DB・看板履歴・記録を読む口を、画面の要求のまま呼んだ答え。"""
+    kanban_parts()
+    k, out = importlib.import_module("kanban.config"), []
+    columns = ["ID", "日時", "ライン", "管理番号", "出来事", "資材", "サイズ", "出した日時", "端末"]
+
+    def rows(count):
+        made = []
+        for i in range(count):
+            at = datetime(2026, 6, 1, 8) + timedelta(hours=rng.randint(0, 900))
+            made += [[f"i{i}a", f"{at:%Y/%m/%d %H:%M:%S}", "LVC", str(i % 3), "出した", "紙", "x:2本", f"{at:%Y/%m/%d %H:%M:%S}", None],
+                     [f"i{i}b", f"{at + timedelta(hours=30):%Y/%m/%d %H:%M:%S}", "LVC", str(i % 3), "届いた", 5, 1.5, f"{at:%Y/%m/%d %H:%M:%S}", "PC"]]
+        return made
+
+    def history(count):
+        return [["CREATE TABLE [看板履歴] (" + ", ".join(f"[{c}]" for c in columns) + ")"], *[["INSERT INTO [看板履歴] VALUES (?,?,?,?,?,?,?,?,?)", *r] for r in rows(count)]]
+    table = lambda code: [f"CREATE TABLE [看板_{code}] ([管理番号], [{k.COL_MATERIAL}], [{k.COL_SIZE}])"]                       # noqa: E731
+    master = [table("LVC"), *[["INSERT INTO [看板_LVC] VALUES (?,?,?)", *r] for r in ([1, "紙", "x"], [2, " ", "x"], [3, None, "x"], [4, 0, 7], [5, 1.5, "y"])], table("LS")]
+    comments = [["CREATE TABLE [看板コメント] ([日時], [ライン], [管理番号], [書いた側], [本文], [種類])"],
+                *[["INSERT INTO [看板コメント] VALUES (?,'LVC',?,'現場',?,?)", f"2026/06/{d:02d} 09:00", str(d % 3), rng.choice(["急ぎ", None, 5]), rng.choice(["コメント", "コメント", "案内"])] for d in range(1, 28)]]
+    broken = [["CREATE TABLE [看板コメント] (x)"]]
+    cases = [("ふつう", master + comments, history(20)), ("履歴のファイルが無い", master + comments + history(5), None), ("履歴の表が無い", master, table("x") and [table("x")]),
+             ("コメントの形が違う", master + broken, history(3)), ("看板の表が無い", [["CREATE TABLE a (b)"]], history(2)), ("共有が無い", None, history(2)),
+             ("共有が空", "", history(2)), ("共有が別物", "これは sqlite ではありません" * 9, history(2)), ("履歴が別物", master, "ちがう" * 200)]
+    stat_args = [{}, {"from": "2026-06", "to": "2026-07", "line": "LVC"}, {"from": "2020-01", "to": "x", "line": "無い"}]
+    csv_args = [{"kind": kind, "from": "2026-06"} for kind in ("cycles", "history", "summary", "x", "")]
+    with tool_modules("kanban"):
+        import app as web
+        from app.routes import settings, trace as pages
+
+        from kanban import trace
+        from kanban.presenters import stats
+        with tempfile.TemporaryDirectory(dir=WORK) as folder, mock.patch.object(pages, "date", FixedDate), mock.patch.object(trace, "date", FixedDate), \
+                mock.patch.object(stats, "date", FixedDate), mock.patch.object(trace, "_dir", None), mock.patch.dict(trace._context, {"pc": "PC-1"}), \
+                mock.patch.object(stats, "datetime", SimpleNamespace(now=lambda: datetime(2026, 7, 14, 9, 5, 3), min=datetime.min, max=datetime.max)):
+            root = Path(folder)
+            made = web.create_app(token="t")
+
+            def call(path, args):
+                got = made.test_client().get(path, query_string=args, headers={"X-Tool-Token": "t"})
+                body = got.get_data(as_text=True).replace(str(root), "<場所>")
+                name = unquote(got.headers.get("Content-Disposition", "").partition("''")[2])
+                if got.is_json:
+                    body = json.loads(body)
+                    body.pop("csv_dir", None)
+                    body.get("error", {}).pop("ref", None)
+                    body = json.dumps(body, ensure_ascii=False)
+                return [got.status_code, name, body.removeprefix("\ufeff")]
+            for n, (name, shared, past) in enumerate(cases):
+                place = root / f"d{n}"
+                place.mkdir()
+                for file, given in (("共有.sqlite3", shared), ("履歴.sqlite3", past)):
+                    if isinstance(given, str):
+                        (place / file).write_text(given, encoding="utf-8")
+                    elif given is not None:
+                        make_db(place / file, given)
+                conf = place / "config.json"
+                conf.write_text(json.dumps({"shared_db_path": str(place / "共有.sqlite3"), "history_db_path": str(place / "履歴.sqlite3"), "mistake_minutes": 5}), encoding="utf-8")
+                asks = []
+                with mock.patch.object(settings, "_cfg", lambda conf=conf: k.load_config(str(conf))), mock.patch.object(importlib.import_module("kanban.app_config"), "local_dir", lambda name: root / name):
+                    asks = [["stats", a, *call("/api/stats", a)] for a in stat_args] + [["stats_csv", a, *call("/api/stats/csv", a)] for a in csv_args]
+                plain = [x if x is None or isinstance(x, str) else [[st[0], *map(enc, st[1:])] for st in x] for x in (shared, past)]
+                out.append([name, *plain, asks])
+            traces = []
+            for n in range(12 if many else 3):
+                files, refs = kanban_records(rng, many) if n else ({}, ["R-0714-000000-0000"])
+                logs = root / f"t{n}"
+                logs.mkdir()
+                for file, text in files.items():
+                    target = logs / file
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(text.encode("utf-8"))
+                asks = []
+                with mock.patch.object(pages, "_root", lambda logs=logs: logs / "kanban" / "記録"):
+                    for _ in range(60 if many else 25):
+                        args = {key: rng.choice(pick) for key, pick in {
+                            "from": ["2026-07-01", "2025-06-01", "2026-07-14", "x", "2026-02-30"], "to": ["2026-07-14", "2026-07-10", "2025-01-01", ""], "pc": ["", "@me", "PC-2", " PC/2:x ", "無い"],
+                            "kinds": ["", "error,client", "operation", "x", "error,warning,refused,operation,client,startup"], "q": ["", "共有", " SS ", "a", "bad", "無い字"], "limit": ["", "0", "3", "-5", "99999", "１０"]}.items() if rng.random() < .5}
+                        asks.append(["trace", args, *call("/api/trace", args)])
+                        if rng.random() < .4:
+                            asks.append(["trace_csv", args, *call("/api/trace/csv", args)])
+                    for ref in [*rng.sample(refs, min(len(refs), 80 if many else 12)), "", "R-1399-1", "無い", "R-0714-", " " + refs[0] + " "]:
+                        asks.append(["trace_item", {"ref": ref}, *call("/api/trace/item", {"ref": ref})])
+                traces.append([files, asks])
+    return {"stats": out, "traces": traces}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads}
 
 
 def text_of(data) -> str:

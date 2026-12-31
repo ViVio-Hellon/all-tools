@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from flask import Blueprint, Response, abort, current_app, jsonify, request
 
-from kanban import config
+from kanban import config, follower
 from kanban.applog import get_logger
 from kanban.domain import printing
 
@@ -45,6 +45,12 @@ MODE_KINDS = {
 }
 
 
+def _rows(items) -> list[dict]:
+    """exe に渡す看板の行(帳票に使う欄だけ)。"""
+    names = ("material", "size", "want", "shipped", "hold", "permanent", "ordered_at")
+    return [{n: str(getattr(i, n) or "") for n in names} for i in items]
+
+
 @bp.get("/api/report/available")
 def available():
     """このモード・このラインで出せる帳票と、その件数。
@@ -60,6 +66,9 @@ def available():
         return jsonify({"line": "", "reports": []})
 
     items = get_service().items(line)
+    got = follower.ask("reports", line=line, mode=mode_for(line), items=_rows(items))
+    if got:
+        return jsonify(got["body"])
     out = []
     # 倉庫参照で現場を併用している端末は、担当ラインでだけ注文票を出せる(:func:`app.mode_for`)
     for kind in MODE_KINDS.get(mode_for(line), ()):
@@ -89,7 +98,13 @@ def render(kind: str):
         abort(404)
 
     build, label = KINDS[kind]
-    doc = build(line, get_service().items(line))
+    items = get_service().items(line)
+    cfg = config.load_config(current_app.config.get("CONFIG_PATH") or None)
+    got = follower.ask("report", kind=kind, line=line, mode=mode_for(line), items=_rows(items), auto_print=cfg.auto_print)
+    if got and got["status"] == 200:
+        log.info("帳票を作りました: %s line=%s 明細=%d", kind, line, got["count"])
+        return Response(got["text"], mimetype="text/html; charset=utf-8")
+    doc = build(line, items)
     log.info("帳票を作りました: %s line=%s 明細=%d", kind, line, doc.data_row_count)
 
     if doc.data_row_count == 0:
@@ -101,7 +116,6 @@ def render(kind: str):
     # **この起動が読んでいる設定ファイルを読む。** 既定の場所を決め打つと、
     # ``--config`` で別のファイルを指して起動した端末(検証環境・並行運用)で
     # だけ設定が効かない、という追いにくい食い違いになる
-    cfg = config.load_config(current_app.config.get("CONFIG_PATH") or None)
     return Response(
         printing.render_html(doc, auto_print=cfg.auto_print),
         mimetype="text/html; charset=utf-8",

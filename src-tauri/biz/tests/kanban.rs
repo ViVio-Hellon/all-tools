@@ -154,3 +154,54 @@ fn 集計とCSVと帳票が全件同じ() {
     }
     d.end("看2 集計と帳票");
 }
+
+#[test]
+fn 共有DBと記録を読む答えが全件同じ() {
+    let g = golden("看2_読み方.json");
+    let mut d = Diff::default();
+    let tmp = Temp::new("kanban_reads");
+    // 実行のたびに変わる場所と、道の区切りをそろえる
+    let steady = |v: &J| {
+        let place = tmp.0.display().to_string();
+        let text = dumps(v).replace(&dumps(&json!(place)).trim_matches('"').to_string(), "<場所>");
+        let mut out = String::new();
+        for (i, part) in text.split("<場所>").enumerate() {
+            let end = part.find(['"', ' ', ')']).unwrap_or(part.len());
+            out += if i == 0 { "" } else { "<場所>" };
+            out += &if i == 0 { part.to_string() } else { part[..end].replace("\\\\", "/").replace("\\n", "\u{1}").replace('\u{1}', "\\n") + &part[end..] };
+        }
+        serde_json::from_str::<J>(&out).unwrap()
+    };
+    let mut check = |name: &str, what: &str, args: &J, want: &[J], mut given: J| {
+        given["args"] = args.clone();
+        let got = alltools_biz::kanban::ask(what, &given, now()).unwrap_or_else(|e| json!({"err": e}));
+        let (want_body, body) = if got["body"].is_object() || want[1] == "" { (serde_json::from_str(s(&want[2])).unwrap_or(want[2].clone()), steady(&got["body"])) } else { (want[2].clone(), got["text"].clone()) };
+        d.same(|| format!("{name} {what} {args}"), &json!([want[0], want[1], want_body]), &json!([got["status"], got["name"].as_str().unwrap_or(""), body]));
+    };
+    for (n, case) in list(&g["stats"]).iter().enumerate() {
+        let place = tmp.0.join(format!("d{n}"));
+        std::fs::create_dir_all(&place).unwrap();
+        for (file, made) in [("共有.sqlite3", &case[1]), ("履歴.sqlite3", &case[2])] {
+            match made {
+                J::Null => {}
+                J::String(t) => std::fs::write(place.join(file), t).unwrap(),
+                rows => make_db(&place.join(file), rows),
+            }
+        }
+        let db = |file: &str| json!({"path": place.join(file).display().to_string(), "generation": 0});
+        let given = json!({"minutes": 5, "busy_ms": 8000, "cache": tmp.0.join("cache").display().to_string(), "shared": db("共有.sqlite3"), "history": db("履歴.sqlite3")});
+        for ask in list(&case[3]) {
+            check(s(&case[0]), s(&ask[0]), &ask[1], &list(ask)[2..], given.clone());
+        }
+    }
+    for (n, case) in list(&g["traces"]).iter().enumerate() {
+        let place = tmp.0.join(format!("t{n}"));
+        std::fs::create_dir_all(&place).unwrap();
+        plant(&place, case[0].as_object().unwrap());
+        let root = place.join("kanban").join("記録").display().to_string();
+        for ask in list(&case[1]) {
+            check(&format!("記録{n}"), s(&ask[0]), &ask[1], &list(ask)[2..], json!({"root": root, "reads": ["/無い場所", root], "me": "PC-1"}));
+        }
+    }
+    d.end("看2 共有DBと記録の読み方");
+}

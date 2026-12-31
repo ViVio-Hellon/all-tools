@@ -64,7 +64,8 @@ TOKEN_REQUIRED_PREFIXES = ("/api/", "/report/")
 # ``/api/alive``(心拍)も素通しにする。返すのは「受け取った」だけで業務
 # データを含まない。**トークンを要求すると、トークンが切れた画面が黙って
 # 死んだ扱いになり、開いているのに終了してしまう**(:mod:`kanban.idle_exit`)。
-TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
+#   /api/inner/reply … 日報複合ツールの exe の答え。画面からではない(exe の合言葉で確かめる)
+TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive", "/api/inner/reply"})
 
 
 def create_app(
@@ -353,7 +354,7 @@ def _apply_cache_policy(response) -> None:
 # 記録(kanban/trace.py) ── 後追い・なぜなぜ分析のため
 # ------------------------------------------------------------------
 #: 記録しない経路(数秒ごとに来る・記録そのものの口)
-_TRACE_SKIP = ("/api/alive", "/api/health", "/api/client-log", "/api/trace")
+_TRACE_SKIP = ("/api/alive", "/api/health", "/api/client-log", "/api/trace", "/api/inner/")
 
 #: 断ったうちで「ふつうの流れ」のもの(パスワードを訊く)。操作の足跡として残し、
 #: 断った操作の一覧には出さない
@@ -509,7 +510,7 @@ _WRITE_LOCK = threading.RLock()
 # 直列化しないもの。**待たせてはいけない**種類の POST。前方一致で見る
 # ``/api/alive`` は 20 秒ごとに来る。書き込みロックの後ろで待たせると、
 # 心拍が遅れて**開いているのに自動終了する**
-_NO_LOCK_PREFIXES = ("/api/health", "/api/alive", "/api/shutdown", "/api/mode", "/api/client-log")
+_NO_LOCK_PREFIXES = ("/api/health", "/api/alive", "/api/shutdown", "/api/mode", "/api/client-log", "/api/inner/")
 
 
 def _is_write(req) -> bool:
@@ -622,9 +623,11 @@ def _import_map(folder: Path, url_path: str, stamp: str) -> dict:
 # ------------------------------------------------------------------
 def _register_routes(app: Flask) -> None:
     from .routes import board, health, report, settings
+    from .routes import inner
     from .routes import trace as trace_routes
 
     app.register_blueprint(health.bp)
+    app.register_blueprint(inner.bp)
     app.register_blueprint(trace_routes.bp)
     # 設定画面は**どのモードでも**開ける。取り込みと書き戻し、そして
     # 「いまどのモードで動いているか」を確かめる場所になる

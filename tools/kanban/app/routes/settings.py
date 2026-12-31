@@ -220,13 +220,33 @@ def _stats_data():
     return stats.load(shared, history.open_db(_cfg()))
 
 
+def _stats_exe(what: str, args):
+    """exe に集計を頼む(共有DB・看板履歴を読むのも exe)。頼まない・答えが無いときは None。"""
+    from kanban import app_config, follower
+    from kanban.db import shared as shared_db
+
+    cfg = _cfg()
+
+    def place(path: str) -> dict:
+        # 世代 = 「写し直せ」と言われた回数。変わっていれば、exe も共有DBを写し直す
+        return {"path": path, "generation": shared_db._generation(path)}
+
+    return follower.ask(what, args=args, minutes=cfg.mistake_minutes, busy_ms=cfg.busy_timeout_ms,
+                        cache=str(app_config.local_dir("cache")), shared=place(cfg.resolved_shared_db_path()),
+                        history=place(cfg.resolved_history_db_path()))
+
+
 @bp.get("/api/stats")
 def stats_view():
     from kanban.presenters import stats
 
-    months, line = _stats_args()
     cfg = _cfg()
-    data = stats.view(_stats_data(), months, line, cfg.mistake_minutes)
+    got = _stats_exe("stats", request.args.to_dict())
+    if got:
+        data = got["body"]
+    else:
+        months, line = _stats_args()
+        data = stats.view(_stats_data(), months, line, cfg.mistake_minutes)
     data["csv_dir"] = cfg.resolved_csv_dir()
     return jsonify(data)
 
@@ -261,9 +281,14 @@ def set_mistake_minutes():
 
 
 def _csv_request(args):
-    """``(kind, months, line, 中身)``。断るときは ``(None, 応答)``。"""
+    """``(ファイルの名前, 中身)``。断るときは ``(None, 応答)``。"""
     from kanban.presenters import stats
 
+    got = _stats_exe("stats_csv", dict(args))
+    if got:
+        if got["status"] != 200:
+            return None, (jsonify(got["body"]), got["status"])
+        return (got["name"], ("\ufeff" + got["text"]).encode("utf-8")), None
     kind = str(args.get("kind", ""))
     if kind not in stats.CSV_KINDS:
         return None, (jsonify(_err("bad_kind", "その種類の CSV はありません")), 400)
@@ -273,7 +298,7 @@ def _csv_request(args):
         return None, (jsonify(_err("unavailable", data.why)), 503)
     # **Excel でそのまま開けるよう、BOM 付き UTF-8・CRLF**
     body = ("\ufeff" + stats.build_csv(kind, data, months, line, _cfg().mistake_minutes)).encode("utf-8")
-    return (kind, months, line, body), None
+    return (f"{stats.csv_file_name(kind, months, line)}.csv", body), None
 
 
 @bp.post("/api/stats/csv/save")
@@ -284,18 +309,17 @@ def stats_csv_save():
     上書きせず、番号を付ける(``save_out.py``)。書けなければ、画面が別のフォルダーを選ばせる。
     """
     import save_out
-    from kanban.presenters import stats
 
     body = request.get_json(silent=True) or {}
     got, refused = _csv_request(body)
     if refused:
         return refused
-    kind, months, line, content = got
+    name, content = got
     cfg = _cfg()
     folder = Path(cfg.resolved_csv_dir())
     try:
         # 既定の場所(この端末のローカル領域)は無ければ作る
-        target = save_out.save(folder, f"{stats.csv_file_name(kind, months, line)}.csv", content,
+        target = save_out.save(folder, name, content,
                                create=not cfg.csv_dir.strip())
     except save_out.Refused as exc:
         return jsonify(_err(exc.code, f"CSV を書けませんでした。{exc.message}")), exc.status
@@ -309,20 +333,17 @@ def stats_csv():
     """集計の CSV の中身(画面が受け取り、選んだフォルダーへ書く)。**Excel でそのまま開けるよう、BOM 付き UTF-8・CRLF。**"""
     from urllib.parse import quote
 
-    from kanban.presenters import stats
-
-    got, refused = _csv_request(request.args)
+    got, refused = _csv_request(request.args.to_dict())
     if refused:
         return refused
-    kind, months, line, body = got
-    name = stats.csv_file_name(kind, months, line)
+    name, body = got
     return current_app.response_class(
         body,
         mimetype="text/csv",
         headers={
             # 日本語のファイル名はそのままでは送れない(RFC 5987 の形で送る)
             "Content-Disposition": f"attachment; filename=kanban_stats.csv; "
-                                   f"filename*=UTF-8''{quote(name + '.csv')}",
+                                   f"filename*=UTF-8''{quote(name)}",
         },
     )
 
