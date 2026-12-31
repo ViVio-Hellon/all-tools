@@ -99,7 +99,7 @@ impl Diff {
         println!("{name}: {} 件を比べ、違い {} 件", self.checked, self.bad.len());
         assert!(self.checked > 0, "{name}: 1件も比べていません");
         assert!(self.bad.is_empty(), "{name}: {} 件中 {} 件が違います\n{}", self.checked, self.bad.len(),
-                self.bad.iter().take(15).cloned().collect::<Vec<_>>().join("\n"));
+                self.bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
     }
 }
 

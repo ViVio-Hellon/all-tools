@@ -207,7 +207,8 @@ impl Terminal {
 
 /// 設定ファイル・配布設定・控えの数・カレンダーマスタの中身(見本の `left_more` と同じ)
 fn left_more(root: &Path, home: &Path, now: usize, steady: &Steady, view: &J) -> Vec<(String, J)> {
-    let text = |p: PathBuf| std::fs::read(p).ok().map_or(J::Null, |b| steady.json(&json!(String::from_utf8(b).unwrap())));
+    // 文字のファイルの改行は、Windows では Python も CRLF で書く(見本は Linux で作った)
+    let text = |p: PathBuf| std::fs::read(p).ok().map_or(J::Null, |b| steady.json(&json!(String::from_utf8(b).unwrap().replace("\r\n", "\n"))));
     let count = |p: PathBuf| -> Vec<J> {
         let mut names: Vec<String> = std::fs::read_dir(p).into_iter().flatten().map(|e| {
             let name = e.unwrap().file_name().into_string().unwrap();
@@ -292,7 +293,7 @@ fn play(g: &J, mut d: Diff, name: &str) {
                 d.same(|| what(key), &step[3][key], &left[key]);
             }
             at.set(at.get() + 1);
-            if d.bad.len() > 12 {
+            if d.bad.len() > 40 {
                 break;
             }
         }
