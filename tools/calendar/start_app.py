@@ -686,6 +686,15 @@ def _open_local_db(db) -> None:
 
 
 def _initialize(srv, *, watch_idle: bool = True) -> None:
+    from calendar_app import follower
+
+    try:
+        _initialize_all(srv, watch_idle=watch_idle)
+    finally:
+        follower.settle()                         # 失敗しても、待っている画面の要求を放す
+
+
+def _initialize_all(srv, *, watch_idle: bool = True) -> None:
     """重い初期化。サーバが立ってから行う。
 
     ここで失敗しても**サーバは落とさない**。落とすと利用者のブラウザには

@@ -83,6 +83,19 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(self.told[-1], ("ask", {"release": True}))
         self.assertIsNone(follower.owner())
 
+    def test_持ち主が決まるまで業務の要求を待たせる(self) -> None:
+        """始まりの遅い PC で、exe が受け持つ直前の登録を Python が自分で書かない(持ち主を2つにしない)。"""
+        client = make_client()
+        self.assertEqual(client.get("/api/health").status_code, 200, "起動の様子は待たずに答える")
+        done = threading.Event()
+        self.answers["workers"] = {"status": 200, "body": {}}
+        ask = threading.Thread(target=lambda: (client.get("/api/workers", headers=auth()), done.set()))
+        ask.start()
+        self.assertFalse(done.wait(0.3), "決まる前に答えた")
+        self.assertTrue(follower.start())
+        self.assertTrue(done.wait(10))
+        ask.join()
+
     def test_返事が来ないときも退いてもらう(self) -> None:
         with mock.patch.object(follower, "START_LIMIT_SEC", 0.1):
             follower.set_teller(lambda name, **values: self.told.append((name, values)))

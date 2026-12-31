@@ -62,6 +62,9 @@ _next = 0
 _waiting: dict[int, dict[str, Any]] = {}
 _first = threading.Event()
 _problem = ""
+#: 持ち主(exe か Python か)が決まったか。決まる前に Python が自分で処理すると、持ち主が2つになる
+_settled = threading.Event()
+_settled.set()
 
 
 class ExeFailed(RuntimeError):
@@ -76,6 +79,23 @@ def set_gone(func: Callable[[], bool]) -> None:
 def set_teller(func: Optional[Callable[..., None]]) -> None:
     global _teller
     _teller = func
+    if func is not None and os.environ.get(ENV) and not python_chosen():
+        _settled.clear()                          # ``start_app._initialize`` が決めるまで
+    else:
+        _settled.set()
+
+
+def settle() -> None:
+    """持ち主が決まった(または、始められずに終わった)。"""
+    _settled.set()
+
+
+def wait_settled() -> None:
+    """持ち主が決まるまで待つ(画面の要求。``app/__init__.py``)。"""
+    end = time.monotonic() + START_LIMIT_SEC + CALL_LIMIT_SEC
+    while not _settled.wait(0.05):
+        if _gone() or time.monotonic() >= end:
+            raise ExeFailed("起動が終わっていません")
 
 
 def from_exe(given: str) -> bool:
@@ -174,6 +194,7 @@ def start() -> bool:
 
     service = RemoteService()
     sync_service.use(service)
+    settle()
     log.info("登録・同期・履歴・設定・印刷は exe(Rust)が受け持ちます")
     try:
         service.start()

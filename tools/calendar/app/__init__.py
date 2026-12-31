@@ -111,10 +111,25 @@ def create_app(*, token: Optional[str] = None,
 
     tracing.install(app)
     _install_guards(app)
+    _install_owner_wait(app)
     app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _install_db(app)
     _register_routes(app)
     return app
+
+
+def _install_owner_wait(app: Flask) -> None:
+    """持ち主(exe か Python か)が決まるまで、業務の要求を待たせる。
+
+    待たせないと、始まりの遅い PC では、exe が受け持つ直前の登録を Python が自分で書き、
+    手元DB の持ち主が2つになる。起動の様子を答える口・終わる口・exe からの口は待たせない。
+    """
+    free = ("/", "/api/health", "/api/alive", "/api/shutdown")
+
+    @app.before_request
+    def _wait_owner() -> None:
+        if request.path not in free and not request.path.startswith(("/static/", "/api/inner/")):
+            follower.wait_settled()
 
 
 # ---------------------------------------------------------------------------
