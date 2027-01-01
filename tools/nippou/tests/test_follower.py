@@ -134,6 +134,26 @@ class FollowerTests(ExeCase):
             self.assertIsNone(exe_desk.gw("names", {}), "ODBC に切り替えた PC")
         self.assertEqual(len(self.told), told)
 
+    def test_日ごとの集計CSV(self) -> None:
+        """置くのは exe。答えが届かなければ失敗にして、Python では書かない(覚えておいて、あとで書き直す)。"""
+        from nippou.reporting import csv_export
+        from nippou.services import day_csv
+
+        self.save("2026年8月1日")
+        base, line = self.tmp / "出力", "L-1"
+        follower.start(self.exe)
+        day = base / line / "集計" / "2026.08" / "01"
+        self.answers = [{"value": {"files": {"aggregate": [str(day / "集計.csv"), 2]}, "folder": str(day), "legend": str(day.parent / "読み方"), "guide": str(day.parent / "計算"), "placed": []}},
+                        {"value": {"failed": "書けません"}}, {"error": "途中で止まりました"}]
+        got = csv_export.write_daily_set(self.repo, "2026年8月1日", line, base)
+        self.assertEqual((got.counts(), got.folder, got.legend_reissued), ({"aggregate": 2}, day, False))
+        self.assertEqual({k: self.told[0][1][k] for k in ("line", "copied", "date", "base")}, {"line": line, "copied": False, "date": "2026年8月1日", "base": str(base)})
+        for why in ("書けません", "途中で止まりました"):
+            with self.assertRaisesRegex(Exception, why):
+                day_csv.write_day(self.repo, "2026年8月1日", line, base)
+            self.assertIn(why, day_csv.owed(self.repo)[0][3])
+        self.assertFalse(base.exists())
+
     def test_共有へ送る(self) -> None:
         """送れた印は、送れたと答えが来たページだけ。答えが届かなければ残りも送らず、Python でも書かない。"""
         from nippou.access_bridge import pusher, sqlite_backend

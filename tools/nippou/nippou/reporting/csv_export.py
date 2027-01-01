@@ -675,6 +675,8 @@ def write_daily_set(repo: NippouRepository, report_date: str, line: str,
     folder = paths["aggregate"].parent
     parsed = parse_business_date(report_date)
     month_folder = folder.parent if parsed is not None else folder
+    if parsed is not None and csv_rust.by_exe():
+        return _daily_set_by_exe(repo, report_date, line, base_dir)
     # 中身は Rust が作る(v4.56.0)。頼めないとき・設定で戻したときは、下の前の作り方で書く
     made = csv_rust.make(repo, report_date, line) if parsed is not None else None
     if made is not None:
@@ -694,6 +696,20 @@ def write_daily_set(repo: NippouRepository, report_date: str, line: str,
                     legend=month_folder / csv_legend.FILENAME,
                     guide=month_folder / csv_legend.GUIDE_FILENAME,
                     placed=tuple(placed))
+
+
+def _daily_set_by_exe(repo: NippouRepository, report_date: str, line: str, base_dir: Path) -> DailySet:
+    """置くのも exe に頼む(`docs/Rust移行台帳.md` の 日6)。**頼めなければ、ここで代わりに書かずに失敗にする。**
+
+    日報が足りない集計を作る(`summary.fill_missing`)のは、まだこちら。先に済ませる。
+    """
+    from ..services import exe_view
+
+    got = exe_view.put_day(repo, report_date, line, base_dir)
+    if got.get("failed"):
+        raise OSError(got["failed"])
+    return DailySet(files={kind: (Path(path), count) for kind, (path, count) in got["files"].items()}, folder=Path(got["folder"]),
+                    legend=Path(got["legend"]), guide=Path(got["guide"]), placed=tuple(Path(p) for p in got["placed"]))
 
 
 def _put_daily_set(paths: dict[str, Path], folder: Path, month_folder: Path,

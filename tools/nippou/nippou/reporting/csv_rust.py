@@ -5,6 +5,7 @@
 - 渡すのは**画面とグラフが読むのと同じ集計**。CSV だけ明細から計算し直すことはしない
 - **置く所・書けないときの扱いは、いままでと同じ**(`csv_export.write_daily_set`)
 - 設定(`config.KEY_CSV_MAKER`)で前の作り方(Python)に戻せる
+- 日報複合ツールの窓から開いたときは、置く所まで exe がする(v4.63.0。``csv_export._daily_set_by_exe``)。ここを通るのは、それ以外
 - exe から起こしていない・答えが返らない・形が違うときは、**前の作り方で書く**(集計CSV を出さないことはしない)。
   exe が動かなかったら、しばらくは頼まない(保存のたびに待たせない)
 - ログに中身の値は書かない
@@ -64,6 +65,16 @@ def chosen() -> str:
 def exe() -> Optional[Path]:
     text = os.environ.get(EXE_ENV, "").strip()
     return Path(text) if text else None
+
+
+def by_exe() -> bool:
+    """置く所まで exe に頼むか(日報複合ツールの窓から開いたとき)。"""
+    from .. import follower
+
+    if chosen() == PYTHON or not follower.wanted():
+        return False
+    _done(RUST, "", None)
+    return True
 
 
 def status() -> dict:

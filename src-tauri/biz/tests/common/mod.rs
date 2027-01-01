@@ -270,3 +270,25 @@ pub fn placed(v: &J, root: &Path) -> J {
         v => v.clone(),
     }
 }
+
+/// 下にあるファイル → 中身の印
+pub fn files(root: &Path, tops: &[&str]) -> J {
+    let full = std::env::var_os("GOLDEN_FULL").is_some();
+    let mut out = std::collections::BTreeMap::new();
+    for top in tops {
+        let mut dirs = vec![root.join(top)];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                    continue;
+                }
+                let body = std::fs::read(&p).unwrap();
+                let shown = if full { String::from_utf8(body).unwrap() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };
+                out.insert(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), shown);
+            }
+        }
+    }
+    json!(out)
+}

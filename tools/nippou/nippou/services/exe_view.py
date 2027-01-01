@@ -78,6 +78,22 @@ def code99(own_repo: NippouRepository, lines: list[str], line: str, own_line: st
                            "end": end.isoformat(), "today": today.isoformat()})
 
 
+def put_day(repo: NippouRepository, report_date: str, line: str, base_dir: Any) -> dict[str, Any]:
+    """日ごとの集計CSV を ``base_dir`` の下に置く。**頼めなければ ``follower.ExeFailed``**(Python では書かない)。
+
+    ``repo`` が控えの写し(メモリー。``line_view.repo_for``)なら、exe もその控えを読む。
+    """
+    main = next(row[2] for row in repo.conn.execute("PRAGMA database_list") if row[1] == "main")
+    if main:
+        summary.for_date(repo, report_date, line)              # 足りない集計を作る(集計の持ち主は日報)
+        place = {"line": line, "places": follower.homes(main), "copied": False}
+    else:
+        place = {"line": line, "places": follower.homes(local_backup.path_for(line)), "copied": True}
+    given = {**place, "date": report_date, "base": str(base_dir)}
+    got = follower.order("csv_day", **given)
+    return follower.order("csv_day", **given, fill=_fill()) if got.get("lacking") else got
+
+
 # ----------------------------------------------------------------------
 # 標準作業時間(共有の 標準作業時間.sqlite3 を読む。書くのは、まだ日報)
 # ----------------------------------------------------------------------

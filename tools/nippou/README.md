@@ -13371,6 +13371,15 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
 
+## 日ごとの集計CSV を置くのも exe が受け持つ (v4.63.0)
+
+- 窓から開いたときは、1つ目・2つ目の出力先の3本と説明2つを、日報複合ツールの exe(Rust)が置く(`reporting/csv_export.write_daily_set` → `services/exe_view.put_day`)。
+  ほかのラインを見ている管理者の書き出しも同じ。exe が、そのラインの控えを読む。
+- どの日を・どの出力先へ書くか、足りない集計を作る、置けなかった日を覚えて書き直す(`services/day_csv.py`)のは、こちら。
+- **答えが届かないときは、Python で代わりに書かない。** 置けなかった日として覚え、1分ごとに書き直す。
+- 設定「集計CSVの作り方」で「前の作り方(Python)」を選ぶと、置く所までこちらに戻る。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_daily.rs`。
+
 ## 共有へ保存を exe が受け持つ (v4.62.0)
 
 - 共有の日報データ(見出し・明細・直ごとの集計・共有保存の履歴)と標準作業時間へ書く・共有から直を消すのは、日報複合ツールの exe(Rust)

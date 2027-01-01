@@ -1,0 +1,97 @@
+//! 日ごとの集計CSV を置く(元: `reporting/csv_export.py` の `write_daily_set` と `reporting/csv_legend.py` の `place_month`)
+//!
+//! 中身は**残してある集計**から作る。画面とグラフが読むのと同じ
+
+use std::path::{Path, PathBuf};
+
+use nippou_core::csv;
+use nippou_core::date::Date;
+use nippou_core::day::{DaySummary, ShiftSummary};
+use serde_json::{json, Value as J};
+
+use super::store::Done;
+use super::summary::{Reading, Stop};
+use super::{refused, text};
+use crate::pyos;
+
+/// 1日ぶん書く。答えは `{files, folder, legend, guide, placed}`。書けなければ `{failed: わけ}`、控えに足りない集計があれば `{lacking: true}`
+pub fn answer(given: &J) -> Done<J> {
+    let (date, line) = (Date::parse(text(given, "date")).ok_or("作業日を読めません")?, text(given, "line"));
+    let shifts = match Reading::open(given, line)?.shifts(date, date) {
+        Ok(found) => found.into_iter().map(|k| k.sum).collect(),
+        Err(Stop::Lacking) => return Ok(json!({"lacking": true})),
+        Err(Stop::Missing) => return Err("控えがありません".into()),
+        Err(Stop::Failed(why)) => return Err(why),
+    };
+    Ok(put(Path::new(text(given, "base")), DaySummary { date, line: line.into(), shifts, excluded_pages: 0 }).unwrap_or_else(refused))
+}
+
+fn put(base: &Path, mut day: DaySummary) -> Done<J> {
+    let paths = csv::paths(base, day.date, &day.line);
+    let aggregate = csv::aggregate(&day);
+    let detail = if twice(&day) { csv::detail(&woven(&day)) } else { csv::detail(&day) };
+    by_first_lot(&mut day);
+    let stops = csv::stops(&day);
+    let mut files = serde_json::Map::new();
+    for (kind, path, body) in [("aggregate", &paths.aggregate, aggregate), ("detail", &paths.detail, detail), ("stop", &paths.stops, stops)] {
+        write(path, &body)?;
+        files.insert(kind.into(), json!([path.display().to_string(), records(&body)]));
+    }
+    let mut placed = Vec::new();
+    for (path, body) in [(&paths.legend, csv::legend(day.date)), (&paths.guide, csv::guide())] {
+        if !same(path, &body) {
+            write(path, &body)?;
+            placed.push(path.display().to_string());
+        }
+    }
+    let show = |p: PathBuf| p.display().to_string();
+    Ok(json!({"files": files, "folder": show(paths.aggregate.with_file_name("")).trim_end_matches(['/', '\\']), "legend": show(paths.legend), "guide": show(paths.guide), "placed": placed}))
+}
+
+fn write(path: &Path, body: &[u8]) -> Done<()> {
+    let folder = path.parent().unwrap_or(path);
+    pyos::make_dirs(folder)?;
+    std::fs::write(path, body).map_err(|e| pyos::error_text(&e, path))
+}
+
+/// 置いてある説明が同じか(BOM は有っても無くてもよい)
+fn same(path: &Path, body: &[u8]) -> bool {
+    let plain = |b: &[u8]| b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b).to_vec();
+    std::fs::read(path).is_ok_and(|now| plain(&now) == plain(body))
+}
+
+/// 見出しを除いた行の数。`"` の中の改行は数えない
+fn records(body: &[u8]) -> usize {
+    let (mut inside, mut found) = (false, 0);
+    for c in body {
+        match c {
+            b'"' => inside = !inside,
+            b'\n' if !inside => found += 1,
+            _ => {}
+        }
+    }
+    found - 1
+}
+
+/// 同じ直が、日付の2通りの書き方(`8月1日` と `8月01日`)で入っているか
+pub fn twice(day: &DaySummary) -> bool {
+    day.shifts.windows(2).any(|w| w[0].shift == w[1].shift)
+}
+
+/// 同じ直の明細を、ページ → 行 の順に並べ直した形(明細の CSV にだけ使う)
+pub fn woven(day: &DaySummary) -> DaySummary {
+    let mut shifts: Vec<ShiftSummary> = Vec::new();
+    for group in day.shifts.chunk_by(|a, b| a.shift == b.shift) {
+        let mut lots: Vec<(&ShiftSummary, _)> = group.iter().flat_map(|s| s.lots.iter().map(move |lot| (s, lot))).collect();
+        lots.sort_by_key(|(_, lot)| (lot.page, lot.row_no));
+        shifts.extend(lots.into_iter().map(|(s, lot)| ShiftSummary { lots: vec![lot.clone()], ..s.clone() }));
+    }
+    DaySummary { shifts, ..day.clone() }
+}
+
+/// 同じ直の中は、先に出てくる明細の順にする(停止の CSV が直をまとめる順)
+pub fn by_first_lot(day: &mut DaySummary) {
+    for group in day.shifts.chunk_by_mut(|a, b| a.shift == b.shift) {
+        group.sort_by_key(|s| s.lots.iter().map(|l| (l.page, l.row_no)).min().unwrap_or((u32::MAX, 0)));
+    }
+}

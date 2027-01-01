@@ -3363,9 +3363,7 @@ def month_step(rng, m, repo, root, keys):
         except OSError:
             told = {"failed": True}
     said_ = [[a, b, no_place(t if "書けませんでした: " not in t else t.split("書けませんでした: ")[0], root)] for a, b, t in logs]
-    full = bool(os.environ.get("GOLDEN_FULL"))
-    files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full else hashlib.sha256(p.read_bytes()).hexdigest()[:16]
-             for top in ("月", "二", "三") for p in sorted((root / top).rglob("*")) if p.is_file()}
+    files = month_files(root)
     return {"edit": edit, "there": {**there, "path": no_place(there["path"], root)}, "now": now.isoformat(), "given": no_place(given, root), "check": found.as_dict(), "ready": ready, "told": told,
             "said": said_, "files": files, "rolled": [list(r) for r in repo.conn.execute("SELECT * FROM month_rollover ORDER BY year, month")]}
 
@@ -4440,12 +4438,83 @@ def nippou_push(rng, many):
             "tables": {"header": s.access_header_table_template, "detail": s.access_detail_table_template, "summary": s.access_summary_table_template, "lots": s.access_agg_detail_table_template, "stops": s.access_stop_detail_table_template}}
 
 
+# ==================================================================
+# 日6 日ごとの集計CSV を置く
+# ==================================================================
+def daily_step(rng, m, repo, root, keys):
+    """1日ぶんを置く。集計を直した・前の説明が残っている・置けない も。"""
+    edit = []
+    for _ in range(rng.randint(0, 2)):
+        key = rng.choice(keys)
+        where = "WHERE work_date=? AND line_name=? AND shift=?"
+        edit.append(rng.choice([
+            [f"UPDATE packing_report SET total_quantity=? {where}", rng.choice([0, 12.5, 1e6]), *key[:3]], [f"UPDATE packing_report SET worker_name=? {where}", "前の人", *key[:3]],
+            [f"DELETE FROM packing_report {where}", *key[:3]], [f"UPDATE OR IGNORE packing_report SET work_date=? {where}", day_text(rng, m.shift.parse_business_date(key[0])), *key[:3]]]))
+    for st in edit:
+        repo.conn.execute(st[0], st[1:])
+    repo.conn.commit()
+    key = rng.choice(keys)
+    day, line = rng.choice([(key[0], key[1])] * 6 + [("2026年8月15日", key[1]), (key[0], "N/S:1")])
+    base = root / rng.choice(["月", "月", "二", "ファイル"])
+    paths = m.csv_export.daily_output_paths(base, day, line)
+    month, old = paths["aggregate"].parent.parent, None
+    if base.name != "ファイル" and rng.random() < 0.6:
+        what = rng.choice(["字", "字", "無", "場所"])
+        path = paths["detail"] if what == "場所" else month / rng.choice(["計算内容.csv", "CSVの読み方.txt"])
+        if what == "場所" and not path.exists():
+            path.mkdir(parents=True)
+        elif what == "無":
+            path.unlink(missing_ok=True)
+        elif what == "字":
+            month.mkdir(parents=True, exist_ok=True)
+            path.write_text("前の版", encoding="utf-8")
+        old = [what, no_place(path, root)]
+    with mock.patch.object(m.csv_rust, "make", lambda *_a: None), mock.patch.object(m.summary, "fill_missing", lambda *_a, **_k: 0):
+        try:
+            done = m.csv_export.write_daily_set(repo, day, line, base)
+            told = {"files": {k: [str(p), n] for k, (p, n) in done.files.items()}, "folder": str(done.folder), "legend": str(done.legend), "guide": str(done.guide), "placed": [str(p) for p in done.placed]}
+        except OSError:
+            told = {"failed": True}
+    return {"edit": [[enc(v) for v in st] for st in edit], "given": {"date": day, "line": line, "base": no_place(base, root)}, "old": old, "told": no_place(told, root), "files": month_files(root)}
+
+
+def month_files(root):
+    full = bool(os.environ.get("GOLDEN_FULL"))
+    return {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full else hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            for top in ("月", "二", "三") for p in sorted((root / top).rglob("*")) if p.is_file()}
+
+
+def nippou_daily(rng, many):
+    m = nippou_parts()
+    m.csv_export, m.csv_rust = (importlib.import_module(f"nippou.reporting.{n}") for n in ("csv_export", "csv_rust"))
+    m.shift = importlib.import_module("nippou.logic.shift")
+    scenes, labels = [], m.summary.StopLabels(STOPS)
+    with mock.patch.object(m.summary, "stop_labels", lambda: labels), mock.patch.object(m.flash_report, "write_quietly", lambda *a, **k: None), mock.patch.object(m.agg_exclude, "keep", lambda pages, where="": pages):
+        for _ in range(160 if many else 8):
+            root = fresh("daily")
+            (root / "ファイル").write_text("x")
+            repo, keys = m.repository.NippouRepository(m.connection.connect(root / "手元.db")), []
+            for _ in range(rng.choice([1, 8, 20]) if many else 9):
+                key = (day_text(rng, date(2026, 8, rng.choice([1, 2, 3]))), rng.choice(["HVC", "HVC", "機側"]), rng.choice(["1直", "2直", "3直", "日勤", "4直", "5直"]), rng.randint(1, 3))
+                repo.save(*nippou_page(rng, m, key), test=rng.random() < 0.05)
+                keys.append(key)
+            m.summary.rebuild(repo, date(2026, 1, 1), date(2026, 12, 31))
+            for name in MONTH_TABLES[1:4]:
+                for column in ("created_at", "updated_at"):
+                    repo.conn.execute(f"UPDATE {name} SET {column}=''")
+            repo.conn.commit()
+            start = table_rows(repo.conn, MONTH_TABLES[1:4])
+            scenes.append({"start": start, "steps": [daily_step(rng, m, repo, root, keys) for _ in range(rng.randint(3, 7))]})
+            repo.conn.close()
+    return {"schema": schema_of(m, MONTH_TABLES[1:4]), "scenes": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日6_送り.json": nippou_push, "日7_紙.json": nippou_paper}
+         "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

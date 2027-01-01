@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -155,7 +155,13 @@ class NippouTests(_exe.ExeCase):
                     ("/api/graph/history", {}), ("/api/agg/code99", {}), ("/api/agg/code99", {"start": ""}), ("/api/agg/code99/csv", {}))]
             out += [self.get("/api/agg/tables", {"start": "2026-10-05", "end": "2026-10-04"}), self.get("/api/graph/history", {"start": "x", "end": ""})]
             out += self.found(whole)
-            out.append({p.relative_to(self.place).as_posix(): p.read_bytes() for p in sorted((self.place / "一つ目").rglob("*.csv"))})
+            out += [self.get("/api/graph/csv", {**whole, **more}) for more in ({}, {"line": "機側"}, {"line": "無い"}, {"start": "2026-08-15", "end": "2026-08-15"}, {"report_date": "2026年8月1日", "start": ""})]
+            out.append({p.relative_to(self.place).as_posix(): p.read_bytes() for p in sorted((self.place / "一つ目").rglob("*")) if p.is_file()})
+            kept = self.place / "一つ目"
+            kept.rename(self.place / "よけた出力先")
+            kept.write_text("ふさぐ", encoding="utf-8")
+            status, found = self.get("/api/graph/csv", whole)[2:]
+            self.assertEqual((status, found["day_count"], bool(found["failed"])), (200, 0, True), found)
             self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:

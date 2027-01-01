@@ -12,12 +12,12 @@ use std::time::Duration;
 use chrono::{Datelike, NaiveDateTime};
 use nippou_core::csv::{self, Month};
 use nippou_core::date::Date;
-use nippou_core::day::{DaySummary, ShiftSummary};
+use nippou_core::day::DaySummary;
 use serde_json::{json, Value as J};
 
 use super::shared_reports::{is_sqlite, table_name};
 use super::store::{Done, Store};
-use super::{refused, text};
+use super::{daily, refused, text};
 use crate::connection::{self, OpenError};
 use crate::line_names::label;
 use crate::log;
@@ -307,14 +307,10 @@ fn write(store: &Store, month: Month, line: &str, base: &Path) -> Done<Export> {
     }
     let mut files = csv::month_files(&days, month, line);
     // 同じ日が2通りの書き方(`8月1日` と `8月01日`)で入っているときは、明細をページの順に混ぜる
-    if reports.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1.shift == w[1].1.shift) {
-        files.detail = csv::month_files(&woven(&days), month, line).detail;
+    if days.iter().any(daily::twice) {
+        files.detail = csv::month_files(&days.iter().map(daily::woven).collect::<Vec<_>>(), month, line).detail;
         // 停止集計は直をまとめたまま、先に出てくる明細の順
-        for day in &mut days {
-            for group in day.shifts.chunk_by_mut(|a, b| a.shift == b.shift) {
-                group.sort_by_key(|s| s.lots.iter().map(|l| (l.page, l.row_no)).min().unwrap_or((u32::MAX, 0)));
-            }
-        }
+        days.iter_mut().for_each(daily::by_first_lot);
         files.stops = csv::month_files(&days, month, line).stops;
     }
     let paths = csv::month_paths(base, month, line);
@@ -329,19 +325,6 @@ fn write(store: &Store, month: Month, line: &str, base: &Path) -> Done<Export> {
     }
     let rows = reports.iter().map(|(_, s)| s.lots.len()).sum();
     Ok(Export { line: line.into(), folder, files: [paths.aggregate, paths.stops, paths.detail], shifts: reports.len(), rows })
-}
-
-/// 同じ日・同じ直の明細を、ページ → 行 の順に並べ直した形(明細の CSV にだけ使う)
-fn woven(days: &[DaySummary]) -> Vec<DaySummary> {
-    days.iter().map(|day| {
-        let mut shifts: Vec<ShiftSummary> = Vec::new();
-        for group in day.shifts.chunk_by(|a, b| a.shift == b.shift) {
-            let mut lots: Vec<(&ShiftSummary, _)> = group.iter().flat_map(|s| s.lots.iter().map(move |lot| (s, lot))).collect();
-            lots.sort_by_key(|(_, lot)| (lot.page, lot.row_no));
-            shifts.extend(lots.into_iter().map(|(s, lot)| ShiftSummary { lots: vec![lot.clone()], ..s.clone() }));
-        }
-        DaySummary { shifts, ..day.clone() }
-    }).collect()
 }
 
 /// その月を `base` へ書き出す。**手元は消さない**

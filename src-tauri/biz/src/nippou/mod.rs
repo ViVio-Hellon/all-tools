@@ -4,6 +4,7 @@
 
 mod agg;
 mod code99;
+mod daily;
 mod dashboard;
 mod formula;
 mod gw;
@@ -40,6 +41,7 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "month_check" => month::check_for(given, now),
         "month_plan" => month::plan(given, now),
         "month_run" => month::run_for(given, now),
+        "csv_day" => daily::answer(given),
         "agg" => view::agg(given, now),
         "graph" => view::graph(given, now),
         "code99" => view::code99(given, now),

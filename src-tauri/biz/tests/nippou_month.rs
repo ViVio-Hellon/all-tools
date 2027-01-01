@@ -10,7 +10,6 @@ use chrono::NaiveDateTime;
 use common::*;
 use rusqlite::params_from_iter;
 use serde_json::{json, Value as J};
-use sha2::{Digest, Sha256};
 
 fn plant_shared(there: &J, root: &Path) {
     let folder = root.join("共有");
@@ -30,27 +29,6 @@ fn plant_shared(there: &J, root: &Path) {
             std::fs::write(path, if kind == "空" { vec![] } else { vec![b'x'; 200] }).unwrap();
         }
     }
-}
-
-fn files(root: &Path) -> J {
-    let full = std::env::var_os("GOLDEN_FULL").is_some();
-    let mut out = std::collections::BTreeMap::new();
-    for top in ["月", "二", "三"] {
-        let mut dirs = vec![root.join(top)];
-        while let Some(dir) = dirs.pop() {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                    continue;
-                }
-                let body = std::fs::read(&p).unwrap();
-                let shown = if full { String::from_utf8(body).unwrap() } else { hex(&Sha256::digest(&body)[..8]) };
-                out.insert(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), shown);
-            }
-        }
-    }
-    json!(out)
 }
 
 #[test]
@@ -90,7 +68,7 @@ fn 月の書き出しが全件同じ() {
             d.same(|| at("書き出すライン"), &step["ready"], &plan.unwrap()["lines"]);
             d.same(|| at("答え"), &step["told"], &no_place(&told, root));
             d.same(|| at("記録"), &step["said"], &no_place(&json!(*said.lock().unwrap()), root));
-            d.same(|| at("ファイル"), &step["files"], &files(root));
+            d.same(|| at("ファイル"), &step["files"], &files(root, &["月", "二", "三"]));
             let mut rolled = conn.prepare("SELECT year, month, done_at, fingerprint FROM month_rollover ORDER BY year, month").unwrap();
             let rolled: Vec<J> = rolled.query_map([], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?]))).unwrap().map(Result::unwrap).collect();
             d.same(|| at("済んだ月"), &step["rolled"], &json!(rolled));
