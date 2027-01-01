@@ -221,3 +221,39 @@ pub fn enc_all(v: &J) -> J {
         other => other.clone(),
     }
 }
+
+/// 見本の表ぜんぶ(表の名前 → [作る文, 列の数, 行])で DB を作る
+pub fn build_db(path: &Path, tables: &J) {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let tx = conn.transaction().unwrap();
+    for (name, t) in tables.as_object().unwrap() {
+        tx.execute_batch(s(&t[0])).unwrap();
+        let marks = vec!["?"; t[1].as_u64().unwrap() as usize].join(",");
+        for row in list(&t[2]) {
+            tx.execute(&format!("INSERT INTO \"{name}\" VALUES ({marks})"), rusqlite::params_from_iter(list(row).iter().map(value))).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+/// 見本の書き方の値を、ふつうの JSON へ
+pub fn plain(v: &J) -> J {
+    match v {
+        J::Object(o) if o.len() == 1 && o.contains_key("f") => json!(float(v)),
+        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), plain(x))).collect()),
+        J::Array(a) => a.iter().map(plain).collect(),
+        v => v.clone(),
+    }
+}
+
+/// 答えの中の、試すたびに変わる場所を消す
+pub fn placed(v: &J, root: &Path) -> J {
+    let root = root.display().to_string();
+    match v {
+        J::String(t) => json!(t.replace(&root, "<場所>").replace("<場所>\\", "<場所>/")),
+        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), placed(x, Path::new(&root)))).collect()),
+        J::Array(a) => a.iter().map(|x| placed(x, Path::new(&root))).collect(),
+        v => v.clone(),
+    }
+}

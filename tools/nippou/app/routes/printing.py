@@ -80,7 +80,9 @@ from nippou import constants, work_context
 from nippou.config import SETTINGS
 from nippou.logging_setup import get_logger, log_button_click
 from nippou.logic.shift import SHIFT_NAMES
+from nippou.presenters.agg_admin import table_of
 from nippou.reporting import csv_export, print_format
+from nippou.services import exe_view
 
 from .. import error_body, get_repo, shell
 
@@ -778,7 +780,7 @@ def csv_check():
 # ロットを探す (v4.33.0)
 # ----------------------------------------------------------------------
 def _lot_search(payload: dict):
-    """(結果, 断り)。**どちらか1つだけ。**
+    """(画面の中身, 断り)。**どちらか1つだけ。**
 
     ラインは誰でも選べます(定義のラインか「全ライン」。見るだけ ── `presenters/lot_search`)。
     共有・控えが読めなくても断りにはせず、手元で探した結果にわけを添えて返します。
@@ -792,8 +794,8 @@ def _lot_search(payload: dict):
     except lot_search.BadRequest as exc:
         return None, (jsonify(error_body("bad_condition", str(exc), field=exc.field)),
                       exc.status)
-    found = lot_search.search(get_repo(), query, own_line=ctx.line, editor=ctx.editor)
-    return found, None
+    got = exe_view.lots(get_repo(), payload, ctx.line, ctx.editor)
+    return got or lot_search.search(get_repo(), query, own_line=ctx.line, editor=ctx.editor).as_dict(), None
 
 
 @bp.post("/api/records/lot-search")
@@ -803,10 +805,10 @@ def lot_search_view():
     found, err = _lot_search(payload)
     if err:
         return err
-    log_button_click("lot_search", line=found.query.line_label,
-                     extra=f"{found.query.lot} {found.query.start}~{found.query.end} "
-                           f"{found.total}行 共有:{found.shared}")
-    return jsonify(found.as_dict())
+    log_button_click("lot_search", line=found["line_label"],
+                     extra=f"{found['lot']} {found['start']}~{found['end']} "
+                           f"{found['total']}行 共有:{found['shared']}")
+    return jsonify(found)
 
 
 @bp.post("/api/records/lot-search/csv")
@@ -823,24 +825,23 @@ def lot_search_csv():
     found, err = _lot_search(payload)
     if err:
         return err
-    if not found.total:
+    if not found["total"]:
         return jsonify({"file": "", "message": lot_search.empty_message()})
-    query = found.query
+    lot, start, end = found["lot"], found["start"], found["end"]
     out = csv_export.lot_search_output_path(
-        SETTINGS.report_output_dir, query.lot, query.start.isoformat(),
-        query.end.isoformat(), query.line_label)
+        SETTINGS.report_output_dir, lot, start, end, found["line_label"])
     try:
-        count = csv_export.write_table(found.table, out)
+        count = csv_export.write_table(table_of(found["table"]), out)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("ロットを探すのCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
-    log_button_click("lot_search_csv", line=query.line_label,
-                     extra=f"{query.lot} {query.start}~{query.end} {count}行")
-    message = f"{found.table.title} {count}行\n{out}"
-    if found.notice:
-        message += f"\n{found.notice}"
-    if found.too_many:
-        message += (f"\n(当たった {found.total}行のうち、画面と同じ先の {count}行です。"
+    log_button_click("lot_search_csv", line=found["line_label"],
+                     extra=f"{lot} {start}~{end} {count}行")
+    message = f"{found['table']['title']} {count}行\n{out}"
+    if found["notice"]:
+        message += f"\n{found['notice']}"
+    if found["too_many"]:
+        message += (f"\n(当たった {found['total']}行のうち、画面と同じ先の {count}行です。"
                     "ロット№の桁を増やすか、期間を絞ってください)")
     return jsonify({"file": str(out), "message": message})
 

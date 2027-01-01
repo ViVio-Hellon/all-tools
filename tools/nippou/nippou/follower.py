@@ -3,7 +3,7 @@
 exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜)
 
     月ごとの書き出し(``services/month_rollover.py``)
-    見るだけの画面の計算: 集計・グラフ・内訳番号99(``services/exe_view.py``)
+    見るだけの画面の計算: 集計・グラフ・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴(``services/exe_view.py``)
 
     ここ … 画面の鍵・送り元を確かめ、操作の記録を残す。ログに書くのも、ここ
     exe  … 知らせ ``ask`` の仕事の名前(``do``)と番号(``call``)を受け、答えを ``/api/inner/reply`` に、
@@ -67,7 +67,7 @@ def start(teller: Callable[..., None], gone: Callable[[], bool] = lambda: False)
     # 本体のログは、まだ用意できていない(起動の足跡に残す)
     note = get_launch_logger("follower", filename="guard.log")
     if _active:
-        note.info("月ごとの書き出しと、集計・グラフの計算は exe(Rust)が受け持ちます")
+        note.info("月ごとの書き出しと、見るだけの画面の計算は exe(Rust)が受け持ちます")
     elif os.environ.get(ENV):
         note.info("大設定の「処理の切り替え」により、日報の処理は Python で動きます")
     _ready.set()

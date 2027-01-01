@@ -192,7 +192,7 @@ impl Copier {
     }
 
     /// 写しを読むだけで開く
-    fn open(&self, path: &Path) -> Source<Connection> {
+    pub(crate) fn open(&self, path: &Path) -> Source<Connection> {
         let copy = self.local_copy(path)?;
         let open = || -> rusqlite::Result<Connection> {
             let conn = Connection::open(copy)?;

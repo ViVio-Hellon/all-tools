@@ -63,6 +63,22 @@ class FollowerTests(ExeCase):
         self.assertEqual([g["copied"] for g in asked], [False, True, True, True])
         self.assertEqual(["fill" in g for g in asked], [False, False, False, True], "停止の名前と除く人は、要るときだけ渡す")
 
+    def test_共有を読む画面(self) -> None:
+        """場所と条件を渡す。控えの場所は、読んでよい PC のときだけ。"""
+        self.assertIsNone(exe_view.guide(), "外枠につながっていない")
+        follower.start(self.exe)
+        self.answers = [{"value": {"view": {"n": n}}} for n in range(4)] + [{"value": {"refused": {"message": "断り"}}}]
+        payload = {"lot": "A1", "line": "*"}
+        self.assertEqual(exe_view.lots(self.repo, payload, "HVC", True), {"n": 0})
+        self.assertEqual(exe_view.lots(self.repo, payload, "HVC", False), {"n": 1})
+        self.assertEqual(exe_view.push_log(self.repo, None, date(2026, 10, 1), date(2026, 10, 31)), {"n": 2})
+        self.assertEqual(exe_view.timed("standard", {"group": "team"}, None, staff=False), {"n": 3})
+        self.assertIsNone(exe_view.timed("works", {}, "HVC", staff=False), "断りの文は Python が出す")
+        asked = [given for _, given in self.told]
+        self.assertEqual([(what, g["payload"]) for what, g in self.told[:2]], [("lots", payload)] * 2)
+        self.assertEqual((len(asked[0]["backups"]), "HVC" in asked[0]["backups"], asked[1]["backups"]), (8, False, {}))
+        self.assertEqual((asked[2]["line"], asked[3]["line"], asked[3]["staff"]), ("", "", []))
+
     def test_頼まないとき(self) -> None:
         with mock.patch.dict(os.environ):
             del os.environ[follower.ENV]

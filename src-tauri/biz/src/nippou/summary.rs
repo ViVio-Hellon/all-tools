@@ -66,7 +66,7 @@ pub struct Reading {
     fill: Option<Fill>,
 }
 
-fn first_file(places: &J) -> &Path {
+pub fn first_file(places: &J) -> &Path {
     let places = || places.as_array().into_iter().flatten().filter_map(J::as_str).map(Path::new);
     places().find(|p| p.is_file()).or(places().next_back()).unwrap_or(Path::new(""))
 }

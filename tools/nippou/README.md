@@ -13353,3 +13353,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 手元の足りない集計を先に作る(`summary.fill_missing`)のは、まだこちら。ほかのラインの控えは、exe が写しを取って読む。控えには書かない。
 - 答えが無いとき(exe から起こしていない・大設定で戻した・読めない)は、これまでどおり Python が計算する。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`(本物の exe で、両方に同じ画面を出させて比べる)。
+
+## 標準作業時間・ロットを探す・共有保存の履歴を exe が受け持つ (v4.59.0)
+
+- `/api/standard-time/standards`・`works`・`power`、`/standard-time` の「考え方と計算」の数、`/api/records/lot-search`、`/api/agg/push-log` の中身は、
+  日報複合ツールの exe(Rust)が作る(`services/exe_view.py`)。条件の確かめ・CSV を置く・操作の記録は、こちら。CSV は、画面に出す表(`table`)をそのまま書く。
+- 共有の `標準作業時間.sqlite3` と日報データは読むだけ。入れる(`backfill`・共有へ保存)のは、まだこちら。
+- 答えが無いときは、これまでどおり Python(`presenters/standard_time.py`・`lot_search.py`・`push_log.py`)が計算する。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`。

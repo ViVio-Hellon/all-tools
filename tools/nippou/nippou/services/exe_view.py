@@ -1,6 +1,6 @@
 """見るだけの画面の計算を、日報複合ツールの exe(Rust)に頼む(``docs/Rust移行台帳.md`` の 日3)
 
-    exe    … 集計・グラフ・内訳番号99 の数と表を作る。読むだけで、何も書かない
+    exe    … 集計・グラフ・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴 の数と表を作る。読むだけで、何も書かない
     ここ   … 誰が・どのラインを・どの期間で見るかを決め、手元の足りない集計を先に作る(集計の持ち主は日報)
 
 ほかのラインの控えに集計の無い直があるときは、exe が控えの写しの中で作る。停止の名前と除く人は、そのときだけ渡す。
@@ -12,9 +12,13 @@ from datetime import date
 from typing import Any, Optional
 
 from .. import follower
+from ..config import SETTINGS
 from ..db.repository import NippouRepository
+from ..logging_setup import get_logger
 from ..logic.shift import parse_business_date
-from . import line_view, local_backup, summary
+from . import line_view, local_backup, shared_reports, summary
+
+log = get_logger("services.exe_view")
 
 
 def _place(line: str, own_line: str, own_repo: NippouRepository, *, local: bool = False) -> dict[str, Any]:
@@ -72,3 +76,60 @@ def code99(own_repo: NippouRepository, lines: list[str], line: str, own_line: st
         return None
     return _ask("code99", {"lines": [_place(ln, own_line, own_repo) for ln in lines], "line": line, "start": start.isoformat() if start else "",
                            "end": end.isoformat(), "today": today.isoformat()})
+
+
+# ----------------------------------------------------------------------
+# 標準作業時間(共有の 標準作業時間.sqlite3 を読む。書くのは、まだ日報)
+# ----------------------------------------------------------------------
+def _staff() -> list[list[str]]:
+    """班員名簿の、名前・班・オペレーター。読めなければ空(「不明」「区分なし」で数える)。"""
+    from ..access_bridge import staff_master
+
+    try:
+        return [[m.name, m.team, m.operator] for m in staff_master.load_staff_members()]
+    except Exception:                             # noqa: BLE001 - 名簿が無くても表は出す
+        log.exception("班員名簿を読めませんでした(班は「不明」、オペレーターは「区分なし」で数えます)")
+        return []
+
+
+def timed(what: str, payload: dict[str, Any], line: Optional[str], *, staff: bool) -> Optional[dict[str, Any]]:
+    """``standard``(標準の表) ``works``(同条件の作業) ``power``(梱包力)。``payload`` は画面の条件のまま。
+
+    ``presenters/standard_time`` の ``build`` ``build_works`` ``build_power`` の ``as_dict`` と同じ形。
+    """
+    if not follower.wanted():
+        return None
+    path = SETTINGS.standard_time_db_path
+    return _ask(what, {"places": follower.homes(path), "shown": str(path), "payload": payload, "line": line or "", "staff": _staff() if staff else []})
+
+
+def guide() -> Optional[dict[str, Any]]:
+    """「考え方と計算」の例の数。"""
+    return _ask("standard_guide", {}) if follower.wanted() else None
+
+
+# ----------------------------------------------------------------------
+# 共有の日報データを読む画面
+# ----------------------------------------------------------------------
+def _shared() -> dict[str, Any]:
+    path = shared_reports.default_path()
+    return {"places": follower.homes(path), "shown": str(path), "header": SETTINGS.access_header_table_template, "detail": SETTINGS.access_detail_table_template,
+            "seconds": shared_reports.SECONDS, "cap": shared_reports.CAP}
+
+
+def lots(own_repo: NippouRepository, payload: dict[str, Any], own_line: str, editor: bool) -> Optional[dict[str, Any]]:
+    """ロットを探す(``lot_search.search`` の ``as_dict`` と同じ形)。控えの場所は、読んでよい PC のときだけ渡す。"""
+    from ..presenters import lot_search
+
+    if not follower.wanted():
+        return None
+    others = [ln for ln in lot_search.known_lines(own_line) if ln != own_line] if editor else []
+    return _ask("lots", {"places": follower.places(own_repo.conn), "payload": payload, "own_line": own_line, "editor": bool(editor), "most": lot_search.LIMIT, "shared": _shared(),
+                         "backups": {ln: {"places": follower.homes(local_backup.path_for(ln))} for ln in others}})
+
+
+def push_log(own_repo: NippouRepository, line: Optional[str], start: date, end: date) -> Optional[dict[str, Any]]:
+    """共有保存の履歴(``push_log.build`` の ``as_dict`` と同じ形)。"""
+    if not follower.wanted():
+        return None
+    return _ask("push_log", {"places": follower.places(own_repo.conn), "shared": _shared(), "line": line or "", "start": start.isoformat(), "end": end.isoformat()})

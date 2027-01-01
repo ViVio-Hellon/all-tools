@@ -209,7 +209,7 @@ fn tables(shifts: &[ShiftSummary], items: &[Item], scope: &str) -> Num<[Tile; 2]
 }
 
 /// 3けたごとに「,」
-fn commas(text: &str) -> String {
+pub(super) fn commas(text: &str) -> String {
     let (sign, rest) = text.strip_prefix('-').map_or(("", text), |r| ("-", r));
     let (whole, tail) = rest.split_once('.').map_or((rest, String::new()), |(w, t)| (w, format!(".{t}")));
     let grouped: Vec<&str> = (0..whole.len()).rev().step_by(3).map(|end| &whole[(end + 1).saturating_sub(3)..=end]).collect();

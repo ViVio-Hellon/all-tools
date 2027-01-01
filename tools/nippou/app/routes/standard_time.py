@@ -27,8 +27,9 @@ from nippou.config import SETTINGS
 from nippou.logging_setup import get_logger, log_button_click
 from nippou.presenters import settings as settings_view
 from nippou.presenters import standard_time as view
+from nippou.presenters.agg_admin import table_of
 from nippou.reporting import csv_export
-from nippou.services import standard_time
+from nippou.services import exe_view, standard_time
 
 from .. import error_body, get_repo, shell
 
@@ -52,7 +53,7 @@ def index():
         month_start=today.replace(day=1).isoformat(), today=today.isoformat(),
         out_dir=settings_view.standard_time_output_view(),
         power_groups=view.power_groups(), power_lead=view.POWER_LEAD,
-        power_definition=view.POWER_DEFINITION, guide=view.guide(),
+        power_definition=view.POWER_DEFINITION, guide=exe_view.guide() or view.guide(),
         **shell.shell_context("standard", ribbon=_ribbon(ctx, calc)))
 
 
@@ -62,14 +63,16 @@ def _line(payload: dict):
 
 
 def _standards(payload: dict):
+    """(条件, 画面の中身)。"""
     filters = view.Filters.of(payload, _line(payload))
-    return filters, view.build(SETTINGS.standard_time_db_path, filters)
+    got = exe_view.timed("standard", payload, filters.line, staff=filters.by_worker or filters.by_operator)
+    return filters, got or view.build(SETTINGS.standard_time_db_path, filters).as_dict()
 
 
 @bp.post("/api/standard-time/standards")
 def standards():
     _, built = _standards(request.get_json(silent=True) or {})
-    return jsonify(built.as_dict())
+    return jsonify(built)
 
 
 @bp.post("/api/standard-time/standards/csv")
@@ -80,13 +83,13 @@ def standards_csv():
         SETTINGS.standard_time_output_dir, date.today().isoformat(), filters.line or "全ライン",
         by_worker=filters.by_worker, by_operator=filters.by_operator)
     try:
-        count = csv_export.write_table(built.table, out)
+        count = csv_export.write_table(table_of(built["table"]), out)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("標準作業時間のCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
     log_button_click("standard_time_csv", line=filters.line or "全ライン",
                      extra=filters.note())
-    return jsonify({"file": str(out), "message": f"{built.table.title} {count}行\n{out}"})
+    return jsonify({"file": str(out), "message": f"{built['table']['title']} {count}行\n{out}"})
 
 
 def _works(payload: dict):
@@ -95,7 +98,8 @@ def _works(payload: dict):
     except view.BadRequest as exc:
         return None, None, (jsonify(error_body("bad_condition", str(exc),
                                                field=exc.field)), exc.status)
-    return filters, view.build_works(SETTINGS.standard_time_db_path, filters), None
+    got = exe_view.timed("works", payload, work_context.get_context().line, staff=True)
+    return filters, got or view.build_works(SETTINGS.standard_time_db_path, filters).as_dict(), None
 
 
 @bp.post("/api/standard-time/works")
@@ -104,7 +108,7 @@ def works():
     _, built, err = _works(request.get_json(silent=True) or {})
     if err:
         return err
-    return jsonify(built.as_dict())
+    return jsonify(built)
 
 
 @bp.post("/api/standard-time/works/csv")
@@ -117,13 +121,13 @@ def works_csv():
                                        date.today().isoformat(), filters.line,
                                        filters.criteria)
     try:
-        count = csv_export.write_table(built.table, out)
+        count = csv_export.write_table(table_of(built["table"]), out)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("同条件の作業のCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
     log_button_click("standard_time_works_csv", line=filters.line or "全ライン",
                      extra=filters.note())
-    return jsonify({"file": str(out), "message": f"{built.table.title} {count}行\n{out}"})
+    return jsonify({"file": str(out), "message": f"{built['table']['title']} {count}行\n{out}"})
 
 
 def _power(payload: dict):
@@ -132,7 +136,8 @@ def _power(payload: dict):
     except view.BadRequest as exc:
         return None, None, (jsonify(error_body("bad_condition", str(exc),
                                                field=exc.field)), exc.status)
-    return filters, view.build_power(SETTINGS.standard_time_db_path, filters), None
+    got = exe_view.timed("power", payload, filters.line, staff=filters.group in ("operator", "worker"))
+    return filters, got or view.build_power(SETTINGS.standard_time_db_path, filters).as_dict(), None
 
 
 @bp.post("/api/standard-time/power")
@@ -141,7 +146,7 @@ def power():
     _, built, err = _power(request.get_json(silent=True) or {})
     if err:
         return err
-    return jsonify(built.as_dict())
+    return jsonify(built)
 
 
 @bp.post("/api/standard-time/power/csv")
@@ -154,13 +159,13 @@ def power_csv():
                                        date.today().isoformat(), filters.line or "全ライン",
                                        filters.group_label)
     try:
-        count = csv_export.write_table(built.table, out)
+        count = csv_export.write_table(table_of(built["table"]), out)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("梱包力のCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
     log_button_click("standard_time_power_csv", line=filters.line or "全ライン",
                      extra=filters.note())
-    return jsonify({"file": str(out), "message": f"{built.table.title} {count}行\n{out}"})
+    return jsonify({"file": str(out), "message": f"{built['table']['title']} {count}行\n{out}"})
 
 
 @bp.post("/api/standard-time/backfill")

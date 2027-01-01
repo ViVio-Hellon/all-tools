@@ -15,6 +15,7 @@ use nippou_core::date::Date;
 use nippou_core::day::{DaySummary, ShiftSummary};
 use serde_json::{json, Value as J};
 
+use super::shared_reports::{is_sqlite, table_name};
 use super::store::{Done, Store};
 use super::{refused, text};
 use crate::connection::{self, OpenError};
@@ -180,19 +181,12 @@ impl<'a> Scene<'a> {
     }
 
     fn table_of(&self, line: &str) -> String {
-        let safe: String = crate::pynum::strip(line).chars().map(|c| match c {
-            '[' => '(',
-            ']' => ')',
-            '.' | '!' | '`' => '_',
-            c => c,
-        }).collect();
-        self.table.replace("{line}", if safe.is_empty() { "Unknown" } else { &safe })
+        table_name(self.table, line)
     }
 
     /// 共有にある、その月のページ。見比べる相手が無ければ `None`
     fn shared_pages(&self, line: &str, month: Month) -> Done<Option<BTreeSet<(String, String, i64)>>> {
-        let sqlite = self.shared.extension().is_some_and(|e| ["sqlite3", "db"].iter().any(|s| e.eq_ignore_ascii_case(s)));
-        if !sqlite {
+        if !is_sqlite(&self.shared) {
             return Ok(None);
         }
         match connection::file_state(&self.shared) {

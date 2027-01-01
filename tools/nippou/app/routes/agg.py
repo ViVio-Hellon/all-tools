@@ -164,6 +164,12 @@ def _push_log_scope(payload: dict):
     return None if payload.get("scope") == "all" else ctx.line
 
 
+def _push_log(line, start: date, end: date) -> dict:
+    """履歴の中身。"""
+    got = exe_view.push_log(get_repo(), line, start, end)
+    return got or push_log.build(get_repo(), line=line, start=start, end=end, db_path=SETTINGS.access_db_path).as_dict()
+
+
 @bp.post("/api/agg/push-log")
 def push_log_view():
     """共有保存の履歴(期間は報告日)。**共有を読めなくても、この端末の記録は返す。**"""
@@ -173,9 +179,8 @@ def push_log_view():
         return err
     start, end = span
     line = _push_log_scope(payload)
-    view = push_log.build(get_repo(), line=line, start=start, end=end,
-                          db_path=SETTINGS.access_db_path)
-    return jsonify(view.as_dict())
+    view = _push_log(line, start, end)
+    return jsonify(view)
 
 
 @bp.post("/api/agg/push-log/csv")
@@ -187,19 +192,18 @@ def push_log_csv():
         return err
     start, end = span
     line = _push_log_scope(payload)
-    view = push_log.build(get_repo(), line=line, start=start, end=end,
-                          db_path=SETTINGS.access_db_path)
+    view = _push_log(line, start, end)
     out = csv_export.agg_output_path(SETTINGS.report_output_dir, "push_log",
                                      start.isoformat(), end.isoformat(),
                                      line or "全ライン")
     try:
-        count = csv_export.write_table(view.table, out)
+        count = csv_export.write_table(agg_admin.table_of(view["table"]), out)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("共有保存の履歴のCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
     log_button_click("push_log_csv", line=line or "全ライン", extra=f"{start}~{end}")
     return jsonify({"file": str(out),
-                    "message": f"{view.table.title} {count}行\n{out}"})
+                    "message": f"{view['table']['title']} {count}行\n{out}"})
 
 
 # ----------------------------------------------------------------------

@@ -3520,11 +3520,245 @@ def nippou_view(rng, many):
     return {"schema": schema_of(m, VIEW_TABLES), "now": VIEW_NOW.isoformat(), "scenes": scenes}
 
 
+# ==================================================================
+# 日3 見るだけの画面(標準作業時間・ロットを探す・共有保存の履歴)
+# ==================================================================
+FIND_TABLES = ("daily_header", "daily_detail", "shift_config", "push_history")
+FIND_NOW = datetime(2026, 8, 20, 9, 5, 0)
+TIMED_PURPOSES = ["H176", "h176", "K01", "ｋ０１", ""]
+TIMED_SPECS = ["1P0001", "1p0001", "2P", "仕様A", ""]
+TIMED_SIZES = ["8×1528×3053", "8.00x1528X3053", "0.8*1000＊2000", "特寸", "1.5×特×3", "", "１×2"]
+TIMED_WORKERS = ["人1", "人1 人2", "人1・人3", "人2,人4", "人5", "人1(応援)", "", "人3、人4/人2"]
+STAFF = [["人1", "A", "AOP"], ["人2", "B", "ＢＯＰ"], ["人3", "A", "abop"], ["人4", "", ""], ["人5", "C", "係長"], ["人6", "C", "x"], ["人7", "A", "?"], ["人8", "A", "1"], ["人9", "A", "AOP2"], ["人10", "A", "B"], ["人11", "A", "C"]]
+
+
+def sql_rows(path, names=()) -> dict:
+    """DB の表ぜんぶ(表の名前 → [作る文, 列, 行])。"""
+    if not path.exists():
+        return {}
+    conn = sqlite3.connect(path)
+    try:
+        out = {}
+        for name, made in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall():
+            if names and name not in names:
+                continue
+            cur = conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')
+            out[name] = [re.sub(r"\s+", " ", re.sub(r"--[^\n]*", "", made)), len(cur.description), [[enc(v) for v in row] for row in cur.fetchall()]]
+        return out
+    finally:
+        conn.close()
+
+
+def timed_db(rng, m, path, count):
+    """標準作業時間の共有DB。日報が送るときの処理で作る。"""
+    s, logic = m.standard_service, m.standard_logic
+    conn = s._connect(path)
+    with conn:
+        s.ensure_tables(conn)
+        rows = []
+        for i in range(count):
+            day = date(2026, *rng.choice([(7, 31), (8, 1), (8, 2), (8, 3), (8, 4), (8, 31)]))
+            worker = rng.choice(TIMED_WORKERS)
+            rows.append(logic.sample_of(
+                report_date=rng.choice([day_text(rng, day)] * 15 + ["日付なし"]), line=rng.choice(VIEW_PICKS), shift=rng.choice(["1直", "2直", "3直", "日勤", "4直"]), page=rng.randint(1, 3), row_no=i + 1,
+                worker=worker, team=logic.team_of(worker, {n: t for n, t, _ in STAFF if t}), lot_no=f"L{i}", purpose_code=rng.choice(TIMED_PURPOSES[:2] * 3 + TIMED_PURPOSES), purpose_name=rng.choice(["", "箱", "枠"]),
+                packing_spec_no=rng.choice(TIMED_SPECS[:2] * 3 + TIMED_SPECS), dimension=rng.choice(TIMED_SIZES[:2] * 3 + TIMED_SIZES), packages=rng.choice([0, 1, 4, 4, 6, 2.5]), sheets=rng.choice([0, 10, 40, 33.5]),
+                workers=rng.choice([0, 1, 2, 2, 3, 1.5]), work_minutes=rng.choice([0, 30, 45, 60, 70, 80, 300, 7.5]), stop_minutes=rng.choice([0, 5, 12.5]), break_minutes=rng.choice([0, 0, 45]),
+                break_range=rng.choice(["", "11:30〜12:15"]), break_issue=rng.choice([""] * 9 + ["直の外"])))
+        conn.executemany(f"INSERT OR REPLACE INTO {s._quote(s.SAMPLE_TABLE)} VALUES ({', '.join('?' * len(s.SAMPLE_COLUMNS))})", [s._sample_values(r, "PC-1", "2026-08-01T00:00:00") for r in rows])
+        for line in sorted({r.line for r in rows}):
+            s._rebuild_standards(conn, line, "2026-08-01T00:00:00")
+        made = rng.random()
+        if made < 0.1:
+            conn.execute(f"DROP TABLE {s._quote(s.STANDARD_TABLE)}")
+        elif made < 0.2:
+            conn.execute(f"DROP TABLE {s._quote(s.SAMPLE_TABLE)}")
+        elif made < 0.35:
+            for name in ("休憩(分)", "休憩の時刻", "休憩の確かめ"):
+                conn.execute(f"ALTER TABLE {s._quote(s.SAMPLE_TABLE)} DROP COLUMN {s._quote(name)}")
+    conn.close()
+
+
+def timed_payload(rng) -> dict:
+    """画面から来る条件。空・全角・数でない字・型違いも混ぜる。"""
+    def some(values):
+        return rng.choice([None, *values])
+    day = ["", "2026-08-01", "2026-08-02", "2026-08-31", "2026-07-01", "20260803", "2026-W31-6", "2026W311", "2026-W32", "2026-8-1", "x", "2026-02-30", " 2026-08-01 ", "２０２６-08-01", "2026-08-01T00:00", "2026-W54-1"]
+    near = ["", "", "2026-08-01", "2026-08-02", "2026-07-01"]
+    out = {"purpose_code": some(["", "H176", "h1", "H176、K01", "ｋ０１", 176]), "packing_spec_no": some(["", "1P0001", "1p;2P", "仕様"]), "size": some(["", "8x1528x3053", "0.80×1000×2000，特寸", "1528"]),
+           "join": some(["and", "or", "OR", 1]), "team": some(["", "A", "B", "全班", " 混成 ", "不明"]), "packages": some(["", 4, "6", "x", -1, 2.5, "１２", True]), "workers": some([2, "3", "0", None, "1_0"]),
+           "formulas": some([True, False, "1", "on", 1, "no"]), "group": some(["team", "worker", "operator", "shift", "date", "line", "x", "operator", "worker", "shift"]), "line": some(["", "HVC", "LS", "中板3", "機側", "x"]),
+           "start": some(near * 12 + day), "end": some(["", "2026-08-31", "2026-08-03"] * 20 + day), "include_excluded": some([True, "true", False]), "only_overrun": some([True, False])}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def timed_answers(m, path, payload, line):
+    """同じ条件への Python の答え(標準・同条件の作業・梱包力)。"""
+    view, out = m.standard_view, {}
+    out["standard"] = {"view": view.build(path, view.Filters.of(payload, line)).as_dict()}
+    for name, make, build in (("works", lambda: view.WorkFilters.of(payload, line or "HVC"), view.build_works), ("power", lambda: view.PowerFilters.of(payload, line), view.build_power)):
+        try:
+            out[name] = {"view": build(path, make()).as_dict()}
+        except view.BadRequest as exc:
+            out[name] = {"refused": {"message": str(exc), "field": exc.field, "status": exc.status}}
+    return out
+
+
+FOUND_LOTS = ["A12345", "Ａ１２３４５", "a12345", "A1-2345", "A12", "B7", "", " ", "0012", "A999999X", "ア12"]
+
+
+def found_page(rng, m, key):
+    head, rows = nippou_page(rng, m, key)
+    for d in rows:
+        d.lot = rng.choice(FOUND_LOTS)
+    return head, rows
+
+
+def old_shared(rng, m, path):
+    """共有の日報データを、前の版や手で直した形に崩す。"""
+    conn = sqlite3.connect(path)
+    with conn:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%HVC%'")]
+        for _ in range(rng.randint(0, 3)):
+            if not tables:
+                break
+            table = rng.choice(tables)
+            have = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
+            page = next((n for n in ("頁", "ページ") if n in have), "頁")
+            conn.execute(rng.choice([
+                f'ALTER TABLE "{table}" RENAME COLUMN "{page}" TO "ページ"', f'UPDATE "{table}" SET "{page}"=CAST("{page}" AS TEXT)', f'UPDATE "{table}" SET "{page}"=\'x\' WHERE rowid=1', f'UPDATE "{table}" SET "{page}"="{page}" + 0.0',
+                f'UPDATE "{table}" SET "直"=NULL WHERE rowid=2', f'UPDATE "{table}" SET "報告日"=\'いつか\' WHERE rowid=1', f'UPDATE "{table}" SET "ライン"=\'ＨＶＣ\'']))
+        if rng.random() < 0.2 and tables:
+            conn.execute(f'DROP TABLE "{rng.choice(tables)}"')
+    conn.close()
+
+
+def find_answers(m, rng, repo, shared, backups, root, history):
+    """ロットを探す・共有保存の履歴の、条件と答え。"""
+    lots, push = m.lot_search, m.push_log
+    payload = {"lot": rng.choice(["A1", "A1", "a12345", "Ａ", "Ａ", "B", "0", rng.choice(["", "ア", "A12345678", "Z9", 12])]), "line": rng.choice(["", "HVC", "機側", "*", "*", "*", "*", "*", "中板", rng.choice(["x", "機側 "])]),
+               "start": rng.choice(["2026-08-01"] * 8 + ["2026-07-30"] * 4 + ["", "2026-8-1", "20260801"]), "end": rng.choice(["2026-08-31"] * 10 + ["2026-08-02", "2026-08-02", "2026-07-01", "x"])}
+    editor, cap, limit = rng.random() < 0.6, rng.choice([2000, 2000, 3]), rng.choice([200, 200, 4])
+    try:
+        with mock.patch.object(m.shared_reports, "CAP", cap), mock.patch.object(lots, "LIMIT", limit), mock.patch.object(lots.LotSearch, "limit", limit), mock.patch.object(m.local_backup, "path_for", lambda line: backups / f"{line}.db"):
+            query = lots.LotQuery.of(payload, lots.pick_line(payload["line"], "HVC"))
+            found = {"view": lots.search(repo, query, own_line="HVC", editor=editor, shared_path=shared).as_dict()}
+    except lots.BadRequest as exc:
+        found = {"refused": {"message": str(exc), "field": exc.field, "status": exc.status}}
+    span = {"line": rng.choice([None, "HVC", "機側"]), "start": date(2026, 8, 1), "end": date(2026, 8, rng.choice([3, 31, 1]))}
+    pushed = {"view": push.build(repo, **span, db_path=shared).as_dict()} if history else None
+    return [{"payload": enc(payload), "editor": editor, "cap": cap, "limit": limit, "answer": placed(enc(found), root)},
+            {"line": span["line"], "start": span["start"].isoformat(), "end": span["end"].isoformat(), "answer": placed(enc(pushed), root)}]
+
+
+def placed(value, root):
+    """答えの中の、実行のたびに変わる場所を消す。"""
+    return json.loads(json.dumps(value, ensure_ascii=False).replace(json.dumps(str(root))[1:-1], "<場所>"))
+
+
+def nippou_find(rng, many):
+    m = nippou_parts()
+    for name, full in (("standard_service", "services.standard_time"), ("standard_logic", "logic.standard_time"), ("standard_view", "presenters.standard_time"), ("lot_search", "presenters.lot_search"), ("push_log", "presenters.push_log"),
+                       ("push_history", "services.push_history"), ("shared_reports", "services.shared_reports"), ("local_backup", "services.local_backup"), ("staff_master", "access_bridge.staff_master"), ("staff", "logic.staff"), ("line_names", "logic.line_names")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: FIND_NOW)})
+    timed, finds = [], []
+    for n in range(60 if many else 6):
+        root = fresh("timed")
+        path = root / "標準作業時間.sqlite3"
+        if n == 1:
+            path.write_bytes(b"x" * 5000)
+        elif n:
+            timed_db(rng, m, path, rng.choice([0, 5, 40, 120, 400]) if many else 60)
+        staff = rng.choice([STAFF, STAFF, STAFF[:4], [], [[n, t, ""] for n, t, _ in STAFF]])
+        members = [m.staff.StaffMember(name=a, team=b, operator=c) for a, b, c in staff]
+        asks = []
+        with mock.patch.object(m.staff_master, "read_staff_members", lambda *_a: (members, "")):
+            for i in range(25 if many else 6):
+                payload, line = timed_payload(rng), rng.choice([None, "HVC", "HVC", "機側"])
+                if not i:
+                    payload = {"group": ["operator", "worker"][n % 2], "packages": 6, "workers": 2, "formulas": True, "purpose_code": "H176"}
+                asks.append({"payload": enc(payload), "line": line, "answers": placed(enc(timed_answers(m, path, payload, line)), root)})
+        timed.append({"broken": n == 1, "db": sql_rows(path) if n != 1 else {}, "staff": staff, "asks": asks})
+    with mock.patch.object(m.lot_search, "datetime", stopped):
+        for n in range(60 if many else 8):
+            root = fresh("find")
+            repo, count = m.repository.NippouRepository(m.connection.connect(root / "手元.db")), rng.choice([0, 5, 20, 40]) if many else 14
+            shared, backups = root / "置き場" / rng.choice(["日報.sqlite3", "日報.db"]), root / "控え"
+            backups.mkdir()
+            kind = ["ある", "ある", "ある", "無い", "届かない", "壊れた", "Access", "ある"][n % 8]
+            if kind == "Access":
+                shared = shared.with_suffix(".accdb")
+            if kind != "届かない":
+                shared.parent.mkdir()
+            there = {ln: m.repository.NippouRepository(m.connection.connect(backups / f"{ln}.db")) for ln in ("機側", "HVC")}
+            for _ in range(count):
+                key = (day_text(rng, view_date(rng)), rng.choice(VIEW_PICKS), rng.choice(["1直", "2直", "3直", "日勤", "4直"]), rng.randint(1, 3))
+                where = rng.choice(["手元", "共有", "両方", "控え", "全部"])
+                head, rows = found_page(rng, m, key)
+                test = rng.random() < 0.1
+                if where in ("手元", "両方", "全部"):
+                    repo.save(head, rows, test=test)
+                if where in ("控え", "全部") and key[1] in there:
+                    there[key[1]].save(head, rows, test=test)
+                if where in ("共有", "両方", "全部") and kind == "ある":
+                    if where != "共有" and rng.random() < 0.5:
+                        repo.conn.execute("UPDATE daily_header SET dirty=0 WHERE report_date=? AND line=? AND shift=? AND page=?", key)
+                    head.test = test
+                    names = m.line_names.by_official(key[1]).old if rng.random() < 0.3 else key[1]
+                    done = m.sqlite_backend.push_records(shared, head, rows, m.pusher.header_table_name(names), m.pusher.detail_table_name(names), "2026-08-01T00:00:00")
+                    assert done.success, done
+            for key, start, end, lines in rng.sample([("1", "07:00", "15:00", ""), ("2@HVC", "14:00", "22:50", "HVC"), ("4@HVC", "8:30", "17:15", "ＨＶＣ、機側"), ("5@機側", "20:00", "05:00", "LS"), ("3", "x", "", ""), ("6@中板", "", "", "中板3")], rng.randint(0, 6)):
+                repo.conn.execute("INSERT INTO shift_config VALUES (?,?,?,?,?,?,?)", (key, start, end, "", lines, 0, 0))
+            history = []
+            for i in range(rng.choice([0, 3, 12]) if many else 6):
+                day = view_date(rng)
+                result = rng.choice([m.push_history.SENT, m.push_history.PARTIAL, m.push_history.FAILED, m.push_history.BLOCKED, m.push_history.NOTHING, m.push_history.HANDED])
+                at = datetime.combine(day, datetime.min.time()) + timedelta(minutes=rng.choice([400, 890, 900, 901, 905, 1000, 1380, 1700, 3000, 9000]), seconds=rng.choice([0, 30, 29]))
+                history.append({"id": f"番{i}", "pressed_at": rng.choice([at.isoformat()] * 12 + ["いつか", "2026-08-01", at.isoformat(timespec="milliseconds")]), "report_date": rng.choice([day_text(rng, day)] * 9 + ["x"]), "line": rng.choice(["HVC", "HVC", "機側"]),
+                                "shift": rng.choice(["1直", "2直", "3直", "日勤", "4直", "5直", "予備"]), "pages": rng.randint(0, 3), "worker": rng.choice(["", "人1"]), "result": result, "failed_pages": rng.randint(0, 1), "detail": rng.choice(["", "わけ"]),
+                                "pressed_key": "", "pressed_by": rng.choice(["", "人2", m.push_history.AUTO_PRESSED_BY]), "via": rng.choice(["", "", m.push_history.VIA_SWEEP]), "terminal": "PC-1"})
+            repo.add_push_history(history)
+            if kind == "ある" and rng.random() < 0.7:
+                m.push_history.share(repo, shared)
+                repo.conn.execute("DELETE FROM push_history WHERE rowid % 2=0")
+                if history and shared.exists() and rng.random() < 0.3:
+                    conn = sqlite3.connect(shared)
+                    with conn:
+                        conn.execute("ALTER TABLE T_共有保存履歴 DROP COLUMN 通し方")
+                    conn.close()
+            for one in (repo, *there.values()):
+                one.conn.execute("UPDATE daily_header SET saved_at='', saved_pc='', synced_at=NULL")
+                one.conn.commit()
+            if kind == "ある" and rng.random() < 0.5 and shared.exists():
+                old_shared(rng, m, shared)
+            if kind == "壊れた":
+                shared.write_bytes(b"x" * 5000)
+            there.pop("HVC").conn.close()
+            (backups / "HVC.db").unlink()
+            other = there["機側"]
+            lost = rng.random() < 0.2
+            if rng.random() < 0.3:
+                other.conn.execute("ALTER TABLE daily_header DROP COLUMN test_mark")
+                other.conn.execute("ALTER TABLE daily_detail DROP COLUMN s5")
+                other.conn.commit()
+            other.conn.close()
+            kept = sql_rows(backups / "機側.db", FIND_TABLES[:2])
+            if lost:
+                (backups / "機側.db").unlink()
+            start = table_rows(repo.conn, FIND_TABLES)
+            asks = [find_answers(m, rng, repo, shared, backups, root, True) for _ in range(10 if many else 3)]
+            finds.append({"kind": kind, "shared": shared.name, "db": sql_rows(shared) if kind == "ある" else {}, "start": start, "backup": None if lost else kept, "asks": asks})
+            repo.conn.close()
+    return {"schema": schema_of(m, FIND_TABLES), "now": FIND_NOW.isoformat(), "tables": [m.config.SETTINGS.access_header_table_template, m.config.SETTINGS.access_detail_table_template],
+            "guide": enc(m.standard_view.guide()), "timed": timed, "finds": finds}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
-         "日2_月.json": nippou_month, "日3_集計.json": nippou_view}
+         "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find}
 
 
 def text_of(data) -> str:

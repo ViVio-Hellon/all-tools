@@ -22,7 +22,7 @@ hmac = "0.12"
 nippou-core = { path = "../../crates/nippou-core" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # bundled: SQLite を中に持つ(ラインPC に何も足さない)
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup", "hooks"] }
 # preserve_order: 設定の JSON の並びを変えない(Python の json と同じ)
 # float_roundtrip: 小数を1の位まで正しく読む
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

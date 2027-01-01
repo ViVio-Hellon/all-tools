@@ -132,6 +132,23 @@ pub fn py_str(v: &J) -> String {
     }
 }
 
+/// Python の真偽(空・0・None は偽)
+pub fn truthy(v: &J) -> bool {
+    match v {
+        J::Null => false,
+        J::Bool(b) => *b,
+        J::Number(n) => n.as_f64() != Some(0.0),
+        J::String(s) => !s.is_empty(),
+        J::Array(a) => !a.is_empty(),
+        J::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `str(値 or "")`
+pub fn text_or_empty(v: &J) -> String {
+    if truthy(v) { py_str(v) } else { String::new() }
+}
+
 /// Python の `==`(`0` と `False`、`1` と `1.0` は同じ。中身も同じ決まりで、辞書の並びは見ない)
 pub fn py_eq(a: &J, b: &J) -> bool {
     let number = |v: &J| match v {

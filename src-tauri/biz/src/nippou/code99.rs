@@ -8,7 +8,7 @@ use nippou_core::day::{names_of, Day, Options};
 use nippou_core::stops::Kind;
 use serde_json::{json, Value as J};
 
-use super::agg::Table;
+use super::agg::{named, Table};
 use super::store::{shift_key, Done};
 use super::summary::{to_chrono, Reading};
 use crate::line_names::label;
@@ -96,7 +96,7 @@ impl<'a> Scene<'a> {
         self.picked.into_iter().flat_map(|l| &l.saved).filter(|(d, _)| self.has(*d))
     }
     fn table(&self, key: &'static str, title: &'static str, columns: &[&'static str], text: &[usize], rows: Vec<Vec<String>>, empty: &'static str) -> Table {
-        Table { key, title, note: self.note.clone(), columns: columns.to_vec(), numeric: (0..columns.len()).map(|i| !text.contains(&i)).collect(), rows, empty }
+        Table { key, title: title.into(), note: self.note.clone(), columns: named(columns), numeric: (0..columns.len()).map(|i| !text.contains(&i)).collect(), rows, empty: empty.into(), row_marks: vec![] }
     }
 }
 

@@ -68,7 +68,7 @@ pub fn code99(given: &J, now: NaiveDateTime) -> Done<J> {
 }
 
 /// 候補のどれかに、ファイルがあるか。**確かめられないときは、無いとは言わない**
-fn any_there(places: &J) -> Done<bool> {
+pub fn any_there(places: &J) -> Done<bool> {
     for place in places.as_array().into_iter().flatten().filter_map(J::as_str) {
         if connection::file_state(place.as_ref()).map_err(|e| e.to_string())? {
             return Ok(true);

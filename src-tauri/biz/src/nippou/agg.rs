@@ -15,19 +15,26 @@ use crate::pynum::{format_g, Num};
 #[derive(Default)]
 pub struct Table {
     pub key: &'static str,
-    pub title: &'static str,
+    pub title: String,
     pub note: String,
-    pub columns: Vec<&'static str>,
+    pub columns: Vec<String>,
     pub numeric: Vec<bool>,
     pub rows: Vec<Vec<String>>,
-    pub empty: &'static str,
+    pub empty: String,
+    /// 行ごとの印(行と同じ並び。空なら印なし)
+    pub row_marks: Vec<&'static str>,
 }
 
 impl Table {
     pub fn json(&self) -> J {
         json!({"key": self.key, "title": self.title, "note": self.note, "columns": self.columns, "numeric": self.numeric, "rows": self.rows,
-               "empty": self.empty, "count": self.rows.len(), "row_marks": []})
+               "empty": self.empty, "count": self.rows.len(), "row_marks": self.row_marks})
     }
+}
+
+/// 見出しの並び
+pub fn named(columns: &[&str]) -> Vec<String> {
+    columns.iter().map(|c| c.to_string()).collect()
 }
 
 const NO_ROWS: &str = "この期間に保存された行はありません";
@@ -56,8 +63,8 @@ fn lot_row(r: &Row) -> Num<Vec<String>> {
 
 fn lot_table(shifts: &[Kept], note: &str) -> Num<Table> {
     Ok(Table {
-        key: "lots", title: "ロット一覧", note: note.into(), columns: LOT_COLUMNS.iter().map(|c| c.0).collect(), numeric: LOT_COLUMNS.iter().map(|c| c.1).collect(),
-        rows: rows(shifts).iter().map(lot_row).collect::<Num<_>>()?, empty: NO_ROWS,
+        key: "lots", title: "ロット一覧".into(), note: note.into(), columns: LOT_COLUMNS.iter().map(|c| c.0.to_string()).collect(), numeric: LOT_COLUMNS.iter().map(|c| c.1).collect(),
+        rows: rows(shifts).iter().map(lot_row).collect::<Num<_>>()?, empty: NO_ROWS.into(), row_marks: vec![],
     })
 }
 
@@ -73,9 +80,9 @@ fn key_table(shifts: &[Kept], start: Date, end: Date, note: &str) -> Num<Table> 
         Ok(row)
     }).collect::<Num<_>>()?;
     Ok(Table {
-        key: "by_key", title: "ロット・用途・納入先ごと", note: note.into(),
-        columns: vec!["作業日", "直", "ロット№", "用途コード", "用途名", "納入先", "包装仕様NO", "梱包数(包)", "枚数", "重量(t)", "作業(分)", "停止(分)", "停止の内訳"],
-        numeric: (0..13).map(|i| (7..12).contains(&i)).collect(), rows: found, empty: NO_ROWS,
+        key: "by_key", title: "ロット・用途・納入先ごと".into(), note: note.into(),
+        columns: named(&["作業日", "直", "ロット№", "用途コード", "用途名", "納入先", "包装仕様NO", "梱包数(包)", "枚数", "重量(t)", "作業(分)", "停止(分)", "停止の内訳"]),
+        numeric: (0..13).map(|i| (7..12).contains(&i)).collect(), rows: found, empty: NO_ROWS.into(), row_marks: vec![],
     })
 }
 
@@ -90,9 +97,9 @@ fn shift_table(shifts: &[Kept], note: &str) -> Num<Table> {
         ])
     }).collect::<Num<_>>()?;
     Ok(Table {
-        key: "shifts", title: "直別の集計", note: note.into(),
-        columns: vec!["作業日", "直", "作業者", "昼稼働", "ページ", "ﾛｯﾄ数", "係数ﾛｯﾄ数", "枚数", "重量(t)", "作業(分)", "管理ロス", "突発", "ﾊﾝﾄﾞﾘﾝｸﾞ", "その他", "稼働(分)", "操業(分)", "稼働率(%)", "生産性(t/h)"],
-        numeric: (0..18).map(|i| i >= 4).collect(), rows: found, empty: "この期間に保存された直はありません",
+        key: "shifts", title: "直別の集計".into(), note: note.into(),
+        columns: named(&["作業日", "直", "作業者", "昼稼働", "ページ", "ﾛｯﾄ数", "係数ﾛｯﾄ数", "枚数", "重量(t)", "作業(分)", "管理ロス", "突発", "ﾊﾝﾄﾞﾘﾝｸﾞ", "その他", "稼働(分)", "操業(分)", "稼働率(%)", "生産性(t/h)"]),
+        numeric: (0..18).map(|i| i >= 4).collect(), rows: found, empty: "この期間に保存された直はありません".into(), row_marks: vec![],
     })
 }
 
@@ -102,8 +109,8 @@ fn day_table(shifts: &[Kept], note: &str) -> Num<Table> {
         Ok(vec![p.sum.report_date.clone(), p.shifts.to_string(), n(p.sum.weight_ton(), 3)?, n(p.sum.quantity, 0)?, n(p.stop, 0)?, n(p.operating, 0)?, n(p.productivity(), 2)?, n(p.rate(), 1)?, n(p.cumulative, 0)?])
     }).collect::<Num<_>>()?;
     Ok(Table {
-        key: "days", title: "日別の集計", note: note.into(), columns: vec!["作業日", "直数", "直重量(t)", "直枚数(枚)", "停止(分)", "稼働時間(分)", "生産性(t/h)", "稼働率(%)", "累積枚数(枚)"],
-        numeric: (0..9).map(|i| i >= 1).collect(), rows: found, empty: "この期間に保存された日はありません",
+        key: "days", title: "日別の集計".into(), note: note.into(), columns: named(&["作業日", "直数", "直重量(t)", "直枚数(枚)", "停止(分)", "稼働時間(分)", "生産性(t/h)", "稼働率(%)", "累積枚数(枚)"]),
+        numeric: (0..9).map(|i| i >= 1).collect(), rows: found, empty: "この期間に保存された日はありません".into(), row_marks: vec![],
     })
 }
 

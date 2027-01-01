@@ -1,6 +1,6 @@
-//! Python の `datetime.strptime` のうち、日付と時刻の数字だけの形(`%Y %m %d %H %M %S`)
+//! Python の `datetime.strptime` のうち、日付と時刻の数字だけの形(`%Y %m %d %H %M %S`)と、`fromisoformat`
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 
 use crate::pynum::{digit, is_space, py_int};
 
@@ -55,4 +55,57 @@ pub fn strptime(text: &str, form: &str) -> Option<NaiveDateTime> {
     let get = |k: char, default: i64| found.iter().find(|(c, _)| *c == k).map_or(default, |(_, v)| *v) as u32;
     let year = get('Y', 1900) as i32;
     NaiveDate::from_ymd_opt(year, get('m', 1), get('d', 1)).filter(|_| year > 0)?.and_hms_opt(get('H', 0), get('M', 0), get('S', 0))
+}
+
+/// 決まった字数の数字だけ
+fn fixed(text: &str, n: usize) -> Option<u32> {
+    (text.len() == n && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
+}
+
+/// `date.fromisoformat(text)`。`2026-08-01` `20260801` `2026-W31-6` `2026W316` `2026-W31` `2026W31` だけ
+pub fn iso_date(text: &str) -> Option<NaiveDate> {
+    if !text.is_ascii() || !matches!(text.len(), 7 | 8 | 10) {
+        return None;
+    }
+    let year = fixed(&text[..4], 4).filter(|y| *y > 0)? as i32;
+    let (dash, rest) = text[4..].strip_prefix('-').map_or((false, &text[4..]), |r| (true, r));
+    // 区切りは、両方に要るか、両方に無いか
+    let split = |rest: &str, n: usize| -> Option<(u32, Option<u32>, usize)> {
+        let (head, tail) = (rest.get(..n)?, rest.get(n..)?);
+        let tail = if dash && !tail.is_empty() { tail.strip_prefix('-')? } else { tail };
+        Some((fixed(head, 2)?, if tail.is_empty() { None } else { Some(fixed(tail, tail.len())?) }, tail.len()))
+    };
+    if let Some(week) = rest.strip_prefix('W') {
+        let (week, day, width) = split(week, 2)?;
+        let day = match (day, width) {
+            (None, _) => Weekday::Mon,
+            (Some(d @ 1..=7), 1) => Weekday::try_from(d as u8 - 1).ok()?,
+            _ => return None,
+        };
+        return NaiveDate::from_isoywd_opt(year, week, day);
+    }
+    match split(rest, 2)? {
+        (month, Some(day), 2) => NaiveDate::from_ymd_opt(year, month, day),
+        _ => None,
+    }
+}
+
+/// `datetime.fromisoformat(text)` のうち、月日の形の日付と、時差の無い時刻
+pub fn iso_datetime(text: &str) -> Option<NaiveDateTime> {
+    let n = if text.as_bytes().get(4) == Some(&b'-') { 10 } else { 8 };
+    let day = iso_date(text.get(..n)?)?;
+    let mut rest = text[n..].chars();
+    if rest.next().is_none() {
+        return Some(day.and_time(NaiveTime::MIN));
+    }
+    let clock = rest.as_str();
+    let (clock, part) = clock.split_once(['.', ',']).map_or((clock, None), |(c, p)| (c, Some(p)));
+    let parts: Vec<&str> = if clock.contains(':') { clock.split(':').collect() } else { (0..clock.len()).step_by(2).map(|i| clock.get(i..i + 2)).collect::<Option<_>>()? };
+    let number = |i: usize| parts.get(i).map_or(Some(0), |p| fixed(p, 2));
+    let micros = match part {
+        None => 0,
+        Some(p) if parts.len() == 3 && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => format!("{p:0<6}")[..6].parse().ok()?,
+        Some(_) => return None,
+    };
+    (1..=3).contains(&parts.len()).then(|| day.and_hms_micro_opt(number(0)?, number(1)?, number(2)?, micros))?
 }

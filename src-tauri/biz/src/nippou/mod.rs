@@ -6,7 +6,15 @@ mod agg;
 mod code99;
 mod dashboard;
 mod formula;
+mod lots;
 pub mod month;
+mod operator;
+mod push_log;
+mod shared_reports;
+mod shift;
+mod standard;
+mod standard_guide;
+mod standard_view;
 pub mod store;
 mod summary;
 mod view;
@@ -23,6 +31,12 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "agg" => view::agg(given, now),
         "graph" => view::graph(given, now),
         "code99" => view::code99(given, now),
+        "standard" => standard_view::standard(given),
+        "works" => standard_view::works(given),
+        "power" => standard_view::power(given),
+        "standard_guide" => standard_guide::view(),
+        "lots" => lots::search(given, now),
+        "push_log" => push_log::view(given),
         _ => Err(format!("知らない仕事です: {what}")),
     }
 }

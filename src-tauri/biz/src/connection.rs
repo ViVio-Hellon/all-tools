@@ -154,13 +154,13 @@ fn create_new(path: &Path) -> Result<(), OpenError> {
 }
 
 #[cfg(not(windows))]
-fn put_if_absent(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn put_if_absent(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::hard_link(from, to)
 }
 
 /// Windows の `std::fs::rename` は上書きしてしまうので、上書きしない `MoveFileW` を使う(Python の `os.rename` と同じ)
 #[cfg(windows)]
-fn put_if_absent(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn put_if_absent(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {

@@ -1,7 +1,7 @@
 """日報(台帳の 日2・日3)を、本物の exe で Rust と Python の両方に受け持たせて比べる
 
     月ごとの書き出し → 応答の本文・CSV・「済んだ月」の覚えが同じ。書けなかった月は、済んだことにしない
-    見るだけの画面(集計・グラフ・締め・内訳番号99)→ 画面の HTML・応答の本文・CSV が同じ。ほかのラインの控えも読む
+    見るだけの画面(集計・グラフ・締め・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴)→ 画面の HTML・応答の本文・CSV が同じ。ほかのラインの控えも読む
     Python の処理に戻す設定 → exe に頼まない
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe                                             # noqa: E402
 
-TAKEN = "月ごとの書き出しと、集計・グラフの計算は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面の計算は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -142,27 +142,51 @@ class NippouTests(_exe.ExeCase):
     def views(self, name: str, python: bool) -> list:
         self.open(name, python, "_nippou_views.py")
         try:
-            out = [self.page(path) for path in ("/agg", "/graph", "/graph/review")]
+            out = [self.page(path) for path in ("/agg", "/graph", "/graph/review", "/standard-time")]
             whole = {"start": "2026-08-01", "end": "2026-10-31"}
             for more in ({}, {"line": "機側"}, {"line": "中板"}, {"line": "無い"}):
                 out += [self.get(path, {**whole, **more, **extra}) for path, extra in (
                     ("/api/agg/tables", {}), ("/api/agg/csv", {}), ("/api/graph/dashboard", {"mode": "period"}), ("/api/graph/dashboard", {"with_target": False}),
                     ("/api/graph/history", {}), ("/api/agg/code99", {}), ("/api/agg/code99", {"start": ""}), ("/api/agg/code99/csv", {}))]
             out += [self.get("/api/agg/tables", {"start": "2026-10-05", "end": "2026-10-04"}), self.get("/api/graph/history", {"start": "x", "end": ""})]
+            out += self.found(whole)
             out.append({p.relative_to(self.place).as_posix(): p.read_bytes() for p in sorted((self.place / "一つ目").rglob("*.csv"))})
             self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
 
+    def found(self, whole: dict) -> list:
+        """標準作業時間・ロットを探す・共有保存の履歴。表と CSV の両方。"""
+        out = []
+        for path, bodies in (
+            ("/api/standard-time/standards", ({}, {"scope": "all", "group": "worker"}, {"group": "operator", "formulas": True, "packages": 6, "workers": "2"}, {"team": "A", "purpose_code": "h1", "scope": "all"})),
+            ("/api/standard-time/works", ({"purpose_code": "H176", "formulas": True}, {"size": "8x1528x3053", "line": "", "team": "A", "only_overrun": True, **whole}, {}, {"size": "8", "start": "x"})),
+            ("/api/standard-time/power", tuple({"group": g, "scope": "all", "formulas": True, **whole} for g in ("team", "operator", "worker", "shift", "date", "line")) + ({"start": "2026-11-01", "end": "2026-10-01"},)),
+            ("/api/records/lot-search", tuple({"lot": "a0", **whole, "line": line} for line in ("", "*", "機側", "中板")) + ({"lot": "", **whole}, {"lot": "ZZZ", **whole}, {"lot": "A", "line": "無い", **whole})),
+            ("/api/agg/push-log", ({**whole}, {"scope": "all", **whole})),
+        ):
+            out += [self.get(path + more, body) for body in bodies for more in ("", "/csv")]
+        shared = self.place / "access" / "日報データ.sqlite3"
+        shared.rename(shared.with_name("よけた"))    # 共有が無い → 手元と控えで探す
+        out += [self.get(path, body) for path, body in (("/api/records/lot-search", {"lot": "A", "line": "*", **whole}), ("/api/agg/push-log", {"scope": "all", **whole}))]
+        return out
+
     def test_見るだけの画面が_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.views("p", True), self.views("r", False)
         for want, got in zip(by_python, by_rust, strict=True):
             self.assertEqual(want, got)
-        shifts = by_python[3 + 8][3]["tables"][1]["rows"]
+        last = [r for r in by_python if isinstance(r, list)]
+        for path in ("standards", "works", "power"):
+            self.assertTrue([r for r in last if r[0].endswith(path) and r[2] == 200 and r[3]["table"]["rows"]], path)
+        lots = [r[3] for r in last if r[0] == "/api/records/lot-search" and r[2] == 200]
+        self.assertEqual({h["source"] for found in lots for h in found["hits"]}, {"この端末・未送信", "この端末", "共有", "控え", "控え・未送信"})
+        self.assertEqual((lots[0]["shared"], lots[-1]["shared"]), ("ok", "missing"))
+        self.assertEqual([c for c in [r for r in last if r[0] == "/api/agg/push-log"][1][3]["counts"] if c[0] in ("押した", "うち自動")], [["押した", 4], ["うち自動", 1]])
+        shifts = by_python[4 + 8][3]["tables"][1]["rows"]
         self.assertEqual([r[0] for r in shifts if r[0] in ("2026年10月3日", "2026年10月4日")], ["2026年10月3日"] * 2 + ["2026年10月4日"] * 2, "控えに無い集計も作って見せる")
         self.assertEqual([r[13] for r in shifts if r[0] == "2026年10月4日"], ["25", "25"], "分ける前の 99 も、その他に数える")
-        self.assertEqual([r[2] for r in by_python[3 + 16:3 + 20]], [404] * 4, "控えの無いライン")
+        self.assertEqual([r[2] for r in by_python[4 + 16:4 + 20]], [404] * 4, "控えの無いライン")
         self.assertGreater(len(by_python[-1]), 8)
 
 

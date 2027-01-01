@@ -15,8 +15,10 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, Row};
 use sha1::{Digest, Sha1};
 
+use super::shift::ShiftRow;
 use crate::connection::{self, OpenError};
 use crate::line_names;
+use crate::pynum::Value;
 use crate::sqlite_toolkit::error_text;
 
 /// 失敗のわけ(Python の `str(exc)` と同じ文)
@@ -103,6 +105,44 @@ fn copy_of(path: &Path) -> Result<Connection, OpenError> {
     Ok(conn)
 }
 
+/// ページの見出しのうち、探す・並べるのに要るもの
+#[derive(Clone)]
+pub struct Head {
+    pub report_date: String,
+    pub line: String,
+    pub shift: String,
+    pub page: i64,
+    pub worker: String,
+    /// まだ共有へ送っていない
+    pub dirty: bool,
+    pub test: bool,
+}
+
+pub type PageKey = (String, String, String, i64);
+
+impl Head {
+    pub fn key(&self) -> PageKey {
+        (self.report_date.clone(), self.line.clone(), self.shift.clone(), self.page)
+    }
+}
+
+/// 共有保存の履歴の列(手元の名前・共有の名前)
+pub const HISTORY: [(&str, &str); 14] = [
+    ("id", "ID"), ("pressed_at", "押した日時"), ("report_date", "報告日"), ("line", "ライン"), ("shift", "直"), ("pages", "ページ数"), ("worker", "担当者"),
+    ("result", "結果"), ("failed_pages", "送れなかったページ数"), ("detail", "理由"), ("pressed_key", "押したときの直"), ("pressed_by", "押した人"), ("via", "通し方"), ("terminal", "端末"),
+];
+
+/// 値をそのまま読む(数・字・空の区別を残す)
+pub fn raw(v: ValueRef) -> Value {
+    match v {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(n) => Value::Int(n),
+        ValueRef::Real(v) => Value::Float(v),
+        ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Value::Blob(b.to_vec()),
+    }
+}
+
 fn text(row: &Row, name: &str) -> rusqlite::Result<String> {
     Ok(match row.get_ref(name)? {
         ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
@@ -132,6 +172,52 @@ impl Store {
     /// ほかのラインの控えを、メモリに写して開く。古い版の控えも、いまの形に揃える
     pub fn copy(path: &Path) -> Done<Self> {
         copy_of(path).map(|conn| Self { conn }).map_err(|e| e.to_string())
+    }
+
+    /// ほかのラインの控えを、読むだけで開く(写さない)
+    pub fn look(path: &Path) -> Done<Self> {
+        connection::connect_readonly(path, Duration::from_secs(10)).map(|conn| Self { conn }).map_err(|e| e.to_string())
+    }
+
+    /// 期間の、そのラインのページの見出し
+    pub fn heads_between(&self, start: Date, end: Date, line: &str) -> Done<HashMap<PageKey, Head>> {
+        let rows = self.all("SELECT * FROM daily_header WHERE line=?", [line], |r| {
+            Ok(Head {
+                report_date: text(r, "report_date")?, line: text(r, "line")?, shift: text(r, "shift")?, page: r.get("page")?, worker: text(r, "worker")?, dirty: number(r, "dirty")? != 0.0,
+                // 前の版が作った控えには、印の列が無い
+                test: r.as_ref().column_index("test_mark").is_ok_and(|i| r.get::<_, Option<i64>>(i).is_ok_and(|n| n.is_some_and(|n| n != 0))),
+            })
+        })?;
+        Ok(rows.into_iter().filter(|h| Date::parse(&h.report_date).is_some_and(|d| (start..=end).contains(&d))).map(|h| (h.key(), h)).collect())
+    }
+
+    /// ロット№の入っている明細の、`columns` の値。(ページ, 行番号, 値)
+    pub fn lot_rows<const N: usize>(&self, line: &str, columns: &[&str; N]) -> Done<Vec<(PageKey, i64, [String; N])>> {
+        self.all("SELECT * FROM daily_detail WHERE line=? AND TRIM(COALESCE(lot, ''))<>''", [line], |r| {
+            let mut cells = [const { String::new() }; N];
+            for (cell, name) in cells.iter_mut().zip(columns).filter(|(_, name)| r.as_ref().column_index(name).is_ok()) {
+                *cell = text(r, name)?;
+            }
+            Ok(((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?), r.get("row_no")?, cells))
+        })
+    }
+
+    /// 手元の時間用の行
+    pub fn shift_rows(&self) -> Done<Vec<ShiftRow>> {
+        self.all("SELECT shift_key, start_time, end_time, target_lines FROM shift_config ORDER BY rowid", [], |r| {
+            Ok(ShiftRow::new(&text(r, "shift_key")?, &text(r, "start_time")?, &text(r, "end_time")?, &text(r, "target_lines")?))
+        })
+    }
+
+    /// 押した記録(古い順)
+    pub fn push_history(&self) -> Done<Vec<[Value; 14]>> {
+        self.all("SELECT * FROM push_history ORDER BY pressed_at, rowid", [], |r| {
+            let mut out = [const { Value::Null }; 14];
+            for (cell, (name, _)) in out.iter_mut().zip(HISTORY) {
+                *cell = raw(r.get_ref(name)?);
+            }
+            Ok(out)
+        })
     }
 
     /// 日報のある月(テストの直は除く)

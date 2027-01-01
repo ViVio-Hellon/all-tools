@@ -104,7 +104,12 @@ class Table:
 
 def tables_of(view: dict[str, Any]) -> list[Table]:
     """画面の中身(``as_dict``)から、CSV に書く表を戻す。"""
-    return [Table(**{k: v for k, v in t.items() if k != "count"}) for t in view["tables"]]
+    return [table_of(t) for t in view["tables"]]
+
+
+def table_of(t: dict[str, Any]) -> Table:
+    """表の中身(``as_dict``)から、CSV に書く表を戻す。"""
+    return Table(**{k: v for k, v in t.items() if k != "count"})
 
 
 def lot_table(rows: list[LotRow], note: str) -> Table:
