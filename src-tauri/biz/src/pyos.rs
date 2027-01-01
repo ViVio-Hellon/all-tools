@@ -115,6 +115,12 @@ pub fn unlink(path: &Path) -> io::Result<()> {
     }
 }
 
+/// この PC の名前(Python の `platform.node()`)
+pub fn host_name() -> String {
+    let read = |p: &str| std::fs::read_to_string(p).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    std::env::var("COMPUTERNAME").ok().filter(|t| !t.is_empty()).or_else(|| read("/proc/sys/kernel/hostname")).unwrap_or_default()
+}
+
 /// この PC の中で重ならない字
 pub fn unique() -> String {
     static N: AtomicU64 = AtomicU64::new(1);

@@ -23,6 +23,10 @@ num-bigint = "0.4"
 num-traits = "0.2"
 # 日報の集計と CSV(excel-layout-csv-converter と同じ部品)
 nippou-core = { path = "../../crates/nippou-core" }
+# 画面の型紙(Python の Jinja2 と同じ書き方)を読む
+minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "multi_template", "loader", "adjacent_loop_items", "serde", "preserve_order"] }
+# 要求の道の逃がした字を戻す
+percent-encoding = "2"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # bundled: SQLite を中に持つ(ラインPC に何も足さない)
 rusqlite = { version = "0.32", features = ["bundled", "backup", "hooks"] }

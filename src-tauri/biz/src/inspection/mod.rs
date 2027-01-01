@@ -8,6 +8,9 @@
 pub mod browse;
 pub mod cache;
 pub mod conf;
+pub mod demo;
+pub mod desk;
+pub mod diary;
 pub mod distribution;
 pub mod list;
 pub mod office;
@@ -402,7 +405,49 @@ impl Business {
         Ok(self.state(json!({"rescan": rescan})))
     }
 
-    /// ログの保存先・保存日数(確かめるのは、ログを書いている Python)
+    /// いま終わると困るもの
+    pub fn busy_labels(&self) -> Vec<String> {
+        let labels = self.printing_labels();
+        if labels.is_empty() && self.office.activity() == Some("preview") { vec!["プレビューの作成".into()] } else { labels }
+    }
+
+    pub fn printing_labels(&self) -> Vec<String> {
+        if self.printing.is_busy() { vec!["印刷".into()] } else { vec![] }
+    }
+
+    pub fn printing_status(&self) -> J {
+        self.printing.status()
+    }
+
+    /// 画面の帯に出す、いま動いているもの
+    pub fn running_note(&self) -> J {
+        let s = self.printing.status();
+        if s["active"] == true {
+            return json!({"label": "印刷", "message": s["message"], "current": s.get("current_index").unwrap_or(&json!(0)), "total": s.get("total").unwrap_or(&json!(0))});
+        }
+        if self.office.activity() == Some("preview") {
+            return json!({"label": "プレビュー", "message": "プレビューを作成しています", "current": 0, "total": 0});
+        }
+        let scan = self.list.status();
+        if scan["state"] == "scanning" {
+            return json!({"label": "フォルダ検索", "message": format!("{} 件確認済み", scan["scanned"]), "current": 0, "total": 0});
+        }
+        J::Null
+    }
+
+    pub fn excel(&self) -> &'static str {
+        self.office.backend()
+    }
+
+    pub fn office_state(&self) -> J {
+        json!({"backend": self.office.backend(), "activity": self.office.activity(), "tracked_processes": self.registry.entries()})
+    }
+
+    pub fn max_copies(&self) -> u32 {
+        self.conf.max_copies
+    }
+
+    /// ログの保存先・保存日数
     pub fn save_logs(&self, updates: Values) -> Result<(), Refusal> {
         let done = self.settings.put_many(updates);
         self.told();

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -26,6 +27,9 @@ NEXT = "試験-つぎ"
 #: 動かすたびに変わる値(応答・記録・ファイル)
 MOVING = {"ref", "scanned_at", "started_at", "scan_ms", "elapsed_ms", "applied_at", "created_at", "at", "ts", "pid",
           "admin_password", "related_ref", "generated_at", "finished_at", "job", "job_id"}
+
+#: 起動の記録の、動かし方ごとに違う値(Python か exe か・掛かった秒)
+OWN = {"python", "python_exe", "store_python", "engine", "seconds", "uptime_sec"}
 
 
 def sheets(folder: Path) -> None:
@@ -45,7 +49,7 @@ class InspectionTests(_exe.ExeCase):
     maxDiff = None
 
     # ---- 1台ぶん ------------------------------------------------------
-    def open(self, name: str, python: bool, before=None, backend: str = "dummy") -> None:
+    def open(self, name: str, python: bool, before=None, backend: str = "dummy", wait: float = 60) -> None:
         """手元の領域・点検表フォルダ・配布設定を分けて、1台を起こす。"""
         self.place = self.dir / name
         self.sheets = self.place / "点検表"
@@ -73,7 +77,7 @@ class InspectionTests(_exe.ExeCase):
         mine = {"X-Tool-Token": re.search(r'"token": "([^"]+)"', page).group(1), "Content-Type": "application/json"}
         opened = _exe.http(f"{portal_url}/api/tools/inspection/open", method="POST", headers=mine, body=b"{}")[2]
         self.url = json.loads(opened)["url"].rstrip("/")
-        end = time.monotonic() + 60
+        end = time.monotonic() + wait
         while time.monotonic() < end:
             text = _exe.http(self.url + "/")[2].decode("utf-8")
             if 'id="btn-print"' in text:
@@ -105,7 +109,7 @@ class InspectionTests(_exe.ExeCase):
     # ---- そろえる ------------------------------------------------------
     def level(self, value, key: str = ""):
         if isinstance(value, dict):
-            return {k: self.level(v, k) for k, v in value.items()}
+            return {k: self.level(v, k) for k, v in value.items() if k not in OWN}
         if isinstance(value, list):
             return [self.level(v) for v in value]
         if key in MOVING and value not in ("", None):
@@ -204,7 +208,7 @@ class InspectionTests(_exe.ExeCase):
     def one(self, name: str, python: bool) -> tuple:
         self.open(name, python)
         log = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.tool_local.rglob("inspection_2*.log"))
-        self.assertEqual("exe(Rust)が受け持ちます" in log, not python, "受け持ちが違う")
+        self.assertEqual("exe の中(Rust)" in log, not python, "受け持ちが違う")
         try:
             return self.steps(), self.left()
         finally:
@@ -263,25 +267,126 @@ class InspectionTests(_exe.ExeCase):
                 time.sleep(0.2)
             status, _, raw = self.ask("GET", "/api/settings")
             self.assertEqual((status, json.loads(raw)["settings"]["theme"]), (200, "dark"))
-            self.assertEqual(self.ask("POST", "/api/%73ettings", {"theme": "dark"})[0], 200 if tools else 503)
+            self.assertEqual(self.ask("POST", "/api/%73ettings", {"theme": "dark"})[0], 200)
+            log = "".join(p.read_text(encoding="utf-8") for p in self.tool_local.rglob("inspection_2*.log"))
+            self.assertEqual(log.count("exe の中(Rust)"), 1 if tools else 2)
         self.close()
 
-    def test_内側の口は外から使えない(self) -> None:
+    # ---- 画面・記録・終わり方(点3)----------------------------------
+    def page_steps(self) -> list:
+        out = []
+
+        def plain(raw: bytes) -> str:
+            text = raw.decode("utf-8").replace(self.token, "<合言葉>").replace(str(self.place), "<場所>").replace(str(os.getpid()), "<試験>")
+            return re.sub(r'(screenId: )"[0-9a-f]{16}"', r"\1<画面>", text)
+
+        def do(name, method, path, body=None, **headers):
+            status, head, raw = self.ask(method, path, body, **headers)
+            kept = {k: head.get(k) for k in ("content-type", "cache-control", "pragma", "expires", "referrer-policy",
+                                             "x-content-type-options", "content-security-policy")}
+            kept["content-security-policy"] = re.sub(r":\d{4,5}\b", ":<番号>", kept["content-security-policy"] or "")
+            value = self.level(json.loads(raw)) if (kept["content-type"] or "").startswith("application/json") and raw else plain(raw)
+            out.append((name, status, kept, value))
+            return raw
+
+        home = do("画面", "GET", "/")
+        self.assertIn(b"ui-memory", home)
+        do("画面 別の呼び方", "HEAD", "/")
+        do("無い画面", "GET", "/%E7%84%A1%E3%81%84?x=1")
+        do("無い口", "GET", "/api/nothing")
+        do("無い部品", "GET", "/static/js/%E7%84%A1.js")
+        do("呼び方が違う", "GET", "/api/shutdown")
+        do("呼び方が違う2", "POST", "/api/health", {})
+        do("生存確認", "POST", "/api/alive", {"screen_id": "a", "visible": True})
+        do("合言葉なし", "GET", "/api/logs", **{"X-Tool-Token": "x"})
+        do("合言葉を道で", "GET", f"/api/settings?t={self.token}", **{"X-Tool-Token": ""})
+        do("別の所から", "GET", "/api/health", **{"Sec-Fetch-Site": "cross-site", "Origin": "http://x.example"})
+        for name, body in (("読む", None), ("書く", {"set": {"知らない": "1"}}), ("形", [1]), ("空", {"set": {}, "take": None, "remove": []})):
+            do(f"画面の覚え {name}", "GET" if body is None else "POST", "/api/ui-memory", body)
+        do("画面の覚え 違う呼び方", "DELETE", "/api/ui-memory")
+        for theme in ("dark", "light", "default"):
+            self.ask("POST", "/api/settings", {"theme": theme})
+            do(f"画面 {theme}", "GET", "/")
+        for body in ({"kind": "x"}, {"kind": "js_error", "message": "字" * 600, "detail": "あ\n" * 1500, "page": "/", "action": "押した",
+                                    "ref": "0101-0000-ABCD", "status": 500}, {"kind": "offline", "status": "x"}):
+            raw = do(f"画面の不具合 {body['kind']}", "POST", "/api/client-log", body, **{"User-Agent": "試験".encode().hex()})
+        found = json.loads(raw)["ref"]
+        do("番号で探す", "GET", "/api/logs/find?ref=" + found.lower())
+        do("番号が無い", "GET", "/api/logs/find?ref=%20")
+        do("知らない番号", "GET", "/api/logs/find?ref=zz")
+        for i, body in enumerate(({"log_dir": "relative"}, {"log_dir": str(self.sheets / "直下.xlsx")}, {"keep_days": "x"}, {"keep_days": None},
+                     {"keep_days": "40"}, {"log_dir": f'"{self.place}{os.sep}共有のログ{os.sep}"', "keep_days": 41.9}, {"reset_log_dir": 1}, {})):
+            do(f"ログの設定 {i}", "POST", "/api/settings/logs", body)
+        do("ログ", "GET", "/api/logs")
+        if os.name != "nt":
+            do("ログのフォルダ", "POST", "/api/logs/open-folder", {})
+        do("終われるか", "POST", "/api/shutdown", {"check": True})
+        do("終われるか 強制", "POST", "/api/shutdown", {"check": True, "force": True})
+        health = json.loads(self.ask("GET", "/api/health?x=1")[2])
+        out.append(("様子", sorted(health), self.level(health)))
+        status, _, raw = self.ask("GET", "/api/diagnostics")
+        out.append(("診断", status, self.level(json.loads(raw))))
+        return out
+
+    def page_left(self) -> list:
+        """出来事の記録を全部(起動の記録の、動かし方の違いだけ除く)。"""
+        events = []
+        for path in sorted(self.place.rglob("inspection_events_*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                e = json.loads(line)
+                self.assertEqual(line, json.dumps(e, ensure_ascii=False), "書き方")
+                events.append((path.parent.name, [k for k in e if k not in OWN], self.level(e)))
+        return events
+
+    def test_画面と記録と終わり方も同じ(self) -> None:
+        found = []
+        for name, python in (("p", True), ("r", False)):
+            self.open(name, python, before=self.before)
+            self.settled()
+            steps = self.page_steps()
+            status, _, raw = self.ask("POST", "/api/shutdown", {})         # 画面の「終了」
+            steps.append(("終了", status, json.loads(raw)))
+            end = time.monotonic() + 30
+            while self.page_left()[-1][2]["op"] != "shutdown" and time.monotonic() < end:
+                time.sleep(0.1)
+            time.sleep(0.5)
+            steps.append(("終わったあとの画面", _exe.http(self.url + "/")[2].decode("utf-8")))
+            self.close()
+            lines = [re.sub(r"^\S+ \S+ \| |pid=\d+ \| ", "", x) for p in sorted(self.place.rglob("inspection_2*.log"))
+                     for x in p.read_text(encoding="utf-8").splitlines()]
+            found.append((steps, self.page_left(), lines))
+        (want, want_left, _), (got, got_left, lines) = found
+        for a, b in zip(want, got):
+            with self.subTest(a[0]):
+                self.assertEqual(a, b)
+        self.assertEqual([w[0] for w in want], [g[0] for g in got])
+        self.assertEqual([e[2]["op"] for e in want_left], [e[2]["op"] for e in got_left])
+        for a, b in zip(want_left, got_left):
+            with self.subTest("記録 " + a[2]["op"]):
+                self.assertEqual(a, b)
+        self.assertTrue(any("終了しました(デスクトップ版" in x for x in lines), lines[-5:])
+
+    def test_Pythonを起こさない(self) -> None:
+        """Python が動かない PC でも、点検表は動く。起動の途中は待機画面を出し、終えたら後始末をする。"""
+        self.env["INSPECTION_PYTHON"] = str(self.dir / "無い-python")
         self.open("r", False)
-        inventory = json.loads(self.ask("GET", "/api/inventory?wait=5")[2])["inventory"]
-        self.settled()
-        item = inventory["categories"][-1]["subcategories"][0]["items"][0]
-        for path in ("follow", "record"):
-            status, _, _ = self.ask("POST", f"/api/inner/{path}", {"settings": {"values": {}, "load_error": ""}})
-            self.assertEqual(status, 404)
-        # 道の字を変えて Python に届いても、設定は書かない・Excel も印刷も動かさない(持ち主は1つ)
-        for path, body in (("%73ettings", {"theme": "dark"}), ("%70review", {"id": item["id"]}),
-                           ("%70rint", {"ids": [item["id"]]}), ("excel/%77arm", {})):
-            status, _, raw = self.ask("POST", "/api/" + path, body)
-            self.assertEqual((status, json.loads(raw)["error"]["code"]), (503, "NOT_OWNER"), path)
-        self.assertEqual(json.loads(self.ask("GET", "/api/settings")[2])["settings"]["theme"], "default")
-        self.assertEqual(json.loads(self.ask("GET", "/api/print/status")[2])["job"]["state"], "idle")
-        self.close()
+        self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
+        self.assertEqual(self.ask("POST", "/api/inner/record", {})[0], 404)
+        code, text = self.call("--stop")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.page_left()[-1][2]["op"], "shutdown")
+
+    def test_ブラウザ版が先に動いていれば理由を出す(self) -> None:
+        keep = subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, '.'); from core import instance_guard as g; "
+                                 "c = g.claim(g.BROWSER); print(c.ok, flush=True); sys.stdin.read()"], cwd=TOOL, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True, env={**self.env, "INSPECTION_LOCAL_DIR": str(self.dir / "r" / "InspectionSheetPrint")})
+        try:
+            self.assertEqual(keep.stdout.readline().strip(), "True")
+            with self.assertRaises(AssertionError) as found:
+                self.open("r", False, wait=6)
+            self.assertIn("点検表のブラウザ版が動いています", str(found.exception))
+        finally:
+            keep.communicate("")
 
     # ---- プレビューと印刷(点2)----------------------------------------
     def print_steps(self) -> list:

@@ -270,6 +270,3 @@ def _register_routes(app: Flask) -> None:
     app.register_blueprint(preview.bp)
     app.register_blueprint(printing.bp)
     app.register_blueprint(settings.bp)
-    if app.extensions["inspection"].follower:
-        from . import follower
-        app.register_blueprint(follower.bp)

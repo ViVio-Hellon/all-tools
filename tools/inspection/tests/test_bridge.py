@@ -269,32 +269,6 @@ class BridgeProcessTests(unittest.TestCase):
 INTEGRATED = ROOT.parent.parent
 
 
-class StopWhileStartingTest(unittest.TestCase):
-    """exe が業務を受け持つとき、起動の途中で外枠が閉じたらすぐ終わる(v1.8.0 では最長2分待ち続け、
-    ランチャーからの停止が「まだ動いています」になった)。"""
-
-    def test_最初の写しを待つ間に閉じたら待たずに終わる(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="isp_bridge_") as place:
-            env = {**os.environ, "INSPECTION_RUST": "x" * 32, "INSPECTION_DEMO": "0", "INSPECTION_LOCAL_DIR": place,
-                   "ALLTOOLS_SETTINGS_PATH": os.path.join(place, "無い.json"), "PYTHONIOENCODING": "utf-8"}
-            proc = subprocess.Popen([sys.executable, str(ROOT / "bridge.py")], cwd=ROOT, env=env, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            try:
-                seen = []
-                while "ask" not in seen:
-                    line = proc.stdout.readline()
-                    self.assertTrue(line, f"「お願いします」の前に終わった: {seen}")
-                    seen.append(json.loads(line).get("event"))
-                started = time.monotonic()
-                proc.stdin.close()
-                proc.wait(20)
-                self.assertLess(time.monotonic() - started, 10)
-            finally:
-                proc.kill()
-                proc.wait()
-                proc.stdout.close()
-
-
 @unittest.skipUnless(HAS_WEB, "flask が無い")
 class IntegratedShellTest(unittest.TestCase):
     """日報複合ツールの外枠(Rust/Tauri)・入口と、名前・置き場所が揃っているか。"""

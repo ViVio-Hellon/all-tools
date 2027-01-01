@@ -1,6 +1,6 @@
 //! 管理者パスワード(土5。元: 日報 `admin_password.py`。撹拌の形は入口・カレンダー・点検表も同じ)。
 //!
-//! 既定の値は**ここに書かない**(呼ぶ側が渡す)
+//! 既定の値は**ここに書かない**(呼ぶ側が渡す。Python の無い所では、撹拌した値 [`FIRST`])
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hmac::{Hmac, Mac};
@@ -17,6 +17,8 @@ const SCHEME: &str = "pbkdf2";
 pub const ITERATIONS: u32 = 200_000;
 pub const SALT_BYTES: usize = 16;
 pub const MIN_LENGTH: usize = 4;
+/// 変えていないときのパスワードを撹拌した値(値そのものは、どこにも書かない)
+pub const FIRST: &str = "pbkdf2$200000$B8kmD2rZWvajB8jhP14vZw==$F0OTvoFxxkkuxhkwhLBiqYCX0QGiycPN+Kb7IgJS2GY=";
 
 /// 毎回ちがう16バイト
 pub fn salt() -> [u8; SALT_BYTES] {
@@ -49,7 +51,11 @@ pub fn matches(password: &str, stored: &str) -> bool {
 
 /// 残してある撹拌した値と、残していないときの既定
 pub fn verify(password: &str, stored: Option<&str>, default: &str) -> bool {
-    stored.map_or_else(|| same(password, default), |s| matches(password, s))
+    match stored {
+        Some(s) => matches(password, s),
+        None if default == FIRST => matches(password, FIRST),
+        None => same(password, default),
+    }
 }
 
 /// 断った理由の種類(画面が見分ける)と文

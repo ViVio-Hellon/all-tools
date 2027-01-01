@@ -17,7 +17,7 @@ pub mod control;
 pub mod csv_check;
 pub mod csv_day;
 pub mod inner;
-pub mod inspection;
+pub mod native;
 pub mod instance;
 pub mod kanban;
 pub mod logs;

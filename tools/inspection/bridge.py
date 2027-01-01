@@ -209,8 +209,6 @@ def make_server_class():
             self.writer = writer
             self.reader = reader
             self.url = f"http://{DEFAULT_HOST}/"
-            from app import follower
-            follower.set_gone(self._stopped.is_set)
 
         def build(self) -> None:
             # 画面は外枠の窓から来る。Host の確認(DNS リバインディング対策)は
@@ -291,9 +289,6 @@ def make_server_class():
 
         def stop(self) -> None:
             """終了してよいことを外枠へ知らせる。外枠が標準入力を閉じて終わる。"""
-            business = self.app.extensions.get("inspection") if self.app is not None else None
-            if business is not None and business.follower and not self._stop_requested:
-                business.follower.close(gone=lambda: self._stop_requested)
             with self._stop_lock:
                 if self._stop_requested:
                     return
@@ -353,8 +348,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     options = {"demo": os.environ.get("INSPECTION_DEMO", "") == "1"}
     try:
         start_app.run_environment_checks(bridge=True)
-        from app import follower                  # 部品(Flask)があると確かめてから
-        follower.set_teller(writer.event)          # 探す・一覧・設定は exe(Rust)に受け持ってもらう
         return start_app.start_bridge(
             token=os.environ.get("INSPECTION_TOKEN", ""), options=options,
             server_factory=lambda token, opts: make_server_class()(token, opts, writer, reader))

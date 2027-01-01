@@ -35,6 +35,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -5218,12 +5219,175 @@ def spread_sheet(rng, rows) -> dict:
     return sheet
 
 
+def json_reading(rng, many):
+    """`json.loads` の答えと、読めないときの断りの文(3.13 で変わった「余分なカンマ」は見ない)。"""
+    words = ['{', '}', '[', ']', ',', ':', '"', '"a"', '"あ\\n"', '"\\u3042"', '"\\ud83d\\ude00"', '"\\u12"', '"\\x"', '1', '-', '-0', '01', '1.50', '1e3', '1.', '12345678901234567890', 'null', 'true', 'tru', ' ', '\n', '\t', '\x01', '"開い']
+    texts = ['', '{"a": 1}', '[1, 2.5, "x"]', '\ufeff{}', '{"a": {"b": [1, {"c": null}]}}\n', '{"a": 1} x', "{'a': 1}", '{"a" 1}', '[1 2]', '{"a": 1, "a": 2}', '[1,\n 2,\n x]', '"\\']
+    for _ in range(3000 if many else 250):
+        text = json.dumps({rng.choice("abcあ"): rng.choice([1, 2.5, None, True, "字\n\"", [1, [2, {"z": ""}]], {"k": -3}]) for _ in range(rng.randint(0, 3))}, ensure_ascii=rng.random() < .5, indent=rng.choice([None, 1]))
+        for _ in range(rng.randint(0, 3)):
+            at = rng.randint(0, len(text))
+            text = text[:at] + rng.choice(words + [""]) + text[at + rng.randint(0, 2):]
+        texts.append(text if rng.random() < .8 else "".join(rng.choice(words) for _ in range(rng.randint(1, 6))))
+    out = []
+    for text in texts:
+        if re.search(r",\s*[}\]]", text) or re.search("[\ud800-\udfff]", text):
+            continue
+        try:
+            got = {"ok": enc(json.loads(text))}
+        except ValueError as exc:
+            got = {"no": str(exc)}
+        if "surrog" not in text and not re.search("[\ud800-\udfff]", json.dumps(got, ensure_ascii=False)):
+            out.append([text, got])
+    raw = []
+    for _ in range(600 if many else 80):
+        data = bytearray("あaé😀".encode() * 2)
+        for _ in range(rng.randint(0, 2)):
+            at = rng.randrange(len(data))
+            data[at:at + rng.randint(0, 2)] = bytes(rng.randrange(256) for _ in range(rng.randint(0, 2)))
+        try:
+            raw.append([bytes(data).hex(), {"ok": bytes(data).decode("utf-8")}])
+        except UnicodeDecodeError as exc:
+            raw.append([bytes(data).hex(), {"no": str(exc)}])
+    return {"読む": out, "字": raw}
+
+
+def stopping(rng, many):
+    """管理者以外停止(`remote_stop.py`)。3台ぶんの端末と、中のツール1つを、同じ共有で動かす。"""
+    scenes = []
+    for number in range(120 if many else 8):
+        root = WORK / f"停止{number}"
+        scenes.append(stop_scene(rng, root, 60 if many else 45))
+        shutil.rmtree(root)
+    return {"場面": scenes}
+
+
+def stop_scene(rng, root, steps):
+    share, now, ids, said = root / "共有", {"wall": 1785800000.25 + rng.randint(0, 99999), "awake": 5000.0}, itertools.count(1), []
+    share.mkdir(parents=True)
+    fake = SimpleNamespace(time=lambda: now["wall"], monotonic=lambda: now["awake"], sleep=lambda s: None, localtime=time.localtime,
+                           strftime=lambda form, at=None: time.strftime(form, at or time.localtime(now["wall"])))
+    desks = []
+    for i, (pc, app_id, hosted) in enumerate((("PC-KANRI", "portal", False), ("PC-1", "portal", False), ("pc-1", "inspection", True), ("ＰＣ/2", "kanban", False))):
+        m = load(f"stop_{i}", "portal", "remote_stop.py")
+        mine = root / f"端末{min(i, 3) if i != 2 else 1}"
+        m.configure(app={"portal": "日報複合ツール", "inspection": "点検表", "kanban": "看板"}[app_id], app_id=app_id, version="9.9", local_root=mine / app_id, hosted=hosted,
+                    bundle_root=root / "一式", logger=SimpleNamespace(**{k: (lambda *a, k=k, **_: said.append([k, a[0] % a[1:]])) for k in ("info", "warning", "debug", "exception")}))
+        m.time, m.READ_RETRY_SEC, m.ISSUE_SETTLE_SEC = fake, (), 0.0
+        m.uuid = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"番号{next(ids)}"))
+        desks.append(SimpleNamespace(m=m, pid=100 + i, env={"ALLTOOLS_PC_NAME": pc, "ALLTOOLS_LOGIN_ID": f"使う人{i}", "ALLTOOLS_LOCAL_DIR": str(mine / "AllTools")}, w=None, left=[], hold=False, kept=None, writing=[], stopped=0, app_id=app_id, hosted=hosted,
+                                     flush=rng.random() < .5, extra=rng.choice([0.0, 20.0]), leave=rng.choice([None, [], ["打ちかけ"]])))
+    (root / "一式" / "config").mkdir(parents=True)
+    mode = rng.choice(["env", "大設定", "配布"])
+    if mode == "env":
+        for d in desks:
+            d.env["ALLTOOLS_REMOTE_STOP_DIR"] = str(share)
+    elif mode == "大設定":
+        for d in desks:
+            place = Path(d.env["ALLTOOLS_LOCAL_DIR"]) / "data"
+            place.mkdir(parents=True, exist_ok=True)
+            (place / "user_settings.json").write_text(json.dumps({"shared_db_dir": str(share)}, ensure_ascii=False), encoding="utf-8-sig")
+    else:
+        (root / "一式" / "配布設定").mkdir()
+        (root / "一式" / "配布設定" / "統合ツール.json").write_text(json.dumps({"settings": {"shared_db_dir": f" {share} "}}, ensure_ascii=False), encoding="utf-8")
+    hide = lambda v: json.loads(json.dumps(v, ensure_ascii=False, default=str).replace(json.dumps(str(root), ensure_ascii=False)[1:-1], PLACE))   # noqa: E731
+    out = []
+
+    def files():
+        return {str(p.relative_to(root)): p.read_bytes().decode("utf-8", "replace").replace(json.dumps(str(root), ensure_ascii=False)[1:-1], PLACE) for p in sorted(root.rglob("*")) if p.is_file()}
+
+    def watcher(d):
+        d.w = d.m.Watcher(lambda: setattr(d, "stopped", d.stopped + 1), lambda: list(d.left) if d.left is not None else [][1], kind="desktop" if d.hosted else "browser", hosted=d.hosted, extra_sec=d.extra, hold=lambda: d.hold,
+                          before_force=(lambda: list(d.kept)) if d.kept is not None else None, writing=lambda: list(d.writing), on_leave=(lambda: list(d.leave)) if d.leave is not None else None, flush=d.flush, clock=fake.monotonic)
+        d.m._watcher = d.w
+
+    before = plain = files()
+    request = share / "日報複合ツール_管理者以外停止" / "お願い.json"
+    for _ in range(steps):
+        i = rng.randrange(4)
+        d, m = desks[i], desks[i].m
+        act = rng.choices(["tick", "issue", "clear", "進む", "残り", "手で", "overview", "startup", "stop_refusal", "screen", "query", "leave", "watch", "restore", "hosted", "force", "hurry", "spare"],
+                          [30, 7, 4, 16, 8, 5, 5, 4, 3, 5, 6, 3, 4, 3, 5, 3, 3, 1])[0]
+        arg, got = None, None
+        if act == "進む":
+            arg = rng.choice([1, 5, 29, 31, 60, 61, 120, 299.5, 300, 301, 2000])
+            now["wall"] += arg
+            now["awake"] += arg
+        elif act == "残り":
+            arg = {"left": rng.choice([[], [], ["送っていない操作 3 件"], ["打ちかけ", " ", "取り込み"], None]), "hold": rng.random() < .2, "kept": rng.choice([None, [], ["打ちかけは手元に置きました"]]), "writing": rng.choice([[], [], ["日報を共有へ保存"]])}
+            d.left, d.hold, d.writing = arg["left"], arg["hold"], arg["writing"]
+            if d.w is None:
+                d.kept = arg["kept"]
+        elif act == "手で":
+            arg = rng.choice(["", "{", "[]", '{"active": true}', '{"active": "はい", "by_pc": "pc-1", "grace_sec": "30"}', '{"active": 1, "id": 5, "reason": null, "created_at": "1785800000"}', '{"active": false}', '{"active": "no"}',
+                              '{"active": true, "id": "手", "grace_sec": 600, "by_pc": "ＰＣ-ｋａｎｒｉ", "by_login": "k", "reason": "試し", "created_at": 1e30}', None, "無い共有"])
+            if arg is None:
+                request.unlink(missing_ok=True)
+            elif arg == "無い共有":
+                share.rename(root / "隠す") if share.is_dir() else (root / "隠す").rename(share)
+            elif share.is_dir():
+                request.parent.mkdir(exist_ok=True)
+                request.write_text(arg, encoding="utf-8", newline="\n")
+        elif act == "watch" or (act in ("tick", "leave", "force", "hurry") and d.w is None):
+            act = "watch"
+        with mock.patch.dict(os.environ, d.env), mock.patch.object(os, "getpid", lambda: d.pid):
+            if act == "watch":
+                watcher(d)
+            elif act == "tick":
+                d.w.tick()
+            elif act == "issue":
+                arg = [rng.random() < .9, rng.random() < .9, rng.choice(["", "更新", " 入れ替え\n", "長" * 250])]
+                r = m.issue(*arg)
+                got = [r.ok, r.message, r.reason]
+            elif act == "clear":
+                arg = [rng.random() < .9, rng.random() < .9]
+                r = m.clear(*arg)
+                got = [r.ok, r.message, r.reason]
+            elif act == "overview":
+                arg = rng.random() < .8
+                got = m.overview(full=arg).to_dict()
+            elif act == "startup":
+                got = m.startup_block()
+            elif act == "stop_refusal":
+                got = m.stop_bat_refusal()
+            elif act == "screen":
+                arg = [rng.choice(["", "頁1", "頁2"]), rng.choice(["[]", '["設定の打ちかけ", " ", 5]', "そのまま", '{"a": 1}', ["一覧"], None])]
+                m.screen_report(*arg)
+                got = m.screen_left()
+            elif act == "query":
+                arg = {k: v for k, v in (("remote_stop", rng.choice(["1", "0"])), ("page", rng.choice(["頁1", "頁3"])), ("unsaved", rng.choice(["[]", '["表の打ちかけ"]']))) if rng.random() < .8}
+                got = m.from_query(arg)
+            elif act == "leave":
+                d.w.leave()
+                d.w = m._watcher = None
+            elif act == "restore":
+                for note in m.restore_keeps():
+                    m.user_note(note)
+            elif act == "hosted":
+                arg = rng.choice(["番号1", "番号2", "手", "5"])
+                pending, items = m.hosted_left(arg)
+                got = [pending, sorted(items), sorted(m.hosted_writing(arg)), m.hosted_keep_failed(arg)]
+            elif act == "force":
+                got = m.keep_for_force()
+            elif act == "hurry":
+                d.w.hurry()
+            elif act == "spare":
+                arg = rng.choice(["番号1", "手", ""])
+                m.spare(arg)
+        after = files()
+        logs, said[:] = [x for x in said if x[0] != "debug" and "失敗しました" not in x[1]], []
+        out.append({"desk": i, "act": act, "arg": arg, "got": hide(got), "state": [d.w.state, d.w.detail] if d.w else None, "screen": hide(d.w.screen_state()) if d.w else None, "stopped": d.stopped,
+                    "files": {k: after.get(k) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}, "log": hide(logs), "now": [now["wall"], now["awake"]]})
+        before = after
+    return {"desks": [{"env": hide(d.env), "pid": d.pid, "app": d.m._setup.app, "app_id": d.app_id, "hosted": d.hosted, "flush": d.flush, "extra": d.extra, "leave": d.leave, "local": hide(str(d.m._setup.local_root))} for d in desks], "files": plain, "steps": out}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
+         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

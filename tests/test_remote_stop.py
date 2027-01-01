@@ -46,6 +46,10 @@ class ParityTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual((ROOT / name).read_bytes(), base, f"{name} が portal/remote_stop.py と違う")
 
+    def test_exeが読む共有の既定の場所も同じ(self) -> None:
+        config = json.loads((ROOT / "config" / "app.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["shared_db_default"], remote_stop.DEFAULT_SHARED_DIR)
+
     def test_4ツールの帯の台本は同じで_画面に載っている(self) -> None:
         base = (ROOT / BANDS[0]).read_bytes()
         for name in BANDS:

@@ -47,6 +47,11 @@ pub fn local_dir_name(root: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// 一式の `config/app.json` の字の値(無ければ空)
+pub fn config_text(root: &Path, key: &str) -> String {
+    read_json(&root.join("config").join("app.json")).and_then(|c| Some(c.get(key)?.as_str()?.to_string())).unwrap_or_default()
+}
+
 /// 手元の領域(`%LOCALAPPDATA%\<名前>`)。`env` が指定されていればそちら。
 /// Python の `app_config.local_root()` と同じ決め方。
 pub fn local_root_for(env: &str, name: &str) -> PathBuf {

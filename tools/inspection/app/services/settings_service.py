@@ -275,12 +275,6 @@ class SettingsService:
             "theme": self.theme_choice(),
         }
 
-    def take_copy(self, data: Dict[str, Any], load_error: str) -> None:
-        """exe が持ち主のとき(`app/follower.py`)、変わるたびに届く写しに替える。"""
-        with self._lock:
-            self._data = data
-            self.load_error = load_error
-
     # ---- 値そのもの(管理者パスワード・配布設定が使う) -----------------
     def values(self) -> Dict[str, Any]:
         """保存してある値の写し。**この端末で変えた項目だけ**が入っている。"""

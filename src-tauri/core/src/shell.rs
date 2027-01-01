@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{calendar, inspection, kanban, nippou};
+use crate::{calendar, kanban, native, nippou};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -124,9 +124,6 @@ pub struct Shell {
     exiting: AtomicBool,
     /// 終わると決めた(画面からの書き込みをもう受けない)
     leaving: AtomicBool,
-    /// 点検表の、exe が受け持つ業務
-    pub inspection: Arc<inspection::Front>,
-    pub inspection_secret: String,
     /// カレンダーの、exe が受け持つ業務
     pub calendar: Arc<calendar::Front>,
     /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口の Python が教える)
@@ -153,8 +150,6 @@ impl Shell {
             .filter_map(|t| Some((t.id.clone(), format!("http://127.0.0.1:{}/", view.port(&t.id)?).into())))
             .collect();
         let mut bridges = HashMap::new();
-        let inspection = Arc::new(inspection::Front::default());
-        let mut inspection_secret = String::new();
         let calendar = Arc::new(calendar::Front::default());
         for tool in catalog.all() {
             let mut env = vec![
@@ -175,9 +170,6 @@ impl Shell {
                 env.push((name.clone(), if demo { "1" } else { "0" }.to_string()));
             }
             let secret = bridge::new_token();
-            if tool.id == inspection::ID {
-                env.push((inspection::ENV.to_string(), secret.clone()));
-            }
             if tool.id == calendar::ID {
                 env.push((calendar::ENV.to_string(), secret.clone()));
             }
@@ -197,20 +189,7 @@ impl Shell {
                 exe_label: EXE_LABEL.to_string(),
             };
             let made = Bridge::new(spec, bridge::new_token());
-            if tool.id == inspection::ID {
-                inspection_secret = secret.clone();
-                let front = inspection.clone();
-                made.set_on_closing(move |limit| front.close("アプリの終了", limit.min(Duration::from_secs(60))));
-                let (front, weak, secret) = (inspection.clone(), Arc::downgrade(&made), secret.clone());
-                made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
-                    // 知らせを読むスレッドを止めない(始める仕事は、この通り道を使う)
-                    (Some(ask), Some(bridge)) => {
-                        let (front, secret) = (front.clone(), secret.clone());
-                        thread::spawn(move || front.begin(&bridge, &secret, &ask));
-                    }
-                    _ => front.forget(),
-                });
-            }
+            native::install(&made, &root, tool, view.mode(), demo);
             if tool.id == calendar::ID {
                 let front = calendar.clone();
                 made.set_on_closing(move |limit| front.close(limit));
@@ -244,8 +223,6 @@ impl Shell {
             view,
             screens: Screens::default(),
             bridges,
-            inspection,
-            inspection_secret,
             calendar,
             hands: OnceLock::new(),
             closing: AtomicBool::new(false),

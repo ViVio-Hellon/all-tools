@@ -19,6 +19,7 @@ pub mod source_db;
 // 土3 手元DB
 pub mod connection;
 pub mod pyjson;
+pub mod pyjson_read;
 pub mod pyos;
 pub mod sqlite_toolkit;
 // 土4 ログ
@@ -26,9 +27,12 @@ pub mod log;
 mod action_labels;
 pub mod event_log;
 pub mod log_names;
+pub mod templates;
 pub mod text_log;
 // 土5 設定・配布設定・管理者パスワードの照合・アクセス権限
 pub mod access_rights;
+pub mod app_conf;
+pub mod boot_page;
 pub mod admin_password;
 pub mod distribution;
 mod distribution_items;
@@ -36,7 +40,10 @@ pub mod line_names;
 pub mod user_settings;
 pub mod pypath;
 // 点検表(点1・点2)
+pub mod home;
+pub mod http;
 pub mod inspection;
+pub mod native;
 // カレンダー(暦1)
 pub mod calendar;
 // 看板(看1)
@@ -46,6 +53,8 @@ pub mod nippou;
 // 土6 Access(直接読む・cscript と ADODB で読み書きする)
 pub mod access_bridge;
 pub mod accdb;
+// 土8 管理者以外停止(5つのツールで同じ)
+pub mod remote_stop;
 // 土7 画面の覚え・フォルダーへ直接書く
 pub mod save_out;
 pub mod ui_memory;

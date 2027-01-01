@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use alltools_biz::native::{self, Inside, Said};
 use serde_json::{json, Value};
 
 use crate::waiting::{self, Deadline, SharedClock};
@@ -117,6 +118,35 @@ type AskHook = Mutex<Option<Box<dyn Fn(Option<Value>) + Send + Sync>>>;
 /// いちど動いた Python を、次のツールでは最初に試す(Store 版の代役を何度も試さない)
 static PREFERRED: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
 
+/// exe の中で動かすツールの作り方。大設定で Python に戻してあれば `None`
+pub type Maker = Box<dyn Fn(native::Tell, String) -> Option<Arc<dyn Inside>> + Send + Sync>;
+
+/// exe の中で動いているツールと、後始末が済んだか
+struct Within {
+    tool: Arc<dyn Inside>,
+    closing: Mutex<bool>,
+    closed: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Within {
+    /// 後始末を始める(1度だけ。待たない)
+    fn begin_close(&self) {
+        if std::mem::replace(&mut *self.closing.lock().unwrap(), true) {
+            return;
+        }
+        let (tool, closed) = (self.tool.clone(), self.closed.clone());
+        thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tool.close()));
+            *closed.0.lock().unwrap() = true;
+            closed.1.notify_all();
+        });
+    }
+
+    fn wait_closed(&self, deadline: &mut Deadline) -> bool {
+        waiting::wait_while(&self.closed.1, self.closed.0.lock().unwrap(), deadline, |done| !*done).1
+    }
+}
+
 type ClosingHook = Mutex<Option<Arc<dyn Fn(Duration) + Send + Sync>>>;
 
 pub struct Bridge {
@@ -136,6 +166,8 @@ pub struct Bridge {
     /// Python が「受け持ってください」と言った(`Some`)・Python が替わった(`None`)
     on_ask: AskHook,
     on_closing: ClosingHook,
+    maker: Mutex<Option<Maker>>,
+    within: Mutex<Option<Arc<Within>>>,
     /// 待ちの締め切りを測る時計(試験は止まっていた時間を差し込める時計を渡す)
     clock: SharedClock,
     /// 1行目を待つ上限(`FIRST_WORD_LIMIT`。試験は短くする)
@@ -171,6 +203,8 @@ impl Bridge {
             on_remote_stop: Mutex::new(None),
             on_ask: Mutex::new(None),
             on_closing: Mutex::new(None),
+            maker: Mutex::new(None),
+            within: Mutex::new(None),
             clock,
             first_word_limit,
         })
@@ -185,6 +219,52 @@ impl Bridge {
         self.spec.exit_grace
     }
 
+    /// exe の中で動かすときの作り方
+    pub fn set_maker(&self, maker: Maker) {
+        *self.maker.lock().unwrap() = Some(maker);
+    }
+
+    fn within(&self) -> Option<Arc<Within>> {
+        self.within.lock().unwrap().clone()
+    }
+
+    /// exe の中で動かす。Python に任せるなら `false`
+    fn start_within(self: &Arc<Self>) -> bool {
+        let generation = self.state.lock().unwrap().generation;
+        let weak = Arc::downgrade(self);
+        let tell: native::Tell = Arc::new(move |said| {
+            let Some(me) = weak.upgrade().filter(|me| me.is_current(generation)) else { return };
+            match said {
+                Said::RemoteStop => me.on_event("remote_stop", &Value::Null),
+                Said::Quit => {
+                    me.on_event("quit", &Value::Null);
+                    // Python なら、ここで自分で終わっていく
+                    thread::spawn(move || {
+                        let Some(within) = me.within() else { return };
+                        within.begin_close();
+                        within.wait_closed(&mut me.deadline(Duration::MAX));
+                        if me.is_current(generation) {
+                            me.set_phase(Phase::Ended, None);
+                        }
+                    });
+                }
+            }
+        });
+        let made = self.maker.lock().unwrap().as_ref().and_then(|make| make(tell, self.token.clone()));
+        let Some(tool) = made else { return false };
+        *self.within.lock().unwrap() = Some(Arc::new(Within { tool: tool.clone(), closing: Mutex::new(false), closed: Arc::default() }));
+        self.state.lock().unwrap().python = "日報複合ツールの exe の中(Rust)".into();
+        match tool.start() {
+            Ok(()) => self.set_phase(Phase::Started, None),
+            Err(f) => {
+                self.within.lock().unwrap().take();
+                self.shell_log(&format!("起動できない: {} / {}", f.message, f.hint.replace('\n', " ")));
+                self.set_phase(Phase::Ended, Some(Failure { message: f.message, hint: f.hint, log_dir: f.log_dir, code: String::new() }));
+            }
+        }
+        true
+    }
+
     /// 「終了してよい」と言われたときに呼ぶもの
     pub fn set_on_quit(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.on_quit.lock().unwrap() = Some(Box::new(f));
@@ -195,7 +275,7 @@ impl Bridge {
         *self.on_remote_stop.lock().unwrap() = Some(Box::new(f));
     }
 
-    /// 業務の一部を exe が受け持つツールの、始まりの知らせ(`inspection.rs`)。**別のスレッドで動かすのは呼ばれた側**
+    /// 業務の一部を exe が受け持つツールの、始まりの知らせ(`calendar.rs` など)。**別のスレッドで動かすのは呼ばれた側**
     pub fn set_on_ask(&self, f: impl Fn(Option<Value>) + Send + Sync + 'static) {
         *self.on_ask.lock().unwrap() = Some(Box::new(f));
     }
@@ -320,6 +400,9 @@ impl Bridge {
             let mut state = self.state.lock().unwrap();
             state.launched = true;
             state.said_quit = false;
+        }
+        if self.start_within() {
+            return;
         }
         let script = self.spec.dir.join("bridge.py");
         if !script.is_file() {
@@ -580,6 +663,10 @@ impl Bridge {
         if self.phase() != Phase::Started {
             return Err("Python が動いていません".into());
         }
+        if let Some(within) = self.within() {
+            let made = within.tool.answer(&alltools_biz::http::Ask::new(method, path, query, headers, body));
+            return Ok(Reply { status: made.status, headers: made.headers, body: made.body });
+        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let head = json!({
             "id": id,
@@ -671,6 +758,10 @@ impl Bridge {
     /// 標準入力を閉じて、**自分で終わるのを待つだけ**(止めない)。終わっていれば `true`。
     /// ふつうの `--stop` で使う(書き戻しの途中でも、最後まで済ませてもらう)
     pub fn close_gently(&self, limit: Duration) -> bool {
+        if let Some(within) = self.within() {
+            within.begin_close();
+            return within.wait_closed(&mut self.deadline(limit));
+        }
         self.close_stdin(limit);
         let mut deadline = self.deadline(limit);
         loop {
@@ -686,6 +777,12 @@ impl Bridge {
     }
 
     fn close_and_wait(&self, grace: Duration) {
+        if let Some(within) = self.within() {
+            within.begin_close();
+            within.wait_closed(&mut self.deadline(grace));
+            self.within.lock().unwrap().take();
+            return;
+        }
         self.close_stdin(grace);
         let mut child = self.child.lock().unwrap();
         if let Some(child) = child.as_mut() {

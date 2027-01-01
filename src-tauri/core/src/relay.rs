@@ -146,13 +146,6 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
     }
     let window = shell.view == crate::shell::View::Window;
     // --- Rust に切り替えた業務は、ここで答える(docs/Rust移行台帳.md) ---
-    if tool.id == crate::inspection::ID {
-        match shell.inspection.answer(bridge, &shell.inspection_secret, window, request) {
-            Some(Ok(reply)) => return rebuild(reply, |k, _| !window || !k.eq_ignore_ascii_case("content-security-policy")),
-            Some(Err(reason)) => return json_error(503, "python_down", &reason),
-            None => {}
-        }
-    }
     let taken = if tool.id == crate::calendar::ID { shell.calendar.answer(bridge, request) } else { None };
     if !window {
         if let Some(reply) = taken {

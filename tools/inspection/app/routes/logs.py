@@ -73,20 +73,10 @@ def _wanted(body):
 
 @bp.post("/api/settings/logs")
 def update_logs():
-    """設定ファイルの持ち主が exe のときは、確かめる(`check`)→ exe が保存 → 反映(`saved`)の2回に分けて来る。"""
-    from app import follower
-
     biz = business()
-    step = follower.step() if biz.follower else ""
     body = request.get_json(silent=True) or {}
-    if step == "saved":
-        before_dir = body.get("before_dir")
-    else:
-        before_dir = logging_utils.status()["dir"]
-        updates = _wanted(body)
-        if step == "check":
-            return jsonify({"before_dir": before_dir, "updates": updates})
-        biz.settings.put_many(updates)
+    before_dir = logging_utils.status()["dir"]
+    biz.settings.put_many(_wanted(body))
     after = biz.apply_log_settings()
     event_log.record("settings.logs", event_log.INFO, before_dir=before_dir, after_dir=after["dir"],
                      keep_days=after["keep_days"], requested=after["requested"] or "(既定)")

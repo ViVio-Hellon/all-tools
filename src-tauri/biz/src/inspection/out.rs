@@ -60,6 +60,11 @@ pub fn with_request<T>(reference: &str, screen: &str, work: impl FnOnce() -> T) 
     done
 }
 
+/// いま答えている要求の番号と、画面の番号
+pub fn current() -> (String, String) {
+    NOW.with(|n| n.borrow().clone())
+}
+
 /// いま答えている要求の番号(無ければ空)
 pub fn current_ref() -> String {
     NOW.with(|n| n.borrow().0.clone())
