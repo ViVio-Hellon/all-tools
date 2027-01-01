@@ -95,7 +95,7 @@ impl Diary {
             Err(e) => {
                 let other = log_names::tool_dir(&self.conf.default_log_dir());
                 let _ = std::fs::create_dir_all(&other);
-                (other, format!("{} に書けません({})", wanted.display(), pyos::error_text(&e, &wanted)))
+                (other, format!("{} に書けません({})", wanted.display(), pyos::open_text(&e, &wanted)))
             }
         };
         let path = dir.join(log_names::text_log_name(&self.terminal));

@@ -17,7 +17,6 @@ use crate::log::{self, Level};
 use crate::pyjson::py_str;
 use crate::pyjson::truthy;
 use crate::pynum::strip;
-use crate::pyos::error_text;
 use crate::pystr::head;
 
 const SOUND: &str = "nippou.app.routes.sound";
@@ -99,7 +98,7 @@ fn send(path: &Path) -> Out {
         "flac" => "audio/flac",
         _ => "application/octet-stream",
     };
-    Ok(Answer::new(200, mime, std::fs::read(path).map_err(|e| error_text(&e, path))?))
+    Ok(Answer::new(200, mime, std::fs::read(path).map_err(|e| crate::pyos::open_text(&e, path))?))
 }
 fn day(text: &str) -> Option<NaiveDate> {
     crate::pytime::iso_date(text)
@@ -230,7 +229,7 @@ impl Nippou {
         }
         Ok(match store.export_csv(&picked, &store.analyses(), req.now) {
             Ok(path) => say(200, &json!({"path": path.display().to_string(), "message": format!("{}件をCSVに出しました: {}", picked.len(), path.display())})),
-            Err(e) => refuse(500, "write_failed", &format!("CSVを書けませんでした: {}", error_text(&e, Path::new(&self.diary.folder())))),
+            Err(e) => refuse(500, "write_failed", &format!("CSVを書けませんでした: {}", crate::pyos::open_text(&e, Path::new(&self.diary.folder())))),
         })
     }
 

@@ -86,7 +86,7 @@ fn stop_csv(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if !file_state(path).map_err(|e| e.to_string())? {
         return Ok(None);
     }
-    let raw = std::fs::read(path).map_err(|e| pyos::error_text(&e, path))?;
+    let raw = std::fs::read(path).map_err(|e| pyos::open_text(&e, path))?;
     if raw.is_empty() { Err("ファイルの中身が空(0バイト)です".into()) } else { Ok(Some(raw)) }
 }
 
