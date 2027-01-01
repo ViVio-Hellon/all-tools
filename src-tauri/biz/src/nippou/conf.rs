@@ -6,6 +6,7 @@ use serde_json::Value as J;
 
 use super::sounds::{self, SOUND_OFF};
 use crate::distribution::{self, Places};
+use crate::pyjson::{py_str, truthy};
 use crate::pynum::strip;
 use crate::pyos::{abspath, file_name};
 use crate::pypath::{normpath, path_text};
@@ -92,6 +93,15 @@ impl Conf {
     /// 字の設定。字でなければ空
     pub fn text(&self, key: &str) -> String {
         self.get(key).as_ref().and_then(J::as_str).map_or_else(String::new, |t| strip(t).into())
+    }
+
+    /// 字の設定を、書いてあるとおりに(空白も残す)
+    pub fn text_as_is(&self, key: &str) -> String {
+        self.get(key).filter(truthy).as_ref().map_or_else(String::new, py_str)
+    }
+    /// この端末に覚える。覚えられたら true
+    pub fn keep(&self, values: &[(&str, J)]) -> bool {
+        self.user.save_many(values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).inspect_err(|e| crate::log::warn("nippou.user_settings", e)).is_ok()
     }
 
     fn expand(&self, text: &str) -> PathBuf {

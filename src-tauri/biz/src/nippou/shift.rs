@@ -25,6 +25,10 @@ impl ShiftRow {
     pub fn new(key: &str, start: &str, end: &str, lines: &str) -> Self {
         Self { key: key.split('@').next().unwrap_or("").into(), start: start.into(), end: end.into(), lines: parse_lines(lines), early: 0, overtime: 0 }
     }
+    /// 手元に置く鍵(`鍵@ライン`)
+    pub fn stored_key(&self) -> String {
+        if self.lines.is_empty() { self.key.clone() } else { format!("{}@{}", self.key, self.lines.join("、")) }
+    }
 }
 
 /// ラインの書き方を正規の呼び名へ

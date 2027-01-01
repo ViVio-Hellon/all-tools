@@ -19,7 +19,7 @@ pub static DEFINITIONS: [LineName; 9] = [line("L-1", "L1"), line("LVC", "LVC"), 
     line("AIM", "AIM"), line("トット", "TOT"), line("バランサー", "BALA"), LineName { official: "中板", old: "MARU", numbered: true }];
 /// 日報のライン(選ぶ順)
 pub const LINE_NAMES: [&str; 9] = ["L-1", "LVC", "HVC", "トット", "バランサー", "AIM", "機側", "NS1", "中板"];
-const NUMBERS: [&str; 7] = ["1", "2", "3", "4", "5", "6", "7"];
+pub const NUMBERS: [&str; 7] = ["1", "2", "3", "4", "5", "6", "7"];
 
 /// 全角半角と前後の空白を揃える
 pub fn same(text: &str) -> String {

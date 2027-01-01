@@ -351,6 +351,10 @@ pub fn unqueue(conn: &Connection, key: &PageKey, stamp: Option<&str>) -> Sql<()>
     conn.prepare_cached(&sql)?.execute(params_from_iter(given)).map(|_| ())
 }
 
+pub fn replace_shift_rows(store: &Store, rows: &[J], now: NaiveDateTime) -> Done<()> {
+    shift_rows(store.conn(), rows, &Value::Text(iso(now)))
+}
+
 /// 手元の時間用を、渡された行のとおりに(無くなった直は消す)
 fn shift_rows(conn: &Connection, rows: &[J], at: &Value) -> Done<()> {
     if rows.is_empty() {

@@ -5500,13 +5500,124 @@ def places(rng, many):
     return {"場面": out}
 
 
+def rights_tables(rng):
+    """マスタ1つの中身(無い・壊れている・表が無い・表がある)。"""
+    pick, out = rng.choice, [["CREATE TABLE \"ほか\" (\"名前\" TEXT)"]]
+    if rng.random() < 0.7:
+        rights = ["L-1", "中板3", "中板", "L-1,HVC", "Administrator", "administrator・中板2", "mode: fullaccess", "閲覧;L1", "", "MARU3/知らない", "AIM", "TOT"]
+        out.append([f"CREATE TABLE \"{pick(['アクセス権限', 'アクセス権限', 'ｱｸｾｽ権限'])}\" (\"ログインID\" TEXT, \"PC名\" TEXT, \"権限\" TEXT, \"有効\")"])
+        name = out[-1][0].split('"')[1]
+        for _ in range(rng.randrange(0, 7)):
+            out.append([f"INSERT INTO \"{name}\" VALUES (?,?,?,?)", pick([None, None, "user01", "user01", "USER02"]), pick([None, None, "PC-01", "pc-01", "PC-02"]), pick(rights), pick([None, 1, 1, 0])])
+    if rng.random() < 0.7:
+        more = rng.random() < 0.6
+        out.append(["CREATE TABLE \"時間用\" (\"直\" TEXT, \"開始\" TEXT, \"終了\" TEXT" + (", \"対象ライン\" TEXT, \"早出(分)\" TEXT, \"残業\" TEXT)" if more else ")")])
+        for _ in range(rng.randrange(0, 7)):
+            row = [pick(["1", "２", "3直", "昼", "4", "5直", "", None]), pick(["07:00", "7:00", "15:00", "", "x", "22:50"]), pick(["15:00", "22:50", "07:00:00", "17:00", None])]
+            row += [pick([None, "", "L-1", "HVC、AIM", "L1 中板3"]), pick([None, "30", "15分", "-1", "x", "1.5"]), pick([None, "60", "60.0", "2000"])] if more else []
+            out.append([f"INSERT INTO \"時間用\" VALUES ({','.join('?' * len(row))})", *row])
+    return out
+
+
+def rights(rng, many):
+    """アクセス権限・この端末のライン・直の時間の読み直し・テストモード(`services/access_rights` `work_context` `services/shift_times` `test_mode` `services/line_view`)。"""
+    from nippou import app_config, config, distribution as dist, source_db, test_mode, user_settings as us, work_context as wc
+    from nippou.db.connection import connect
+    from nippou.db.repository import NippouRepository
+    from nippou.logic import shift_rows
+    from nippou.services import access_rights as ar, line_view, shift_times
+    pick, out = rng.choice, []
+    masters = ["伝送用ファイル.sqlite3", "梱包資材マスタ.sqlite3", "VC計算マスタ.sqlite3"]
+    lines = ["L-1", "L1", "中板", "MARU", "HVC", "知らない", "", None]
+    for _ in range(400 if many else 40):
+        root = fresh("権限")
+        ref = root / "家" / "NippouGwRef"
+        ref.mkdir(parents=True)
+        mine = {k: v for k, v in (("terminal_line", pick(lines)), ("terminal_maru_sub", pick(["", "3", "9"])), ("access_rights_line", pick(["", "L-1", "L1", "中板:3", "MARU:3", "AIM"]))) if rng.random() < 0.6}
+        for line in rng.sample(["L-1", "HVC", "中板", "ほかの所"], rng.randrange(0, 4)):
+            plant(root, {f"家/NippouAccess/LocalBackup/{line}/日報入力データ.sqlite3": "x"})
+        files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+        plant(root, {"手元/u.json": json.dumps(mine, ensure_ascii=False)})
+        home = {"HOME": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "手元"), "USERNAME": pick(["user01", "user01", "user02"]), "COMPUTERNAME": pick(["PC-01", "PC-01", "PC-02"])}
+        steps = []
+        with mock.patch.dict(os.environ, home), mock.patch.object(app_config, "APP_ROOT", root / "アプリ"), mock.patch.object(config, "USER_CONFIG_PATH", root / "手元" / "u.json"), \
+                mock.patch.object(dist, "value", lambda k: None), mock.patch.object(time, "sleep", lambda s: None), mock.patch.object(test_mode, "_note", lambda *a, **k: steps[-1]["記録"].append([a[0], k.get("action")])):
+            source_db.forget()
+            ar.reset(); shift_times.reset(); wc.reset()                                                          # noqa: E702
+            conn = connect(root / "手元" / "a.sqlite3")
+            repo, now, clock = NippouRepository(conn), datetime(2026, 8, 3, 6, 50), 1000.0
+            for n in range(rng.randrange(6, 15)):
+                act = "マスタ" if n < 2 else pick(["マスタ", "読む", "当てる", "当てる", "当てる", "ライン", "呼出", "戻る", "覚え", "時計", "時計", "直の時間", "直の時間", "テスト", "管理者", "消す"])
+                steps.append({"act": act, "記録": []})
+                step, ctx = steps[-1], wc.get_context()
+                if act == "マスタ":
+                    step["name"], step["sql"] = pick(masters[:1] + masters), pick([None] + [rights_tables(rng) for _ in range(6)])
+                    path = ref / step["name"]
+                    path.unlink(missing_ok=True)
+                    if step["sql"] is None:
+                        path.write_bytes(b"broken" * rng.randrange(1, 50))
+                        step["size"] = path.stat().st_size
+                    else:
+                        make_db(path, step["sql"])
+                elif act == "消す":
+                    step["name"] = pick(masters)
+                    (ref / step["name"]).unlink(missing_ok=True)
+                elif act == "読む":
+                    step["said"] = ar.load().as_dict()
+                elif act == "当てる":
+                    step["said"] = ar.apply().as_dict()
+                elif act == "ライン":
+                    step["line"], step["sub"] = pick(lines[:5]), pick(["", "3", "9"])
+                    ctx.set_terminal_line(step["line"], step["sub"])
+                elif act == "呼出":
+                    step["line"] = pick(["L-1", "HVC"])
+                    ctx.recall = wc.RecallState(active=True, report_date="2026年8月1日", line=step["line"], shift="1直", page=2)
+                    ctx.line = step["line"]
+                elif act == "戻る":
+                    ctx.recall = wc.RecallState()
+                    ctx.return_to_terminal_line()
+                elif act == "覚え":
+                    step["line"] = pick(lines)
+                    us.save_many({"terminal_line": step["line"], "terminal_maru_sub": "3"})
+                    wc.get_context()
+                elif act == "時計":
+                    now += timedelta(minutes=pick([1, 200, 480, 900]))
+                    step["now"] = now.isoformat()
+                    step["said"] = ctx.roll_over(shift_rows.calculator_for_line(repo.get_shift_rows(), ctx.line), now)
+                elif act == "直の時間":
+                    clock += pick([5.0, 31.0, 31.0, 400.0])
+                    step["at"], step["force"] = clock, rng.random() < 0.3
+                    got = shift_times.reload(repo) if step["force"] else shift_times.refresh_if_changed(repo, now=clock)
+                    step["said"] = None if got is None else shift_times.describe(got)
+                elif act == "テスト":
+                    step["on"] = rng.random() < 0.6
+                    got = test_mode.enter(now=now).as_dict() if step["on"] else test_mode.leave(why="試し").as_dict()
+                    step["now"], step["said"] = now.isoformat(), got
+                else:
+                    ctx.admin, ctx.master_edit = rng.random() < 0.7, rng.random() < 0.5
+                    step["admin"], step["edit"] = ctx.admin, ctx.master_edit
+                seen = line_view.choices(ctx.line)
+                step["後"] = no_place({
+                    "ctx": [ctx.line, ctx.maru_sub, ctx.terminal_line, ctx.terminal_maru_sub, ctx.line_from_settings, ctx.admin, ctx.master_edit, ctx.editor, wc.line_known(ctx)],
+                    "権限": [ar.current().as_dict(), ar.gate_reason(), ar.all_tabs(), ar.is_administrator()], "知らせ": wc.terminal_line_note(), "選べる": seen.as_dict(),
+                    "見る": [[a, line_view.resolve(a, ctx.line), line_view.reads_local(a, ctx.line)] for a in ("", " HVC ", "L-1")],
+                    "直": [list(r) for r in conn.execute("SELECT shift_key, start_time, end_time, target_lines, early_min, overtime_min FROM shift_config ORDER BY rowid")],
+                    "端末": json.loads((root / "手元" / "u.json").read_text(encoding="utf-8"))}, root)
+                if "said" in step:
+                    step["said"] = no_place(step["said"], root)
+            conn.close()
+        out.append({"端末": mine, "環境": {k: home[k] for k in ("USERNAME", "COMPUTERNAME")}, "files": files, "steps": steps})
+    ar.reset(); shift_times.reset(); test_mode.reset()                                                           # noqa: E702
+    return {"場面": out}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places}
+         "日8_置き場所.json": places, "日8_権限.json": rights}
 
 
 def text_of(data) -> str:
