@@ -227,6 +227,11 @@ fn kept() -> MutexGuard<'static, Kept> {
     KEPT.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 開き直した。前に開いていたときの覚えは使わない(Python では、プロセスが新しくなる)
+pub fn restart() {
+    *kept() = Kept::default();
+}
+
 /// 頼みごと1つぶんの、読む先
 pub struct Reader<'a> {
     pub desk: Desk<'a>,

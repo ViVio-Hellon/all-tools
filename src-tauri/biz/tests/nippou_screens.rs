@@ -33,6 +33,22 @@ fn 入力画面の道が全件同じ() {
 }
 
 #[test]
+fn 表の字が見本と同じ() {
+    let ours = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/texts/nippou_master.json")).unwrap();
+    assert_eq!(golden("日8_画面_表の字.json"), serde_json::from_str::<J>(&ours).unwrap(), "src/texts/nippou_master.json を、見本と同じ中身に置き直してください");
+}
+
+#[test]
+fn マスタ管理の道が全件同じ() {
+    run("日8_画面_マスタ.json");
+}
+
+#[test]
+fn ページを消す道が全件同じ() {
+    run("日8_画面_削除.json");
+}
+
+#[test]
 fn 計算の画面の道が全件同じ() {
     run("日8_画面_計算.json");
 }
@@ -96,7 +112,7 @@ fn put_files(root: &Path, me: &Nippou) -> BTreeMap<String, J> {
 fn places(root: &Path, watch: &J) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::from([("PC1".to_string(), root.join("PC1/data/nippou_local.sqlite3"))]);
     out.extend(watch.as_array().into_iter().flatten().map(|n| (s(n).to_string(), root.join(s(n)))).filter(|(_, p)| p.exists()));
-    let mut dirs = vec![root.join("控え"), root.join("共有")];
+    let mut dirs = vec![root.join("控え"), root.join("共有"), root.join("PC1/消した日報")];
     while let Some(dir) = dirs.pop() {
         for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
             if p.is_dir() {
@@ -127,6 +143,9 @@ fn sql(path: &Path, statements: &J) {
 }
 
 fn run(name: &str) {
+    // 環境変数と、プログラムに1つの覚え(VC計算マスタの中身など)を使うので、1本ずつ
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (g, mut d) = (golden(name), Diff::default());
     for (n, scene) in list(&g["場面"]).iter().enumerate() {
         let temp = Temp::new("biz_screens");
@@ -171,10 +190,12 @@ fn run(name: &str) {
         }));
         let mut want: BTreeMap<String, J> = BTreeMap::new();
         let mut before = BTreeMap::new();
+        // 消した記録の番号は動かすたびに違う。答えに出た順に、見本の番号と対にする
+        let mut ids: Vec<(String, String)> = Vec::new();
         for (i, x) in list(&scene["steps"]).iter().enumerate() {
             match s(&x["act"]) {
                 "SQL" => {
-                    sql(&places(root, &J::Null)["PC1"], &x["sql"]);
+                    sql(&x["file"].as_str().map_or_else(|| places(root, &J::Null)["PC1"].clone(), |f| root.join(f)), &x["sql"]);
                     want = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
                     continue;
                 }
@@ -201,13 +222,18 @@ fn run(name: &str) {
                 heads.push(("Content-Type".into(), "application/json".into()));
             }
             let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), alltools_biz::pyjson::py_str(v))).collect();
-            let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(Vec::new, |b| b.to_string().into_bytes()) };
+            let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(Vec::new, |b| ids.iter().fold(b.to_string(), |t, (ours, theirs)| t.replace(theirs, ours)).into_bytes()) };
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sink = heard.clone();
             let a = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text]))), || me.answer(&ask));
+            if ask.path.ends_with("/removal/delete") {
+                let got: J = serde_json::from_slice(&a.body).unwrap();
+                ids.extend(got["ids"].as_array().into_iter().flatten().map(|v| s(v).to_string()).zip(x["told"]["ids"].as_array().into_iter().flatten().map(|v| s(v).to_string())));
+            }
+            let same_ids = |v: J| -> J { if ids.is_empty() { v } else { serde_json::from_str(&ids.iter().fold(v.to_string(), |t, (ours, theirs)| t.replace(ours, theirs))).unwrap() } };
             let at = || format!("場面{n} {i} {} {} {}", ask.method, ask.path, x["query"]);
             d.same(|| at() + " 番号", &json!([x["status"], x["kind"]]), &json!([a.status, a.headers.iter().find(|(k, _)| k == "Content-Type").map(|(_, v)| v)]));
-            d.same(at, &calm(&x["told"]), &calm(&told(&a, &me, root)));
+            d.same(at, &calm(&x["told"]), &calm(&same_ids(told(&a, &me, root))));
             let quiet = ["nippou.access_bridge.importer", "nippou.services.agg_exclude"];
             let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました"))
                 .map(|l| json!([l[0], l[1], s(&hide(s(&l[2]), &me, root)).split('\n').next()])).collect();
@@ -223,7 +249,7 @@ fn run(name: &str) {
                 }
             }
             let found: BTreeMap<String, J> = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
-            d.same(|| at() + " DB", &calm(&json!(want)), &calm(&json!(found)));
+            d.same(|| at() + " DB", &calm(&json!(want)), &calm(&same_ids(json!(found))));
             let after = put_files(root, &me);
             let changed: BTreeMap<&String, J> = after.keys().chain(before.keys()).filter(|k| after.get(*k) != before.get(*k)).map(|k| (k, after.get(k).cloned().unwrap_or(J::Null))).collect();
             d.same(|| at() + " ファイル", &x["files"], &json!(changed));

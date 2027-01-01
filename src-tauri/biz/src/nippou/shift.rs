@@ -40,9 +40,14 @@ pub fn line_code(text: &str) -> String {
     }
 }
 
-fn parse_lines(text: &str) -> Vec<String> {
+/// 「対象ライン」の欄を、区切りで分ける(空は入れない)
+pub fn split_lines(text: &str) -> impl Iterator<Item = &str> {
+    strip(text).split(|c| is_space(c) || matches!(c, '、' | ',' | '，' | '/' | '／')).filter(|p| !p.is_empty())
+}
+
+pub fn parse_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for part in strip(&nfkc(text)).split(|c| is_space(c) || matches!(c, '、' | ',' | '，' | '/' | '／')) {
+    for part in split_lines(&nfkc(text)) {
         let name = line_code(part);
         if !name.is_empty() && !out.contains(&name) {
             out.push(name);
@@ -68,6 +73,24 @@ pub fn parse_hhmm(text: &str) -> Option<NaiveTime> {
         _ => return None,
     };
     NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
+/// 1・2・3直のあいだの隙間。`rows` は (鍵, 始まり, 終わり)
+pub fn shift_gaps(rows: &[(String, String, String)]) -> Vec<String> {
+    let pair = |key: &str| rows.iter().find(|r| r.0 == key).and_then(|r| Some((parse_hhmm(&r.1)?, parse_hhmm(&r.2)?)));
+    let chain = &BASE[..3];
+    (0..3).filter_map(|i| {
+        let (one, next) = (&chain[i], &chain[(i + 1) % 3]);
+        let ((_, end), (start, _)) = (pair(one.0)?, pair(next.0)?);
+        let gap = (start - end).num_minutes().rem_euclid(1440);
+        (gap > 0 && gap < 1440 - gap).then(|| format!("{}の終わり {} と {}の始まり {} の間({gap}分)", one.1, end.format("%H:%M"), next.1, start.format("%H:%M")))
+    }).collect()
+}
+
+/// 時刻の形になっていない直。`rows` は (鍵, 始まり, 終わり)
+pub fn malformed(rows: &[(String, String, String)]) -> Vec<&'static str> {
+    let bad = |t: &str| !strip(t).is_empty() && parse_hhmm(t).is_none();
+    BASE.iter().filter(|b| rows.iter().any(|r| r.0 == b.0 && (bad(&r.1) || bad(&r.2)))).map(|b| b.1).collect()
 }
 
 /// そのラインで使う行。鍵の順は、先に出た順

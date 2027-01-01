@@ -37,11 +37,17 @@ fn norm(text: &str) -> String {
     strip(&nfkc(text)).into()
 }
 
-/// 分の欄。空は0、読めなければ0
-fn minutes(text: &str) -> i64 {
+/// 分の欄。空は0、読めなければ `None`
+pub fn minutes_of(text: &str) -> Option<i64> {
     let value = norm(text);
+    if value.is_empty() {
+        return Some(0);
+    }
     let value = value.strip_suffix('分').map_or(value.as_str(), strip);
-    py_float(value).filter(|n| (0.0..=1440.0).contains(n) && n.fract() == 0.0).map_or(0, |n| n as i64)
+    py_float(value).filter(|n| (0.0..=1440.0).contains(n) && n.fract() == 0.0).map(|n| n as i64)
+}
+fn minutes(text: &str) -> i64 {
+    minutes_of(text).unwrap_or(0)
 }
 
 /// 「時間用」の表の行を読む

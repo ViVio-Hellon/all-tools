@@ -2,7 +2,7 @@
 //!
 //! - 無いと確かめたときだけ作る。別名で作ってから、**まだ無いときだけ**その名前にする
 //! - WAL にしない。書くたびに、その日の最初だけ控えを取り、鍵が取れなければ少し待ってやり直す
-//! - 行を直すのは、日報のマスタ管理(Python)も同じ決まりでする(台帳の 日8 で移す)
+//! - 行を直すのは、マスタ管理(`nippou/master.rs`)も同じ決まりでする
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -248,7 +248,7 @@ pub fn record(conn: &Connection, desk: &Desk<'_>, table: &str, operation: &str, 
 
 // ------------------------------------------------------------------ 控え
 /// 直した日の最初に、元のファイルの控えを取る。取れなくても書くのは続ける
-fn backup_daily(desk: &Desk<'_>) {
+pub fn backup_daily(desk: &Desk<'_>) {
     static TAKEN: Mutex<Option<HashSet<(PathBuf, String)>>> = Mutex::new(None);
     let (path, day) = (desk.path, desk.now.format("%Y%m%d").to_string());
     let key = (path.to_path_buf(), day.clone());
@@ -289,6 +289,33 @@ fn prune(folder: &Path, stem: &str, ext: &str) {
     for old in files.iter().take(files.len().saturating_sub(BACKUP_KEEP)) {
         let _ = std::fs::remove_file(old);
     }
+}
+
+/// 決まりに合わずに断られたときの、画面に出す文
+pub fn integrity_message(what: &str, why: &str, table: &str) -> String {
+    if why.contains("UNIQUE") {
+        let columns = why.split_once(':').map_or(why, |p| p.1);
+        let names: Vec<&str> = columns.trim().split(',').map(|c| c.trim().rsplit('.').next().unwrap_or("")).collect();
+        return format!("「{}」が同じ行がもうあります。", names.join("・"));
+    }
+    if why.contains("FOREIGN KEY") {
+        if what != "削除" {
+            return "親の表に無い品種名です(先に VC品種 / 早見表ブロック へ品種を足してください)。".into();
+        }
+        let children = match table {
+            "VC品種" => "VC内径選択肢・早見表ブロック(計算品種)",
+            "早見表ブロック" => "早見表値",
+            _ => "VC内径選択肢・早見表値など",
+        };
+        return format!("この行はほかの表から使われているので消せません({children} に同じ品種名の行があります)。VC長さ計算 →「設定」→ 早見表の品種 なら、枠をマスごと・VC品種を使っている枠ごと、1回で消せます。");
+    }
+    if why.contains("NOT NULL") {
+        return format!("「{}」は空にできません。", why.rsplit('.').next().unwrap_or(""));
+    }
+    if why.contains("CHECK") {
+        return "値の範囲が違います(VC厚・内径・長さは 0 より大きい数、有効は 0 か 1)。".into();
+    }
+    format!("マスタへ書けませんでした: {why}")
 }
 
 // ------------------------------------------------------------------ 作る・前の版から直す

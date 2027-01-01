@@ -152,7 +152,7 @@ class Scene:
         for name in self.watch:
             if (root / name).exists():
                 out[name] = g.hand_rows(root / name)
-        for p in sorted((root / "控え").rglob("*.sqlite3")) + sorted((root / "共有").glob("*.sqlite3")):
+        for p in sorted((root / "控え").rglob("*.sqlite3")) + sorted((root / "共有").glob("*.sqlite3")) + sorted((root / "PC1" / "消した日報").glob("*.sqlite3")):
             out[p.relative_to(root).as_posix()] = g.send_rows(p) if p.parent.name == "共有" else g.hand_rows(p) if p.read_bytes()[:6] not in (b"", b"broken") else {}
         return out
 
@@ -571,6 +571,153 @@ def whole_sheet(sc):
 def calm(body):
     """けた外れの数は、計算の見本(日4_GW)で見ている。"""
     return {k: 1 if str(v) in ("1e400", "nan", "inf") else v for k, v in body.items()}
+
+
+# ---------------------------------------------------------------- マスタ管理
+def master_before(sc):
+    """直す表を、形の違うものまでそろえる。"""
+    calc_before(sc)
+    g, rng, n = sc.g, sc.rng, sc.n
+    sheet, line = sc.made["梱包資材マスタ.sqlite3"], sc.made["伝送用ファイル.sqlite3"]
+    if n % 3 == 1:
+        sheet += [['ALTER TABLE "班員名簿" ADD COLUMN "オペレーター"'], ['UPDATE "班員名簿" SET "オペレーター"=? WHERE "班"=?', "aop", "A"], ['UPDATE "班員名簿" SET "オペレーター"=? WHERE "班"=?', "検査", "B"]]
+    if n % 3 != 2:
+        name = ["アクセス権限", "ｱｸｾｽ権限"][n % 6 == 3]
+        sheet += [[f'CREATE TABLE "{name}" ("管理番号" INTEGER PRIMARY KEY, "ログインID" TEXT, "PC名" TEXT, "権限" TEXT, "有効" INTEGER)'],
+                  *([f'INSERT INTO "{name}" VALUES (?,?,?,?,?)', *row] for row in [[1, "使う人", PC, rng.choice(["Administrator", "AIM", "中板", "中板3,mode:fullaccess"]), 1], [2, "", "", "NS", 1], [3, "ほか", "PC-9", "機側", 0]])]
+    if not any("集計から除く" in st[0] for st in sheet):
+        sheet += [['CREATE TABLE "集計から除く" ("管理番号" INTEGER PRIMARY KEY, "作業者", "班", "理由", "有効")']]
+    sheet += [['CREATE TABLE "いろいろ" ("番" INTEGER PRIMARY KEY, "名" TEXT NOT NULL, "数" INTEGER, "重さ" REAL NOT NULL DEFAULT 1.5, "一つ" TEXT UNIQUE, "ほか")'],
+              *(['INSERT INTO "いろいろ" ("名", "数", "重さ", "一つ", "ほか") VALUES (?,?,?,?,?)', rng.choice(["a", "b", "ア_%", "1.50", " 2"]), rng.choice([None, 3, -4, "字"]), rng.choice([1, 2.25]), f"一{i}", rng.choice([None, "", "+1.5", "-", b"ab"])] for i in range(230 if n % 4 == 1 else 6))]
+    if n % 6 == 4:
+        line += [['CREATE TABLE "ツールで足した列" ("表", "列", "型", "最初の値", "足した端末", "足した日時", PRIMARY KEY ("表", "列"))'], ['INSERT INTO "ツールで足した列" VALUES (?,?,?,?,?,?)', "時間用", "終了", "", "", "", ""]]
+    if n % 7 == 6:
+        line += [['CREATE TABLE "案内表示" ("番号", "文")']]
+    if n % 9 == 7:
+        sc.conf["access_db_filename"] = "日報データ.accdb"
+    if n % 9 == 5:
+        sc.conf["transmission_master_dir"] = f"{g.PLACE}/無い所"
+    if n % 8 == 5:
+        sc.plant["家/NippouGwRef/SIKALOT.sqlite3"] = "こわれた"
+        del sc.made["SIKALOT.sqlite3"]
+    sc.watch = [*sc.watch, *(f"家/NippouGwRef/{name}.sqlite3" for name in ("伝送用ファイル", "梱包資材マスタ")), "家/NippouGwRef/backup/VC計算マスタ_20260804.sqlite3"]
+
+
+WORDS = {"開始": ["7:00", "06:30", "２２：５０", "25:00", "7", ""], "終了": ["15:00", "16:10", "7:00", "", "x"], "直": ["1", "2直", "昼", "４", "4直", "10", "", "x"], "対象ライン": ["", "NS1", "機側、AIM", "HVC", "LVC,無い", "中板"],
+         "早出(分)": ["", "30", "30分", "x"], "残業": ["", "90", "1441", "1.5"], "権限": ["Administrator", "AIM", "中板", "中板3 mode:fullaccess", "NS", "", "なにか"], "有効": ["0", "1", "x"], "オペレーター": ["AOP", "bop", "だれ"],
+         "枠色": ["navy", "紫", " teal "], "品種名": ["V700", "新しい", "無い品種"], "VC厚": ["0.05", "0", "-1"], "内径": ["76", "x", ""], "値": ["1", "０", "切り捨て", "へん"], "キー": ["丸め", "肉厚の逆算"], "理由": ["試し", " ", ""], "作業者": ["人1", ""], "班": ["", "A"],
+         "数": ["5", "1.5", "１２", "1e3", "inf", "x", ""], "重さ": ["2", "１.5", "x", ""], "名": ["c", ""], "一つ": ["一1", "新"]}
+
+
+def master(sc, count):
+    """マスタ管理。見る・絞る・並べる・鍵・行を直す/足す/消す・列を足す。"""
+    rng, pick = sc.rng, sc.rng.choice
+    sc.send("GET", "/api/vc/state")                                                                      # VC計算マスタを作る
+    place = {"file": "", "table": ""}
+    view = sc.send("GET", "/api/master/browse")
+    sc.send("POST", "/api/master/unlock", {"enable": True, "password": KEY})
+    likes = ["アプリ設定", "早見表ブロック", "VC品種", "時間用", "時間用", "班員名簿", "アクセス権限", "ｱｸｾｽ権限", "集計から除く", "いろいろ", "いろいろ"]
+
+    def browse(**more):
+        return sc.send("GET", "/api/master/browse", query={**place, **more})
+
+    def words(columns, few):
+        keep = columns if not few else rng.sample(columns, min(len(columns), pick([1, 1, 2])))
+        return {c: pick(WORDS.get(c, ["字", "12", "0.5", "", "ｶﾅ"])) for c in keep}
+    for _ in range(count):
+        act = pick(["look", "look", "find", "sort", "save", "save", "save", "save", "save", "add", "add", "add", "delete", "column", "column"] + ["key", "admin"] * (rng.random() < 0.3))
+        page = (view or {}).get("page") or {}
+        place = {"file": (view or {}).get("file", ""), "table": page.get("table", "")}
+        names, rows = page.get("columns") or [], page.get("rows") or []
+        if act == "look":
+            file = pick([f for f in view["files"] if f["tables"] and (f["editable"] or rng.random() < 0.3)] or view["files"])
+            liked = [t for t in likes if t in file["tables"]]
+            place = {"file": pick([file["key"]] * 12 + ["無い", ""]), "table": pick([*file["tables"] * 2, *liked * 6, "無い表", "", "_メタ", "ツールで足した列"])}
+            view = browse()
+        elif act == "find":
+            view = browse(q=pick(["1", "人", "%", " a ", "無い字", "'"]))
+        elif act == "sort":
+            view = browse(sort=pick([*names, "無い列", ""]), sort_dir=pick(["asc", "desc", "x"]), q=pick(["", "", "1"]))
+        elif act == "save":
+            row = pick(rows) if rows else {}
+            body = {**place, "key": pick([row.get("__行", 1)] * 16 + ["999", "x", None]), "values": pick([words(names, True)] * 6 + [{**row, **words(names, True)}, {}, None]), **pick([{}, {"original": row}, {"original": row}, {"original": {**row, **words(names, True)}}]), **pick([{}, {"sort": pick(names or [""]), "q": "1"}])}
+            view = sc.send("POST", "/api/master/row/save", body)
+        elif act == "add":
+            view = sc.send("POST", "/api/master/row/add", {**place, "values": pick([words(names, False)] * 4 + [{}, words(names, True)])})
+        elif act == "delete":
+            view = sc.send("POST", "/api/master/row/delete", {**place, "key": pick([pick(rows).get("__行")] * 5 + ["999"]) if rows else "1"})
+        elif act == "column":
+            view = sc.send("POST", "/api/master/column/add", {**place, "name": pick(["対象ライン", "早出(分)", "備考", "新しい列", "新しい列", "直", "a]b", "rowid", "長" * 41, "", "__x", " 前後 "]), **pick([{}, {"kind": "int", "initial": pick(["1,200", "1.5", "", "x"])}, {"kind": "real", "initial": "１.25"}, {"kind": "text", "initial": " はじめ "}, {"kind": "日付"}])})
+        elif act == "key":
+            sc.send("POST", "/api/master/unlock", pick([{}, {"enable": True, "password": KEY}, {"enable": True, "password": KEY}]))
+        else:
+            sc.admin(rng.random() < 0.5)
+        if not (view or {}).get("files"):
+            view = browse()
+
+
+# ---------------------------------------------------------------- ページを消す
+def removal_before(sc):
+    n = sc.n
+    if n % 4 == 3:
+        sc.conf["access_db_filename"] = "日報データ.accdb"
+        (sc.root / "共有" / "日報データ.accdb").write_bytes(b"x")
+        sc.plant["共有/日報データ.accdb"] = "x"
+    if n % 3 == 1:
+        sc.conf["standard_time_output_dir"] = f"{sc.g.PLACE}/出力1"
+    sc.envs = {"USERNAME": "使う人"}
+    sc.conf["admin_password"] = hashed(KEY)
+
+
+def shared(sc):
+    """いまのページを共有へ送ってあったことにする。"""
+    pusher = importlib.import_module("nippou.access_bridge.pusher")
+    conn, name = sc.connection.connect(sc.hand), "共有/日報データ.sqlite3"
+    pusher.push_pending(sc.repository.NippouRepository(conn), sc.root / name)
+    conn.close()
+    keep(sc)
+    conn = sqlite3.connect(sc.root / name)
+    sc.steps.append({"act": "SQL", "file": name, "sql": [[line] for line in conn.iterdump() if line not in ("BEGIN TRANSACTION;", "COMMIT;")]})
+    conn.close()
+
+
+def removal(sc, count):
+    """ページを消す面。一覧・手元から消す・共有から消す/消さない。"""
+    rng, pick = sc.rng, sc.rng.choice
+    serial = iter(range(1, 10000))
+    gone = importlib.import_module("nippou.services.shift_removal")
+    gone.uuid = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"消し{next(serial):04}"))                 # Rust の側も、手元DB に入った順に読み替える
+    importlib.import_module("nippou.access_bridge.runner").run_with_retry = importlib.import_module("nippou.access_bridge.pusher").run_with_retry     # 台本を残すほうへ
+    if sc.n % 4 != 3 and sc.n % 9 != 8:
+        shared(sc)
+    listed = sc.send("GET", "/api/settings/removal")
+    ids, key = [], lambda page: {k: page.get(k) for k in ("report_date", "line", "shift", "page", "stamp")}         # noqa: E731
+    sc.admin(True)
+    if sc.n % 2:
+        sc.send("POST", "/api/test-mode", {"enable": True, "password": KEY})
+        view = sc.send("GET", "/")
+        sc.send("POST", "/api/entry/save", typed(sc, view))
+        sc.send("POST", "/api/test-mode", {})
+    for _ in range(count):
+        act = pick(["list", "list", "list", "remove", "remove", "remove", "shared", "shared", "shared", "save", "save", "admin", "entry"])
+        if act == "list":
+            listed = sc.send("GET", "/api/settings/removal", query=pick([{}, {}, {"kind": "test"}, {"kind": "empty"}, {"kind": "x"}, {"day": "2026-08-03"}, {"line": sc.line}, {"line": "HVC", "shift": "1直"}, {"kind": "all", "day": "へん"}]))
+        elif act == "remove":
+            have = (listed or {}).get("pages") or []
+            items = [{**key(page), **pick([{}, {}, {}, {"reason": "test"}, {"stamp": "ちがう"}, {"page": "x"}])} for page in rng.sample(have, min(len(have), pick([1, 1, 2])))]
+            got = sc.send("POST", "/api/settings/removal/delete", {"items": pick([items, items, items, items, items + items, items + [3, {}], "x", []])})
+            ids += (got or {}).get("ids") or []
+            listed = sc.send("GET", "/api/settings/removal")
+        elif act == "shared":
+            some = rng.sample(ids, min(len(ids), pick([1, 2])))
+            sc.send("POST", "/api/settings/removal/shared", {"ids": pick([some, some, some, ["無い"], []]), **pick([{"remove": True}, {"remove": True}, {"remove": True}, {}])})
+        elif act == "admin":
+            sc.admin(rng.random() < 0.85)
+        elif act == "entry":
+            sc.send("GET", "/")
+        else:
+            view = sc.send("GET", "/")
+            sc.send("POST", "/api/entry/save", typed(sc, view))
 
 
 LINES = ["機側", "L-1", "AIM", "機側", "HVC", "中板", "トット"]

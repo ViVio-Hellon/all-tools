@@ -133,6 +133,7 @@ impl Nippou {
     }
 
     fn made(setup: Setup, awake: Arc<Awake>, began: Instant, now: Box<dyn Fn() -> Now + Send + Sync>) -> Arc<Self> {
+        super::vc::restart();
         let config = kit::from_env("NIPPOU_APP_CONFIG", setup.dir.join("config").join("app.json"));
         let app = AppConf::load(&config, &json!({
             "app_id": "nlm.nippou-tool", "display_name": TITLE, "version": "0.0.0", "monitor_level": 1, "local_dir_name": "NippouTool",

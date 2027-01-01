@@ -71,6 +71,11 @@ impl Staff {
         out
     }
 
+    /// 読めない値(`名前: わけ`)
+    pub fn findings(&self) -> &[String] {
+        &self.findings
+    }
+
     pub fn kind(&self, name: &str) -> Option<&'static str> {
         self.kinds.get(name).copied()
     }

@@ -40,6 +40,11 @@ fn column<'a>(row: &'a Row, names: &[&str]) -> Option<&'a str> {
     row.0.iter().map(|(n, _)| n.as_str()).find(|n| names.contains(&fold(n).as_str()))
 }
 
+/// 「権限」の列
+pub fn rights_column<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    names.find(|n| fold(n) == fold(RIGHTS_COLUMN))
+}
+
 /// 「有効」の欄。空は有効
 pub fn is_valid(v: &Value) -> bool {
     !OFF.contains(&fold_value(v).as_str())

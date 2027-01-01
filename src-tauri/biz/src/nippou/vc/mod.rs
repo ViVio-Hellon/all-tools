@@ -3,7 +3,7 @@
 //! 管理者パスワードの確かめと、置き場所の説明は日報(Python)に残る(台帳の 日8)。ここは、確かめたあとの仕事だけを受ける
 
 mod calc;
-mod db;
+pub(super) mod db;
 mod grid;
 mod master;
 mod seed;
@@ -13,6 +13,7 @@ use std::path::Path;
 use chrono::NaiveDateTime;
 use serde_json::{json, Value as J};
 
+pub use self::master::restart;
 pub use self::seed::TONES;
 use self::calc::{calculate, fixed, parse_number, Fields};
 use self::master::{Reader, Snapshot};

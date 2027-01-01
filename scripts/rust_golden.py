@@ -6195,13 +6195,25 @@ def entry_texts(rng, many):
             "input_attrs": pairs(input_rules.as_attributes), "enter_attrs": pairs(lambda f: input_shortcuts.enter_attributes(enter.get(f))), "hints": {f: input_shortcuts.hint(f) for f in families}}
 
 
+def master_texts(rng, many):
+    """マスタ管理の、動かない中身(表の説明・直せないわけ)。Rust は同じ中身の `biz/src/texts/nippou_master.json` を読む。"""
+    with tool_modules("nippou"):
+        from nippou import master_admin as m
+        from nippou.presenters import settings as s
+    labels = {k: label for k, label, _ in s.PATH_FIELDS}
+    pairs = lambda found: [[*key, text] for key, text in found.items()]                                        # noqa: E731
+    return {"files": [{"key": key, "label": label, "source_key": s.FILE_SOURCE_KEY[key], "source_label": labels.get(s.FILE_SOURCE_KEY[key], ""), "uses": [{"table": t, "purpose": p} for t, p in s.FILE_USES.get(key, ())], "mark": m.FILE_MARKS.get(key, "表"),
+                       "editable": key in m.EDITABLE_FILES, "why": m.view_only_why(key)} for group in s.EXPECTED_FILES.values() for key, label, _ in group],
+            "view_only": pairs(m.VIEW_ONLY_TABLES), "fixed_rows": pairs(m.FIXED_ROWS), "notes": m.TABLE_NOTES, "no_column": m.NO_ADD_COLUMN_FILES, "add_column_note": m.ADD_COLUMN_NOTE, "added_note": m.ADDED_COLUMN_NOTE, "default_why": m.DEFAULT_VIEW_ONLY}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push, "日8_画面_字.json": entry_texts, "日8_画面_入力.json": screen_ways("入力", "entry"), "日8_画面_集計.json": screen_ways("集計", "agg"), "日8_画面_計算.json": screen_ways("計算", "calc")}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push, "日8_画面_字.json": entry_texts, "日8_画面_入力.json": screen_ways("入力", "entry"), "日8_画面_集計.json": screen_ways("集計", "agg"), "日8_画面_計算.json": screen_ways("計算", "calc"), "日8_画面_表の字.json": master_texts, "日8_画面_マスタ.json": screen_ways("マスタ", "master"), "日8_画面_削除.json": screen_ways("削除", "removal")}
 
 
 def text_of(data) -> str:

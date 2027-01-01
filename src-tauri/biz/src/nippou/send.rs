@@ -363,6 +363,15 @@ impl Desk {
         let got = self.standard_flush()?;
         Ok(json!({"shifts": got.shifts, "rows": got.rows, "standards": got.standards, "pending": got.pending, "error": got.error, "path": self.conf.standard_db().display().to_string(), "message": got.message()}))
     }
+    /// 共有から消した直を、標準作業時間からも外す。できなくても、次の共有へ保存で外れる
+    pub fn standard_gone(&self, keys: &[Key]) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Err(e) = self.hand("time_queue", json!({"keys": keys})).and_then(|_| self.standard_flush()) {
+            log::error("nippou.services.shift_removal", &format!("標準作業時間から外せませんでした(次の共有へ保存で外れます)\n{e}"));
+        }
+    }
     /// 待っている直を、共有の標準作業時間へ写す
     fn standard_flush(&self) -> Done<Flushed> {
         let store = self.store()?;
@@ -552,7 +561,7 @@ impl Flushed {
 }
 
 /// 断りの文(種類と番号の付いたもの, わけだけ)
-fn refused(got: &J) -> (String, String) {
+pub fn refused(got: &J) -> (String, String) {
     let message = got["held"].as_str().unwrap_or_else(|| text(got, "message")).to_string();
     let kind = got["kind"].as_str().unwrap_or(if got["locked"] == true { "LOCK_CONFLICT" } else { "UNKNOWN" });
     let number = got["number"].as_i64().map_or_else(|| "None".into(), |n| n.to_string());

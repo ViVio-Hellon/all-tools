@@ -69,7 +69,7 @@ impl Status {
     pub fn summary(&self) -> String {
         if self.problem.is_empty() { self.decision.summary() } else { self.problem.clone() }
     }
-    fn all_tabs(&self) -> bool {
+    pub fn all_tabs(&self) -> bool {
         self.checked == 0 || self.decision.full_access || self.decision.admin
     }
     pub fn json(&self) -> J {

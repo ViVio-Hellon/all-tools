@@ -127,7 +127,7 @@ fn copy_rows(from: &Connection, to: &Connection, table: &str, how: &str, key: &P
 }
 
 /// 1ページを入れ替える。元に無ければ消えるだけで、false
-fn copy_page(from: &Connection, to: &Connection, key: &PageKey) -> Sql<bool> {
+pub(super) fn copy_page(from: &Connection, to: &Connection, key: &PageKey) -> Sql<bool> {
     drop_page(to, key)?;
     let there = copy_rows(from, to, "daily_header", "INSERT", key)? > 0;
     if there {
