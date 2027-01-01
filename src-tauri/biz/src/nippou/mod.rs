@@ -17,6 +17,7 @@ mod gw;
 mod hand;
 pub mod line_view;
 mod lots;
+pub mod masters;
 pub mod month;
 mod operator;
 mod paper;

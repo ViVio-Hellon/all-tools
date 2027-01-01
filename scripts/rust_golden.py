@@ -5611,6 +5611,105 @@ def rights(rng, many):
     return {"場面": out}
 
 
+def master_tables(rng, name):
+    """日報が読むマスタ1つの中身。"""
+    pick, out = rng.choice, [["CREATE TABLE \"ほか\" (\"名前\" TEXT)"]]
+    def table(title, columns, count, row):
+        cols = ", ".join(f'"{c}"' for c in columns)
+        out.append([f'CREATE TABLE "{title}" ({cols})'])
+        for _ in range(count):
+            out.append([f'INSERT INTO "{title}" VALUES ({",".join("?" * len(columns))})', *row()])
+    if name.startswith("伝送"):
+        for i, codes in enumerate((["0", "1", "99", " 99 ", "５", None, "A"], ["ア", "ｲ", "カ", "1", ""], ["A", "B", "c", "A"]), 1):
+            if rng.random() < 0.85:
+                table(f"作業停止時間内訳_{i}", ["内訳番号", "内訳"], rng.randrange(0, 6), lambda: [pick(codes), pick(["休憩", "段取り", " その他 ", "", None, "VC交換"])])
+        if rng.random() < 0.7:
+            table("用途名負荷係数算出", ["用途コード", "PENAを1とした場合の換算係数"], rng.randrange(0, 7), lambda: [pick(["A1", "B2", " B2 ", "C3", "", None]), pick([1.5, 2, "0.8", " 1.25 ", "x", None, "", "1e1"])])
+    else:
+        team = rng.random() < 0.8
+        if team:
+            table("班員名簿", ["名前", "読み", "班", "オペレーター"], rng.randrange(0, 7), lambda: [pick(["作業者A", "作業者B", " 作業者C ", "", None]), pick(["あ", None]), pick(["甲", "乙", "", None, " 丙 "]), pick(["AOP", "bop", "？", None, ""])])
+        if rng.random() < 0.7:
+            reason = rng.random() < 0.8
+            table("集計から除く", ["管理番号", "作業者", "班", *(["理由"] if reason else []), "有効"], rng.randrange(0, 6),
+                  lambda: [None, pick(["作業者A", "作業者A・作業者B", "作業者C 作業者D", "", None]), pick(["", "甲", "乙班", None]), *([pick(["応援", "応援", "", None, " "])] if reason else []), pick([1, 1, 1, 0, "無効", "0", None, "×"])])
+        if rng.random() < 0.7:
+            table("ライン毎目標", ["ライン", "目標"], rng.randrange(0, 7), lambda: [pick(["L-1", "L1", "中板", "中板3", "HVC", "ＨＶＣ", "l 1", "別の所", "", None]), pick([100, "250", "1,200", "x", -5, None, 12.5, "３００"])])
+    return out
+
+
+def masters(rng, many):
+    """日報が読むマスタ(停止内訳・用途係数・集計から除く・班員名簿・ライン毎目標)。読めなくなったとき、前に読めた中身を使う所まで。"""
+    from nippou import app_config, config, distribution as dist, source_db
+    from nippou.access_bridge import factor_master, staff_master, stop_master
+    from nippou.services import agg_exclude, month_rollover, shift_check, targets
+    from nippou.presenters import entry as presenter
+    pick, out = rng.choice, []
+    names = ["伝送用ファイル.sqlite3", "梱包資材マスタ.sqlite3"]
+    stop_lines = ["1,0,休憩", "1,1,清掃", "1,99,", "1,99", "2,ア,段取り", "突発,イ,待ち", "3,A,包装", "3,B,その他の事", "4,1,だめ", "1,,名なし", "2,1,数字", "2,ア,二重", "# 覚え", "分類,内訳番号,内訳,備考", "", "1", "2\tウ\t部品", '1,2,"あ,い",備']
+    goal_lines = ["L-1,100", "L1,200", "中板\t300", "HVC;1", "HVC 50", "x", "AIM,あ", "AIM,-1", ",5", "# 覚え", "L-1,1,200", "", "別の所,7", "トット,0"]
+    for _ in range(300 if many else 40):
+        root = fresh("マスタ")
+        ref = root / "家" / "NippouGwRef"
+        ref.mkdir(parents=True)
+        home, steps, clock = {"HOME": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "手元")}, [], [1000.0]
+        with mock.patch.dict(os.environ, home), mock.patch.object(app_config, "APP_ROOT", root / "アプリ"), mock.patch.object(config, "USER_CONFIG_PATH", root / "手元" / "u.json"), \
+                mock.patch.object(dist, "value", lambda k: None), mock.patch.object(time, "sleep", lambda s: None), mock.patch.object(agg_exclude.time, "monotonic", lambda: clock[0]):
+            source_db.forget()
+            stop_master.forget_last_read()
+            agg_exclude.reset()
+            for n in range(rng.randrange(6, 14)):
+                act = "置く" if n < 3 else pick(["置く", "停止", "停止", "係数", "除く", "除く", "除く", "名簿", "目標", "消す"])
+                step = {"act": act}
+                steps.append(step)
+                if act == "置く":
+                    step["name"] = names[n] if n < 2 else pick([*names, "停止内訳.csv", "停止内訳.csv", "ライン毎目標.csv"])
+                    path = ref / step["name"]
+                    path.unlink(missing_ok=True)
+                    if step["name"].endswith(".csv"):
+                        lines = stop_lines if step["name"].startswith("停止") else goal_lines
+                        raw = pick(["\r\n", "\n"]).join(rng.sample(lines, rng.randrange(0, 9))).encode(pick(["utf-8", "utf-8-sig", "cp932"]))
+                        path.write_bytes(raw)
+                        step["bytes"] = raw.hex()
+                    elif rng.random() < 0.2:
+                        step["bytes"] = (b"broken" * rng.randrange(1, 50)).hex()
+                        path.write_bytes(bytes.fromhex(step["bytes"]))
+                    else:
+                        made = master_tables(rng, step["name"])
+                        make_db(path, made)
+                        step["sql"] = [[sql, *map(enc, values)] for sql, *values in made]
+                elif act == "消す":
+                    step["name"] = pick([*names, "停止内訳.csv", "ライン毎目標.csv"])
+                    (ref / step["name"]).unlink(missing_ok=True)
+                elif act == "停止":
+                    step["master"] = rng.random() < 0.4
+                    got = stop_master.load_sources(read_master=step["master"])
+                    flat = lambda d: {k: [[r.code, r.label] for r in v] for k, v in d.items()}                    # noqa: E731
+                    labels, problem = month_rollover.read_stop_labels()
+                    choices = presenter.stop_choices()
+                    step["said"] = {"使う": flat(got.effective), "元": got.origins, "あり": got.csv_exists, "だめ": got.csv_error, "道": got.csv_path, "表": flat(got.master), "表のだめ": got.master_errors,
+                                    "直す": [[p.line_no, p.reason, p.level == "skip"] for p in got.csv.problems], "名": dict(sorted(labels.items())), "名のだめ": problem,
+                                    "選ぶ": choices, "記号": sorted(presenter.stop_codes(choices)), "その他": sorted(presenter.other_stop_codes(choices)), "知る": sorted(shift_check.known_stop_codes())}
+                elif act == "係数":
+                    table, why = factor_master.read_factors()
+                    step["said"] = [{k: enc(float(v)) for k, v in sorted(table.items())}, why]
+                elif act == "除く":
+                    clock[0] += pick([5.0, 31.0])
+                    step["at"], step["force"] = clock[0], rng.random() < 0.2
+                    got = agg_exclude.load(force=step["force"])
+                    step["said"] = {"workers": sorted(got.workers), "teams": sorted(got.teams), "roster": got.roster}
+                    step["表"] = dump_db(ref / names[1], ['SELECT * FROM "集計から除く"']) if (ref / names[1]).is_file() and (ref / names[1]).read_bytes()[:6] != b"broken" else None
+                elif act == "名簿":
+                    found, why = staff_master.read_staff_members()
+                    step["said"] = [[[m.name, m.team, m.reading, m.operator] for m in found], why]
+                elif act == "目標":
+                    got = targets.load()
+                    step["said"] = {"values": {k: enc(float(v)) for k, v in got.values.items()}, "origins": got.origins, "source": got.source, "problems": [[p.line_no, p.text, p.reason] for p in got.problems],
+                                    "of": [[t, enc(got.of(t))] for t in ("L-1", "L1", "中板", "HVC", "トット", "別の所", "")]}
+            out.append({"steps": no_place(steps, root)})
+    return {"場面": out}
+
+
 def tabs(rng, many):
     """打てるタブは1つだけ(`logic/tab_lock`)と、止まっていた時間を数えない時計(`awake_clock`)。"""
     from nippou import awake_clock
@@ -5659,7 +5758,7 @@ PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters}
 
 
 def text_of(data) -> str:
