@@ -81,6 +81,75 @@ fn 設定の取り込みの道が全件同じ() {
     run("日8_画面_取り込み.json");
 }
 
+/// ライン名のコンバートと、Access から共有へ写すの。通信が切れる・2回押す・2台が同時に押す
+#[test]
+fn 共有へ写す仕事が_切れても_重なっても_同じ中身になる() {
+    let seen = Mutex::new(Vec::new());
+    run_with("日8_画面_取り込み.json", Some(1), &|i, ask, me, root| {
+        let Some((_, cut)) = [(39, "機側"), (59, "中板")].into_iter().find(|c| c.0 == i) else { return };
+        let shared = root.join("共有/日報データ.sqlite3");
+        let (first, backups) = (std::fs::read(&shared).unwrap(), root.join("共有/backup"));
+        let kept = backups.is_dir();
+        let open = || Connection::open(&shared).unwrap();
+        let rows = || {
+            let mut all = dump(&shared);
+            for table in all.as_object_mut().unwrap().values_mut() {
+                table.as_array_mut().unwrap().iter_mut().filter_map(J::as_array_mut).for_each(|rows| rows.sort_by_key(J::to_string));
+            }
+            all
+        };
+        let press = |me: &Nippou| -> (u16, J) {
+            let a = log::with(Arc::new(|_, _, _| {}), || me.answer(ask));
+            (a.status, serde_json::from_slice(&a.body).unwrap())
+        };
+        // 2回押しても、中身は1回と同じ
+        assert_eq!(press(me).0, 200);
+        let done = rows();
+        assert_eq!(press(me).0, 200);
+        assert!(done == rows(), "2回目で中身が変わった");
+        // 書いている途中で切れたら、そのラインは何も残らず、次で写せる
+        std::fs::write(&shared, &first).unwrap();
+        let (before, tables) = (rows(), ["ヘッダー", "明細"].map(|k| format!("T_日報{k}_{cut}")));
+        let count: i64 = open().query_row(&format!("SELECT COUNT(*) FROM \"{}\"", tables[1]), [], |r| r.get(0)).unwrap();
+        open().execute_batch(&format!("CREATE TRIGGER 切れる BEFORE INSERT ON \"{0}\" WHEN (SELECT COUNT(*) FROM \"{0}\") > {count} BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END", tables[1])).unwrap();
+        let (status, told) = press(me);
+        assert!(status == 207 && told["ok"] == false && told["lines"].to_string().contains("disk I/O error"), "{status} {told}");
+        let left = rows();
+        assert!(tables.iter().all(|t| before[t] == left[t]), "途中までの分が残った");
+        assert!(left != before, "ほかのラインも写していない");
+        open().execute_batch("DROP TRIGGER 切れる").unwrap();
+        assert_eq!(press(me).0, 200);
+        assert!(done == rows(), "写し直した中身が違う");
+        // 2台が同時に押しても、1台で押したときと同じ
+        std::fs::write(&shared, &first).unwrap();
+        let others: Vec<Arc<Nippou>> = (2..5).map(|n| {
+            let local = root.join(format!("PC{n}"));
+            std::fs::create_dir_all(local.join("runtime")).unwrap();
+            std::fs::copy(root.join("PC1/runtime/user_config.json"), local.join("runtime/user_config.json")).unwrap();
+            std::env::set_var("NIPPOU_LOCAL_DIR", &local);
+            let at: chrono::NaiveDateTime = s(&told["at"]).parse().unwrap();
+            let other = Nippou::ready_at(setup(root), Box::new(move || Now { at, mono: 1e6, awake: 1e6 }), Box::new(|_, _| Ok(Done::default())));
+            other.set_admin(true);
+            other
+        }).collect();
+        std::env::set_var("NIPPOU_LOCAL_DIR", root.join("PC1"));
+        std::thread::scope(|scope| others.iter().for_each(|o| {
+            scope.spawn(|| assert_eq!(press(o).0, 200));
+        }));
+        assert!(done == rows(), "同時に押したら中身が変わった");
+        // 元に戻して、見本と比べる
+        others.iter().for_each(|o| o.settle());
+        std::fs::write(&shared, &first).unwrap();
+        if !kept {
+            std::fs::remove_dir_all(backups).unwrap();
+        }
+        me.settle();
+        drop_own_events(root);
+        seen.lock().unwrap().push(i);
+    });
+    assert_eq!(*seen.lock().unwrap(), [39, 59]);
+}
+
 #[test]
 fn 記録を見る一覧の道が全件同じ() {
     run("日8_画面_一覧.json");
@@ -281,12 +350,26 @@ fn went_on(l: &J) -> bool {
     s(&l[2]).ends_with("(無いものとして続行)")
 }
 
+/// 共有へ書く要求の前に、ほかの出来事を起こす
+type Before<'a> = &'a dyn Fn(usize, &Ask, &Nippou, &Path);
+
 fn run(name: &str) {
+    run_with(name, None, &|_, _, _, _| {});
+}
+
+fn setup(root: &Path) -> Setup {
+    Setup {
+        dir: repo().join("tools/nippou"), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
+        default_shared: String::new(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
+    }
+}
+
+fn run_with(name: &str, only: Option<usize>, first: Before) {
     // 環境変数と、プログラムに1つの覚え(VC計算マスタの中身など)を使うので、1本ずつ
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (g, mut d) = (golden(name), Diff::default());
-    for (n, scene) in list(&g["場面"]).iter().enumerate() {
+    for (n, scene) in list(&g["場面"]).iter().enumerate().filter(|(n, _)| only.is_none_or(|o| o == *n)) {
         let temp = Temp::new("biz_screens");
         let root = &temp.0;
         let home = root.join("家");
@@ -314,12 +397,8 @@ fn run(name: &str) {
         }
         let now = Arc::new(Mutex::new(Now::default()));
         let (says, scripts) = (Arc::new(Mutex::new(Vec::<J>::new())), Arc::new(Mutex::new(Vec::<String>::new())));
-        let setup = Setup {
-            dir: repo().join("tools/nippou"), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
-            default_shared: String::new(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
-        };
         let (at, (answers, kept)) = (now.clone(), (says.clone(), scripts.clone()));
-        let me = Nippou::ready_at(setup, Box::new(move || *at.lock().unwrap()), Box::new(move |script, _| {
+        let me = Nippou::ready_at(setup(root), Box::new(move || *at.lock().unwrap()), Box::new(move |script, _| {
             let (says, mut scripts) = (answers.lock().unwrap(), kept.lock().unwrap());
             scripts.push(std::fs::read_to_string(script).unwrap().replace("\r\n", "\n"));
             Ok(Done { stdout: s(&says[(scripts.len() - 1) % says.len()]).into(), ..Done::default() })
@@ -371,6 +450,7 @@ fn run(name: &str) {
             }
             let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), here("", &alltools_biz::pyjson::py_str(v), root))).collect();
             let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(|| x.get("parts").map_or_else(Vec::new, form), |b| ids.iter().fold(here(".json", &b.to_string(), root), |t, (ours, theirs)| t.replace(theirs, ours)).into_bytes()) };
+            first(i, &ask, &me, root);
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sink = heard.clone();
             let a = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text]))), || me.answer(&ask));

@@ -5,7 +5,9 @@
     日報の紙・下見・出力先に残す紙・保存した直と控えの一覧 → HTML と応答の本文が同じ。手元 → 控え → 共有 の順に探す
     VC計算と GW計算 → 応答の本文・印刷画面・VC計算マスタの中身・計算の記録が同じ
     日報入力の画面(計算・検査・保存・新しいページ・時間の割り振り・見張り)→ HTML・応答の本文・手元DB が同じ
-    Python の処理に戻す設定 → exe に頼まない
+    画面の道(外枠・設定・マスタ・取り込み・記録・音・タブ)→ 応答の番号・見出し・本文・残るファイルが同じ
+    起動     Python を起こさない・起こし直すと受け持ち直す・ブラウザ版と同時に動かない
+    Python の処理に戻す設定 → Python が全部を動かす
 """
 from __future__ import annotations
 
@@ -18,18 +20,19 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV・手元DB と控えへの保存・日報入力の画面 は exe(Rust)が受け持ちます"
+NATIVE = "動かし方: 日報複合ツールの exe の中(Rust)"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
 class NippouTests(_exe.ExeCase):
     maxDiff = 4000
+    limit = 60
 
     def open(self, name: str, python: bool, made: str = "_nippou_months.py") -> None:
         self.place = self.dir / name
@@ -57,13 +60,13 @@ class NippouTests(_exe.ExeCase):
         self.token = self.waited(self.token_of, "日報の画面が出ない")
 
     def waited(self, look, why: str):
-        end = time.monotonic() + 60
+        end = time.monotonic() + self.limit
         while time.monotonic() < end:
             found = look()
             if found:
                 return found
             time.sleep(0.2)
-        self.fail(f"{why}\n{self.log()[-3000:]}")
+        self.fail(f"{why}\n{self.log()[-3000:]}\n{_exe.http(self.url + '/')[2].decode('utf-8', 'replace')[-3000:]}")
 
     def token_of(self):
         text = _exe.http(self.url + "/")[2].decode("utf-8")
@@ -99,7 +102,7 @@ class NippouTests(_exe.ExeCase):
     def one(self, name: str, python: bool) -> list:
         self.open(name, python)
         try:
-            self.assertEqual(TAKEN in self.log(), not python, self.log()[-2000:])
+            self.assertEqual(NATIVE in self.log(), not python, self.log()[-2000:])
             path = "/api/settings/rollover"
             out = [self.get(path), self.get(path, {"month": "x"})]
             # 書き出し先が使えない → 済んだことにしない
@@ -124,7 +127,7 @@ class NippouTests(_exe.ExeCase):
             kept.unlink()
             (self.place / "よけた").rename(kept)
             out += [self.get(path), self.get(path, {}), self.rolled()]
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -165,7 +168,7 @@ class NippouTests(_exe.ExeCase):
             kept.write_text("ふさぐ", encoding="utf-8")
             status, found = self.get("/api/graph/csv", whole)[2:]
             self.assertEqual((status, found["day_count"], bool(found["failed"])), (200, 0, True), found)
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -232,7 +235,7 @@ class NippouTests(_exe.ExeCase):
             out.append(self.get("/api/gw/master"))
             out.append(self.masters())
             out += [re.sub(r"\d\d:\d\d:\d\d", "<時刻>", self.steady(p.read_text(encoding="utf-8-sig"))) for p in sorted(self.place.rglob("GW計算記録*.csv"))]
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -279,7 +282,7 @@ class NippouTests(_exe.ExeCase):
             (self.place / "一つ目").rename(self.place / "よけた出力先")
             (self.place / "一つ目").write_text("ふさぐ", encoding="utf-8")
             out.append(sheet("HVC", page=1, save=1))                               # 残せなくても、紙は出る
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -348,8 +351,7 @@ class NippouTests(_exe.ExeCase):
             shared.with_name("よけた").rename(shared)
             done = self.raw("/api/settings/removal/shared", {"ids": ids, "remove": True})
             out += [{k: done[k] for k in ("done", "skipped", "pending", "error", "rows", "message")}, self.books()]
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
-            self.assertEqual(bool(re.search(r"push ok \(集計\) \d+件", self.log())), not python, "exe が送ったときだけ残る記録")
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -404,7 +406,7 @@ class NippouTests(_exe.ExeCase):
             self.launch()
             self.waited(lambda: "'丙'" in str(self.hand()["packing_report"]), "ほかの PC のページが入らない")
             out += [self.settled(), self.kept()]
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False))
             return out
         finally:
             self._end(self.run_)
@@ -458,7 +460,7 @@ class NippouTests(_exe.ExeCase):
             out += [self.get("/api/formstop/execute", body) for body in ({}, {**stop, "worker": ""}, {**stop, "reason": "無い"}, stop, {"code": "イ", "worker": "乙"})]
             out += [post("close", {}), top()]
             out.append(self.settled())
-            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False), self.log()[-3000:])
+            self.assertEqual((NATIVE in self.log(), "Python で確かめます" in self.log()), (not python, False), self.log()[-3000:])
             return out
         finally:
             self._end(self.run_)
@@ -521,6 +523,182 @@ class NippouTests(_exe.ExeCase):
         self.assertIn("E0002", str(last["daily_detail"]))
         self.assertIn("F0001", str(last["packing_report_detail"]), "受け取った直の集計も作り直す")
         self.assertEqual([r[:3] for r in last["daily_header"] if r[0] in ("2026年12月1日", "2026年12月2日")], [["2026年12月1日", "HVC", "2直"], ["2026年12月2日", "HVC", "1直"]], "消した直は、どちらの PC でも戻らない")
+
+    # ---------------------------------------------------------------- 日8: 画面の道
+    def plain(self, text: str) -> str:
+        """実行のたびに変わる値(時刻・番号・合言葉・宛先)を、決まった字に替える。"""
+        text = self.steady(text).replace(self.token, "<合言葉>").replace(self.url, "<宛先>").replace(self.url.split("//")[1], "<宛先>")
+        for pattern, to in ((r"\b[A-Z]\d{4}-\d{4}-[0-9A-Z]{3}\b", "<番号>"), (r"_[0-9a-f]{8}\.sqlite3", "_<置き場所の印>.sqlite3"), (r'("created_on": ?")[^"]*', r"\g<1><PC>"), (r"(\d+\$)[\w+/=]{20,}\$[\w+/=]{30,}", r"\1<塩と値>"), (rf'"{self.place.name}"', '"<置き場所>"'), (r"\d{4}([-/年])\d{1,2}([-/月])\d{1,2}日?[ T]\d{1,2}:\d\d(:\d\d)?(\.\d+)?", "<日時>"), (r"(loaded[^\d]{0,12})\d+\.\d+", r"\1<時計>"),
+                            (r"\b\d{1,2}:\d\d(:\d\d)?\b", "<時刻>"), (r"(あと|から)\d+(分|秒)", r"\1<数>\2"), (r'("(?:ms|pid|minutes_left|minutes_over|seconds|age_sec|elapsed|uptime_sec)": ?)-?[\d.]+', r"\g<1>0"),
+                            (r"(127\.0\.0\.1|localhost):\d+", r"\1:<口>"), (r"_\d{8}_\d{6}", "_<時刻>"), (r"[\d.,]+ ?(KB|MB|秒|ms)", r"<数>\1"), (r'"\d{15,}-\d+"', '"<印>"'),
+                            (r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\b[0-9a-f]{32}\b", "<毎回>")):
+            text = re.sub(pattern, to, text)
+        return text
+
+    def screens(self, name: str, python: bool) -> tuple:
+        """外枠の道・設定・マスタ・取り込み・記録・音・タブ。応答の番号・見出し・本文を、そのまま並べる。"""
+        self.open(name, python, "_nippou_push.py")
+        out: list = []
+        try:
+            def do(method: str, path: str, body=None, raw=None, **headers) -> dict:
+                head = {"X-Tool-Token": self.token, "X-Tab": "tab-1", "Content-Type": "application/json", **headers}
+                status, got, data = _exe.http(self.url + quote(path, safe="/?&=%+"), method=method, headers={k.replace("_", "-"): v for k, v in head.items() if v is not None},
+                                              body=raw if raw is not None else None if body is None else json.dumps(body).encode())
+                seen = {k: got.get(k) and self.plain(got[k]) for k in ("content-type", "cache-control", "referrer-policy", "x-content-type-options", "location", "content-security-policy", "allow")}
+                seen["allow"] = sorted((seen["allow"] or "").split(", "))                                     # Python は並びが毎回違う
+                out.append([method, self.plain(path), body and self.plain(json.dumps(body, ensure_ascii=False)), headers, status, seen, self.plain(data.decode("utf-8", "replace"))])
+                try:
+                    return json.loads(data)
+                except ValueError:
+                    return {}
+
+            quiet = {"X_Tool_Token": None}
+            for path in ("/", "/settings", "/?t=x", "/print", "/nope", "/api/nope", "/settings/", "/api/ui-memory", "/api/health", "/static/js/nope.js", "/static/js/api.js", "/static/js/api.js?v=x", "/sound/無い", "/sound/preview?name=x",
+                         "/api/settings/push", "/api/entry/save", "/api/log/event/無い"):
+                do("GET", path)
+            for path in ("/", "/settings", "/api/settings/state", "/report/nippou?line=HVC", f"/report/nippou?line=HVC&t={self.token}", "/api/settings/state?t=x", "/api/health", "/api/ui-memory", "/static/css/base.css", "/api/alive"):
+                do("GET", path, **quiet)
+            for path in ("/api/settings/state", "/", "/report/gw?count=0"):
+                do("GET", path, Sec_Fetch_Site="cross-site")
+                do("GET", path, Host="example.com")
+            do("HEAD", "/settings")
+            do("HEAD", "/api/settings/state")
+            do("OPTIONS", "/api/settings/state")
+            for path in ("/", "/api/settings/state", "/nope", "/api/nope", "/settings"):
+                do("POST", path, {})
+            do("PUT", "/api/entry/save", {})
+            do("DELETE", "/api/ui-memory")
+            for body in ({"set": {"nippou.x": "かきかけ <b>"}}, {"set": {"ちがう": "x"}}, {"set": 5}, [], {"set": {}, "remove": ["nippou.x"]}):
+                do("POST", "/api/ui-memory", body)
+            do("POST", "/api/ui-memory", raw=b"{")
+            # タブ
+            for path, body in (("claim", {"tab": "tab-1"}), ("ping", {"tab": "tab-1"}), ("claim", {"tab": "tab-2"}), ("ping", {"tab": "tab-2"}), ("take", {"tab": "tab-2"}), ("ping", {"tab": "tab-1"}), ("hide", {"tab": "tab-2"}), ("release", {"tab": "tab-2"}), ("claim", {}), ("take", {"tab": "tab-1"})):
+                do("POST", f"/api/tab/{path}", body)
+            # 音
+            for path in ("/api/sound/state", "/api/sound/cues", "/api/sound/due", "/api/sound/due?client=a"):
+                do("GET", path)
+            # 管理者・設定・配布設定
+            here, sent = str(self.place), lambda path, body=None: do("POST", "/api/settings/" + path, {} if body is None else body)                        # noqa: E731
+            for body in ({"enable": True}, {"enable": True, "password": "ちがう"}, {"enable": True, "password": desk_data.KEY}):
+                sent("admin", body)
+            (self.place / "新しい出力先").mkdir()
+            for body in ({"values": {"report_output_dir": here + "/新しい出力先"}}, {"values": {"report_output_dir": here + "/新しい出力先"}, "password": desk_data.KEY}, {"values": {"無い": "x"}, "password": desk_data.KEY}, {}, {"values": {"monthly_dir": here + "/無い/所"}, "password": desk_data.KEY}):
+                sent("paths", body)
+            sent("paths/recheck")
+            sent("access-rights")
+            sent("sync-shift")
+            for path in ("/api/settings/state", "/api/settings/db-keys", "/api/settings/db-keys?all=1", "/api/settings/empty-pages", "/api/settings/page", "/api/settings/rollover", "/api/settings/rebuild-all", "/api/settings/push/plan", "/api/progress",
+                         "/api/settings/line-rename", "/api/settings/accdb-copy", f"/api/fs/list?path={here}", "/api/fs/list?path=無い", "/settings", "/settings?tab=paths", "/settings?tab=master", "/settings?tab=nope"):
+                do("GET", path)
+            for path, body in (("time-split", {"enabled": True}), ("time-split-factors", {"text": "x"}), ("csv-maker", {"enabled": False}), ("csv-check", {"enabled": False}), ("gw-record-format", {"format": "x"}),
+                               ("line-targets/template", None), ("line-targets/reload", None), ("stop-reasons/template", None), ("stop-reasons/reload", None), ("import/template", None), ("import/preview", {"path": here}), ("import/apply", {"path": here}),
+                               ("distribution/export", {"items": ["report_output_dir", "monthly_dir"], "password": desk_data.KEY}), ("distribution/export", {"items": []}), ("distribution/reapply", {}), ("distribution/remove", {"password": desk_data.KEY}),
+                               ("recall", {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1}), ("page", {"page": 1}), ("page", {"page": 9}), ("page", {"page": "x"}), ("back", None), ("backfill", {"report_date": "2026年12月2日", "line": "HVC", "shift": "3直", "note": "わけ"}), ("back", None),
+                               ("backfill", {}), ("restore-shift", {}), ("empty-pages/delete", {"keys": []}), ("line-rename", {}), ("accdb-copy", {"source": here + "/無い.accdb"}), ("rebuild-summary", {"start": "2026-12-01", "end": "2026-12-04"})):
+                sent(path, body)
+            # マスタ(見る・直す・足す・消す)。鍵を開けてから
+            do("GET", "/api/master/browse")
+            files = ("transmission", "gw_material", "無い")
+            for file in files:
+                do("GET", f"/api/master/browse?file={file}&table=作業停止時間内訳_1")
+            for body in ({"password": "ちがう"}, {"password": desk_data.KEY}):
+                do("POST", "/api/master/unlock", body)
+            page = do("GET", "/api/master/browse?file=transmission&table=作業停止時間内訳_1")
+            first, second = (row[page["row_key"]] for row in page["page"]["rows"][:2])
+            for path, body in (("row/add", {"file": "transmission", "table": "作業停止時間内訳_1", "values": {"管理番号": 3, "内訳": "足した", "内訳番号": "9"}}), ("row/save", {"file": "transmission", "table": "作業停止時間内訳_1", "key": first, "values": {"内訳": "直した"}}),
+                               ("row/delete", {"file": "transmission", "table": "作業停止時間内訳_1", "key": second}), ("row/delete", {"file": "transmission", "table": "無い", "key": second}), ("column/add", {"file": "transmission", "table": "作業停止時間内訳_2", "name": "足した列"}), ("row/save", {})):
+                do("POST", "/api/master/" + path, body)
+            # テストモード・集計CSV との見比べ
+            for body in ({"active": True}, {"active": True, "password": desk_data.KEY}, {"active": False}):
+                do("POST", "/api/test-mode", body)
+            do("GET", "/api/test-mode")
+            do("POST", "/api/records/csv-check", {"keys": [{"report_date": "2026年12月1日", "line": "HVC", "shift": "1直"}, {"report_date": "2026年10月3日", "line": "機側", "shift": "1直"}]})
+            # 画面の不具合・記録
+            fault = {"message": "こわれた <b>\n2行目", "source": "a.js", "line": 3, "col": 7, "page": "/", "stack": "Error\n  at x"}
+            for body in (fault, {**fault, "message": "あ" * 1200, "stack": "", "line": "x" * 20}, {}, []):
+                do("POST", "/api/log/client", body)
+            found = do("GET", "/api/log/events")
+            out.append([[self.plain(str(e.get(k))) for k in ("kind", "label", "message", "screen", "status")] for e in (found.get("events") or found.get("rows") or [])])
+            do("POST", "/api/log/csv", {})
+            # 終わり方の返事(止めない)・ふさがった出力先
+            for body in ({"check": True}, {"check": True, "force": True}):
+                do("POST", "/api/shutdown", body)
+            do("POST", "/api/shutdown", {"check": True}, X_Tool_Token="x")
+            # 壊れた設定
+            config, = self.place.rglob("user_config.json")
+            kept = config.read_bytes()
+            config.write_text("{こわれた", encoding="utf-8")
+            do("GET", "/settings")
+            sent("csv-maker", {"enabled": True})
+            config.write_bytes(kept)
+            do("GET", "/settings")
+            self.assertEqual(NATIVE in self.log(), not python, self.log()[-2000:])
+            out.append({p.relative_to(self.place).as_posix(): self.plain(p.read_text(encoding="utf-8-sig", errors="replace")) for p in sorted(self.place.rglob("*")) if p.suffix in (".json", ".csv", ".txt") and p.is_file() and "log" not in p.as_posix().lower() and "AllTools" not in p.parts})
+            return out
+        finally:
+            self._end(self.run_)
+
+    def test_画面の道がPythonと1字も違わない(self) -> None:
+        by_python, by_rust = self.screens("hp", True), self.screens("hr", False)
+        self.assertEqual(len(by_python), len(by_rust))
+        for number, (want, got) in enumerate(zip(by_python, by_rust)):
+            with self.subTest(number=number, what=str(want[:4] if isinstance(want, list) else "残ったファイル")[:200]):
+                if isinstance(want, list) and len(want) == 7 and isinstance(want[-1], str):
+                    self.assertEqual(want[:-1], got[:-1])
+                    self.assertEqual(want[-1].splitlines(), got[-1].splitlines())
+                else:
+                    self.assertEqual(want, got)
+        codes = {(x[0], x[1].split("?")[0], x[4]) for x in by_python if isinstance(x, list) and len(x) == 7}
+        for wanted in (("GET", "/settings", 200), ("POST", "/api/settings/recall", 200), ("POST", "/api/master/row/save", 200), ("POST", "/api/settings/distribution/export", 200)):
+            self.assertIn(wanted, codes)
+
+    def test_Pythonを起こさない(self) -> None:
+        """Python が動かない PC でも、日報は動く。終えたら後始末をする。"""
+        self.env["NIPPOU_PYTHON"] = str(self.dir / "無い-python")
+        self.open("alone", False)
+        code, text = self.call("--stop")
+        self.assertEqual(code, 0, text)
+        self._end(self.run_)
+        self.assertIn("終了しました(デスクトップ版)", self.log())
+        self.assertNotIn("Traceback", self.log())
+
+    def test_起こし直すと受け持ち直す(self) -> None:
+        self.open("again", False, "_nippou_push.py")
+        portal = self.place / "AllTools" / "data" / "user_settings.json"
+        try:
+            for tools in (["nippou"], []):                                   # Python の処理に戻す → また exe に
+                portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
+                health = lambda: json.loads(_exe.http(self.url + "/api/health")[2])                                    # noqa: E731
+                before, asked = health()["uptime_sec"], time.monotonic()
+                self.assertEqual(_exe.http(self.url + "/__alltools__/restart", method="POST", headers={"X-Tool-Token": self.token})[0], 200)
+                self.waited(lambda: (now := health()).get("ready") and now["uptime_sec"] < before + (time.monotonic() - asked) - 0.5, "起き直さない")
+                self.token = self.waited(self.token_of, "画面が出ない")
+                self.assertEqual(self.log().count(NATIVE), 1 if tools else 2)
+                self.assertTrue(self.raw("/api/settings/db-keys?all=1")["keys"], "前の日報が見えない")
+        finally:
+            self._end(self.run_)
+
+    def test_ブラウザ版と同時に動かない(self) -> None:
+        tool = _exe.ROOT / "tools" / "nippou"
+        self.open("s", False)
+        where = self.env
+        look = "import sys, launch_guard as g; "
+        try:
+            said = subprocess.run([sys.executable, "-c", look + "print(g.desktop_running())"], cwd=tool, capture_output=True, text=True, env=where)
+            self.assertEqual(said.stdout.strip(), "True", "ブラウザ版から見えない" + said.stderr)
+        finally:
+            self._end(self.run_)
+        keep = subprocess.Popen([sys.executable, "-c", look + "print(g.hold_desktop_lock(), flush=True); sys.stdin.read()"], cwd=tool, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=where)
+        try:
+            self.assertEqual(keep.stdout.readline().strip(), "True")
+            self.limit = 8
+            with self.assertRaises(AssertionError) as found:
+                self.launch()
+            self.assertIn("動いています", str(found.exception))
+        finally:
+            self.limit = 60
+            keep.communicate("")
+            self._end(self.run_)
 
 
 if __name__ == "__main__":

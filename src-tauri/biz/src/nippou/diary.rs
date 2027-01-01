@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{Local as Clock, NaiveDateTime};
@@ -34,6 +34,28 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn terminal() -> String {
     let named = std::env::var("COMPUTERNAME").ok().filter(|t| !t.is_empty()).unwrap_or_else(pyos::host_name);
     if named.is_empty() { "この端末".into() } else { named }
+}
+
+/// 警告の文の形。名前や数だけ違う文は、同じ警告とみなす(Python は、差し込む前の文で見分けていた)
+fn shape(text: &str) -> String {
+    static SHAPES: LazyLock<Vec<&str>> = LazyLock::new(|| include_str!("log_shapes.txt").lines().filter(|l| !l.starts_with('#')).collect());
+    let text = text.split('\n').next().unwrap_or(text);
+    let same = |form: &&&str| {
+        let Some((front, last)) = form.rsplit_once("%s") else { return *form == &text };
+        let mut parts = front.split("%s");
+        let Some(mut left) = text.strip_prefix(parts.next().unwrap_or("")) else { return false };
+        for part in parts {
+            match left.split_once(part) {
+                Some((_, after)) => left = after,
+                None => return false,
+            }
+        }
+        left.ends_with(last)
+    };
+    match SHAPES.iter().filter(same).max_by_key(|form| form.replace("%s", "").len()) {
+        Some(form) => form.to_string(),
+        None => text.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect(),
+    }
 }
 
 fn usable(dir: &Path, mark: &str) -> std::io::Result<()> {
@@ -224,8 +246,7 @@ impl Diary {
         if level < Level::Warning || name.starts_with("nippou.launch") {
             return;
         }
-        // 数だけ違う文は、同じ警告とみなす
-        let shape: String = text.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+        let shape = shape(text);
         let skipped = {
             let (mut all, now) = (held(&self.repeats), Instant::now());
             let key = (level, name.to_string(), shape);
@@ -255,5 +276,18 @@ impl Diary {
     pub fn sink(self: &Arc<Self>, asked: Record) -> log::Local {
         let me = self.clone();
         Arc::new(move |name, level, text| me.put(name, level, &asked, text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shape;
+
+    #[test]
+    fn 差し込んだ所だけ違う警告は同じ形() {
+        assert_eq!(shape("別オリジンからの要求を拒否: cross-site /a"), shape("別オリジンからの要求を拒否: same-site /report/gw"));
+        assert_eq!(shape("sqlite3 の取り込みに失敗しました table=甲: 無い"), shape("sqlite3 の取り込みに失敗しました table=乙: 読めない\nわけ"));
+        assert_ne!(shape("sqlite3 の取り込みに失敗しました table=甲: 無い"), shape("sqlite3 への反映に失敗しました keys=甲: 無い"));
+        assert_ne!(shape("ほかのこと 甲"), shape("ほかのこと 乙"));
     }
 }

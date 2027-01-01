@@ -8,6 +8,7 @@ use alltools_biz::calendar::desk::Calendar;
 use alltools_biz::inspection::desk::Inspection;
 use alltools_biz::kanban::front::Kanban;
 use alltools_biz::native::{Inside, Setup};
+use alltools_biz::nippou::front::Nippou;
 use alltools_biz::home;
 
 use crate::bridge::{Bridge, Maker};
@@ -53,6 +54,7 @@ pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo:
         "calendar" => |s| Calendar::new(s),
         "kanban" => |s| Kanban::new(s),
         "inspection" => |s| Inspection::new(s),
+        "nippou" => |s| Nippou::new(s),
         _ => return,
     };
     let (root, id, dir, view) = (root.to_path_buf(), tool.id.clone(), tool.dir.components().collect::<PathBuf>(), view.to_string());

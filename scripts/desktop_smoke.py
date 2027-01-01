@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
 TABS = {"nippou": "日報", "kanban": "看板", "calendar": "カレンダー", "inspection": "点検表"}
 #: まだ Python で動くツール(ほかは exe の中だけで動く。docs/Rust移行台帳.md)
-BY_PYTHON = ["nippou"]
+BY_PYTHON = []
 
 
 def process_pairs() -> list[tuple[int, int]]:

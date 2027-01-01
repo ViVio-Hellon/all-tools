@@ -237,9 +237,13 @@ impl Nippou {
         a.set("X-Content-Type-Options", "nosniff");
         a.set("Content-Security-Policy", FRAME);
         a.set("Referrer-Policy", "no-referrer");
-        a.set("Cache-Control", "no-store");
-        a.set("Pragma", "no-cache");
-        a.set("Expires", "0");
+        if ask.path.starts_with("/static/") {
+            a.set("Cache-Control", "no-cache"); // 無いファイルの返事(あるファイルは外枠が返す)
+        } else {
+            a.set("Cache-Control", "no-store");
+            a.set("Pragma", "no-cache");
+            a.set("Expires", "0");
+        }
         if ask.method == "HEAD" {
             a.body.clear();
         }
