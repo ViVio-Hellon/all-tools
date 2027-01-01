@@ -21,7 +21,7 @@ use super::running::Running;
 use super::shared_reports::table_name;
 use super::store::{columns, shift_text, tuple, why, Done, Key, PageKey, Store};
 use super::summary::from_chrono;
-use super::{backup, daily, work};
+use super::{backup, close, daily, work};
 use crate::access_bridge::{self, cscript, NotRun};
 use crate::connection::{connect_readonly, file_state};
 use crate::line_names::DEFINITIONS;
@@ -200,11 +200,24 @@ pub struct Desk {
     flushing: Mutex<()>,
     /// 集計CSV を書くのは、1つずつ
     csv: Mutex<()>,
+    pub(super) seen: Mutex<close::Seen>,
 }
 
 /// 控え・速報の、ラインの名前
-fn safe_line(line: &str) -> String {
+pub(super) fn safe_line(line: &str) -> String {
     table_name("{line}", line)
+}
+
+/// 書いてから名前を替える(途中で切れても、前の中身が残る)
+pub(super) fn put_text(path: &Path, text: &str) -> Result<(), String> {
+    let mut tmp = path.to_path_buf().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if let Some(folder) = path.parent() {
+        pyos::make_dirs(folder)?;
+    }
+    std::fs::write(&tmp, pyos::os_text(text)).map_err(|e| pyos::open_text(&e, &tmp))?;
+    std::fs::rename(&tmp, path).map_err(|e| pyos::error_text(&e, path))
 }
 
 fn sorted(keys: impl IntoIterator<Item = Key>) -> Vec<Key> {
@@ -213,7 +226,7 @@ fn sorted(keys: impl IntoIterator<Item = Key>) -> Vec<Key> {
 
 impl Desk {
     pub fn new(conf: Arc<Conf>, copier: Arc<Copier>, pc: &str, hooks: Hooks) -> Self {
-        Self { conf, copier, masters: Masters::default(), pc: pc.into(), running: Running::default(), jobs: Jobs::default(), execute: Box::new(cscript), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()) }
+        Self { conf, copier, masters: Masters::default(), pc: pc.into(), running: Running::default(), jobs: Jobs::default(), execute: Box::new(cscript), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()), seen: Mutex::default() }
     }
     pub fn now(&self) -> Now {
         (self.hooks.now)()
@@ -269,18 +282,21 @@ impl Desk {
         json!({"stops": labels, "problem": problem, "workers": rules.workers, "teams": rules.teams, "roster": rules.roster})
     }
     fn refresh_with(&self, key: &Key, fill: &J) -> Done<bool> {
-        let made = self.hand("refresh", json!({"keys": [key], "fill": fill}))?;
+        let made = self.make_report(key, fill)?;
         if let Err(e) = self.flash(key) {
             log::error(FLASH, &format!("ライン速報で予期しないエラー {}/{}/{}\n{e}", key.0, key.1, key.2));
         }
-        Ok(made[0] == true)
+        Ok(made)
+    }
+    fn make_report(&self, key: &Key, fill: &J) -> Done<bool> {
+        Ok(self.hand("refresh", json!({"keys": [key], "fill": fill}))?[0] == true)
     }
     /// 1直の集計を作り直して、ライン速報も書く
     pub fn refresh_shift(&self, key: &Key) -> Done<bool> {
         self.refresh_with(key, &self.fill_rules())
     }
     /// 日報のある直を、日付 → 直 の順に
-    fn shifts_between(&self, store: &Store, start: NaiveDate, end: NaiveDate, line: Option<&str>) -> Done<Vec<Key>> {
+    pub(super) fn shifts_between(&self, store: &Store, start: NaiveDate, end: NaiveDate, line: Option<&str>) -> Done<Vec<Key>> {
         let mut found = match line {
             Some(line) => store.saved_shifts(from_chrono(start), from_chrono(end), line)?,
             None => store.all_saved_shifts(from_chrono(start), from_chrono(end))?,
@@ -299,13 +315,16 @@ impl Desk {
     }
     /// 無い集計・前の版の分け方で作った集計だけを作る。作った数
     pub fn fill_missing(&self, start: NaiveDate, end: NaiveDate, line: Option<&str>) -> Done<usize> {
+        self.fill_with(start, end, line, |k, fill| self.refresh_with(k, fill))
+    }
+    fn fill_with(&self, start: NaiveDate, end: NaiveDate, line: Option<&str>, make: impl Fn(&Key, &J) -> Done<bool>) -> Done<usize> {
         let store = self.store()?;
         let lacking = store.lacking_shifts(self.shifts_between(&store, start, end, line)?)?;
         if lacking.is_empty() {
             return Ok(0);
         }
         let fill = self.fill_rules();
-        lacking.iter().try_for_each(|k| self.refresh_with(k, &fill).map(|_| ()))?;
+        lacking.iter().try_for_each(|k| make(k, &fill).map(|_| ()))?;
         Ok(lacking.len())
     }
 
@@ -321,7 +340,8 @@ impl Desk {
         if old.is_some_and(|old| day < old) {
             return Ok(());
         }
-        self.fill_missing(day, day, Some(line))?;
+        // 全部のページを集計から除いた直は、作っても集計が残らない。速報も書くと、いつまでも終わらない
+        self.fill_with(day, day, Some(line), |k, fill| self.make_report(k, fill))?;
         let mut shifts = serde_json::Map::new();
         for (_, one) in self.store()?.reports_between(from_chrono(day), from_chrono(day), line)? {
             let was = shifts.get(&one.shift).and_then(J::as_f64).unwrap_or(0.0);
@@ -332,11 +352,7 @@ impl Desk {
         let goal = self.masters.targets(&self.conf, &self.copier).of(line);
         let body = json!({"line": line, "date": day.to_string(), "date_label": date, "shift": shift, "shift_count": shifts.get(shift).cloned().unwrap_or(json!(0.0)), "shifts": shifts, "day_total": if shifts_empty { json!(0) } else { json!(total) },
             "target": goal, "diff": goal.map(|g| round(total - g, 1)), "updated_at": iso(self.now().at)});
-        let mut tmp = path.clone().into_os_string();
-        tmp.push(".tmp");
-        let (tmp, text) = (PathBuf::from(tmp), pyos::os_text(&pyjson::dumps_indent(&body, 1)));
-        let done = pyos::make_dirs(&folder).and_then(|()| std::fs::write(&tmp, text).map_err(|e| pyos::open_text(&e, &tmp))).and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| pyos::error_text(&e, &path)));
-        if let Err(e) = done {
+        if let Err(e) = put_text(&path, &pyjson::dumps_indent(&body, 1)) {
             log::warn(FLASH, &format!("ライン速報を書けませんでした(保存は済んでいます) {}: {e}", path.display()));
         }
         Ok(())

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
@@ -38,6 +39,9 @@ from typing import Optional
 from ..logging_setup import get_logger
 
 log = get_logger("services.flash_report")
+
+#: いま速報を書いている途中か。数えるために足りない集計を作ると、そこからまた呼ばれる
+_busy = threading.local()
 
 _DATE = re.compile(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})")
 
@@ -117,8 +121,18 @@ def write(repo, work_date: str, line: str, shift: str) -> Optional[Path]:
 
 
 def write_quietly(repo, work_date: str, line: str, shift: str) -> None:
-    """`write` を、何が起きても保存を止めずに呼ぶ。"""
+    """`write` を、何が起きても保存を止めずに呼ぶ。
+
+    **書いている途中にまた呼ばれたら、何もしない。** 数える前に「まだ集計の無い直」を作り、そこからまた
+    呼ばれる。全部のページが集計から除く人の直は、作っても集計が残らないので、同じ日に2つあると
+    いつまでも終わらなかった。中身は同じ日の同じファイルで、外側がこのあと書く。
+    """
+    if getattr(_busy, "on", False):
+        return
+    _busy.on = True
     try:
         write(repo, work_date, line, shift)
     except Exception:                                 # noqa: BLE001 - 速報で保存を止めない
         log.exception("ライン速報で予期しないエラー %s/%s/%s", work_date, line, shift)
+    finally:
+        _busy.on = False

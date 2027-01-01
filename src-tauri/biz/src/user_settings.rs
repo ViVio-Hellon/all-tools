@@ -71,6 +71,9 @@ impl Settings {
     pub fn new(path: &Path) -> Self {
         Self { path: path.into(), one: Mutex::new(()) }
     }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     /// 無ければ空。中身が壊れていれば空。**読めなければ理由**
     pub fn load_checked(&self) -> Result<Values, String> {

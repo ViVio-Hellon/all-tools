@@ -9,6 +9,7 @@ use super::entry::clock::{date_text, Clock};
 use super::entry::screen::Recall;
 use super::rights::Rights;
 use super::shift::ShiftRow;
+use super::store::Key;
 use crate::line_names::{upgrade, LINE_NAMES, NUMBERS};
 
 const MARU: &str = "中板";
@@ -120,6 +121,19 @@ impl Work {
             Some(day) => clock.pinned(day, &a.shift),
             None => clock,
         }
+    }
+
+    /// いま打つ直。呼び出した直 → 固定した直 → 時計の直
+    pub fn current_key(&self, rows: &[ShiftRow], now: NaiveDateTime) -> Key {
+        let (r, a) = (&self.recall, &self.anchor);
+        if r.active {
+            return (r.date.clone(), r.line.clone(), r.shift.clone());
+        }
+        if a.filled() && a.line == self.line {
+            return (a.date.clone(), a.line.clone(), a.shift.clone());
+        }
+        let (clock, day) = (self.clock(rows), self.day_shift());
+        (date_text(clock.today(now, day)), self.line.clone(), clock.now(now, day))
     }
 
     /// 入力画面の要求に渡す形

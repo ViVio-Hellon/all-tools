@@ -4,6 +4,7 @@
 
 mod agg;
 mod backup;
+pub mod close;
 mod code99;
 pub mod conf;
 mod daily;

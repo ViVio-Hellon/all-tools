@@ -11,10 +11,14 @@ use alltools_biz::access_bridge::Done;
 use alltools_biz::log;
 use alltools_biz::nippou::conf::Conf;
 use alltools_biz::nippou::desk::{Copies, Desk, Hooks, Moved, Now};
+use alltools_biz::nippou::entry::around::Anchor;
 use alltools_biz::nippou::entry::checks;
+use alltools_biz::nippou::entry::screen::Recall;
 use alltools_biz::nippou::progress::Step;
+use alltools_biz::nippou::rights::Rights;
 use alltools_biz::nippou::send::roll_lines;
 use alltools_biz::nippou::store::{raw, Key, PageKey, Store};
+use alltools_biz::nippou::work::Work;
 use alltools_biz::source_db::Copier;
 use base64::Engine;
 use common::*;
@@ -84,6 +88,9 @@ fn placed_files(root: &Path) -> BTreeMap<String, J> {
         out.insert(k.clone(), J::Null);
     }
     out.retain(|k, _| !k.ends_with(".sqlite3") && !k.ends_with("-journal"));
+    for name in [1, 2].map(|i| format!("PC{i}/runtime/overdue_errors.json")).into_iter().filter(|n| root.join(n).exists()) {
+        out.insert(name, J::Null);
+    }
     for (k, v) in &mut out {
         if k.ends_with(".json") {
             *v = placed(&json!(String::from_utf8_lossy(&std::fs::read(root.join(k)).unwrap())), root);
@@ -125,7 +132,7 @@ fn act(desk: &Desk, root: &Path, backups: &BTreeMap<&str, PathBuf>, x: &J) -> J 
             desk.note_editing(&page_key(&x["key"]));
             J::Null
         }
-        "様子" => {
+        "様子" if !x["line"].is_null() => {
             let aside = desk.written_aside().into_iter().map(|(k, at)| json!([k, f(at)]));
             let mut aside: Vec<J> = aside.collect();
             aside.sort_by_key(|v| page_key(&v[0]));
@@ -213,6 +220,36 @@ fn send_act(desk: &Desk, root: &Path, x: &J) -> J {
             }
             J::Null
         }
+        _ => close_act(desk, x),
+    }
+}
+
+/// この操作のときの、画面の状態
+fn work_of(desk: &Desk, v: &J) -> Work {
+    let (a, r, t) = (&v["anchor"], &v["recall"], |v: &J| s(v).to_string());
+    let mut work = Work::from_settings(&desk.conf);
+    (work.line, work.admin) = (t(&v["line"]), v["admin"] == true);
+    work.anchor = Anchor { active: a["active"] == true, date: t(&a["report_date"]), line: t(&a["line"]), shift: t(&a["shift"]), started_at: t(&a["started_at"]) };
+    work.recall = Recall { active: r["active"] == true, date: t(&r["report_date"]), line: t(&r["line"]), shift: t(&r["shift"]), page: r["page"].as_i64().unwrap(), was_current: r["was_current"] == true };
+    work
+}
+
+/// 直の終わりの流れの、1つの操作
+fn close_act(desk: &Desk, x: &J) -> J {
+    let rights = Rights::default();
+    let current = |work: &Work| work.current_key(&Store::open(&desk.conf.sqlite_path()).unwrap().shift_rows().unwrap(), desk.now().at);
+    match s(&x["act"]) {
+        "閉じる" => said(desk.close(&work_of(desk, &x["ctx"]), &rights), |c| json!([c.body, c.pressed, c.queued as i64])),
+        "引き継ぐ" => {
+            let work = work_of(desk, &x["ctx"]);
+            said(desk.take_over(&current(&work), s(&x["worker"]), work.editor(&rights)), |g| g.json())
+        }
+        "止まり" => {
+            let work = work_of(desk, &x["ctx"]);
+            said(desk.gate(&current(&work), work.editor(&rights), x["read_only"] == true), |g| g.json())
+        }
+        "頼む" => said(desk.ask_rebuild(s(&x["span"][0]).parse().unwrap(), s(&x["span"][1]).parse().unwrap(), s(&x["by"])), |g| g),
+        "様子" => said(Ok::<_, String>(desk.rebuild_told()), |g| g),
         other => panic!("{other}"),
     }
 }
@@ -232,6 +269,11 @@ fn 保存のあとの流れが全件同じ() {
 #[test]
 fn 共有へ送る流れが全件同じ() {
     run("日8_送信.json");
+}
+
+#[test]
+fn 直の終わりの流れが全件同じ() {
+    run("日8_締め.json");
 }
 
 fn run(name: &str) {
@@ -294,9 +336,10 @@ fn run(name: &str) {
             let at = || format!("場面{n} {i} PC-{pc} {} {}", s(&x["act"]), json!([x["key"], x["line"], x["shifts"], x["keys"]]));
             d.same(at, &calm(&x["told"]), &calm(&placed(&told, &root.0)));
             let quiet = ["nippou.access_bridge.importer", "nippou.services.agg_exclude"];
-            let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0]))).cloned().collect();
+            // 除いた人の名前を出さないよう、「集計から除きました」は枚数だけにしてある(Python は別の名前で、わけまで残す)
+            let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました")).cloned().collect();
             d.same(|| at() + " 記録", &once(&calm(&x["logs"])), &once(&calm(&placed(&json!(heard), &root.0))));
-            if x["act"] == "送る" {
+            if !x["scripts"].is_null() {
                 d.same(|| at() + " 台本", &x["scripts"], &placed(&json!(*scripts.lock().unwrap()), &root.0));
             }
             for (name, path) in &places {

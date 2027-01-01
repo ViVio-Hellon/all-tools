@@ -38,7 +38,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -5759,11 +5759,11 @@ FLOW_QUIET = ("nippou.access_bridge.importer", "nippou.services.agg_exclude")
 def flow_files(root):
     """出力先・速報・控えに置いた控え書き。中身は印だけ(`GOLDEN_FULL` で中身そのもの)。"""
     full = bool(os.environ.get("GOLDEN_FULL"))
-    found = [p for top in ("出力1", "出力2", "速報", "月") for p in sorted((root / top).rglob("*")) if p.is_file()] + sorted((root / "控え").rglob("*.json"))
+    found = [p for top in ("出力1", "出力2", "速報", "月") for p in sorted((root / top).rglob("*")) if p.is_file()] + sorted((root / "控え").rglob("*.json")) + sorted(root.glob("PC?/runtime/overdue_errors.json"))
     return {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full or p.suffix == ".json" else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
 
 
-def flow_scene(rng, n, many, sending=False):
+def flow_scene(rng, n, many, sending=False, closing=False):
     """保存のあとの流れ。控え・負荷係数・集計・集計CSV・ライン速報・2つ目の出力先・書けなかった日・ほかの端末の知らせ。"""
     from nippou import app_config, awake_clock, distribution as dist, source_db
     from nippou.access_bridge import stop_master
@@ -5776,6 +5776,8 @@ def flow_scene(rng, n, many, sending=False):
     ref.mkdir(parents=True)
     (root / "控え").mkdir()
     first = master_sheet(rng)
+    if closing and n % 2 and not any('"集計から除く" VALUES' in row[0] for row in first[1]):
+        first[1].append(['INSERT INTO "集計から除く" VALUES (?,?,?,?,?)', 1, "人2", "", "試し", 1])
     make_db(ref / "伝送用ファイル.sqlite3", first[0])
     make_db(ref / "梱包資材マスタ.sqlite3", first[1])
     if sending and n % 5:
@@ -5826,15 +5828,25 @@ def flow_scene(rng, n, many, sending=False):
         today = type("today", (date,), {"today": classmethod(lambda cls: now["at"].date())})
         patches += (*(mock.patch.object(importlib.import_module(f"nippou.{name}"), "datetime", stopped) for name in names), mock.patch.object(m.month_rollover, "date", today),
                     *(mock.patch.object(importlib.import_module(f"nippou.{name}"), "this_pc", lambda: f"PC-{now['pc']}") for name in names[:2]))
+    if closing:
+        m.follow = None
+        gate, rebuild_all, handover = m.shift_close._gate, m.rebuild_all, m.handover
+        state += [(gate, "_done"), (rebuild_all, "_checked_at"), (handover, "_overdue_at")]
+        patches += (mock.patch.object(handover, "date", today), mock.patch.object(m.access, "is_administrator", lambda: False), mock.patch.object(m.web, "get_db", lambda: repos[now["pc"]].conn),
+                    mock.patch.object(rebuild_all, "time", SimpleNamespace(time=lambda: now["at"].replace(tzinfo=timezone.utc).timestamp(), monotonic=lambda: now["mono"])),
+                    *(mock.patch.object(module, "datetime", stopped) for name, module in list(sys.modules.items()) if name.split(".")[0] in ("app", "nippou") and getattr(module, "datetime", None) is datetime))
     with contextlib.ExitStack() as stack, heard() as logs:
         for one in patches:
             stack.enter_context(one)
+        if closing:
+            m.shift_close.reset(), rebuild_all.reset()
+            handover._overdue_at = 0.0
         source_db.forget()
         stop_master.forget_last_read()
         agg_exclude.reset()
         for mod in (local_backup, other_terminal, page_writer):
             mod.reset()
-        kept[2] = {(mod, name): {} if isinstance(getattr(mod, name), dict) else getattr(mod, name) for mod, name in state}
+        kept[2] = {(mod, name): type(getattr(mod, name))() if isinstance(getattr(mod, name), (dict, set)) else getattr(mod, name) for mod, name in state}
         for pc in (1, 2):
             turn(pc)
             repos[pc] = m.repository.NippouRepository(m.connection.connect(root / f"PC{pc}" / "data" / "nippou_local.sqlite3"))
@@ -5852,14 +5864,19 @@ def flow_scene(rng, n, many, sending=False):
             seen = lambda: {**local(), **{p.stem: send_rows(p) for p in shared}}                                                                       # noqa: E731
         last, files = seen(), flow_files(root)
         for _ in range(rng.randrange(20, 45) if many else 26):
-            turn(pick([1, 1, 1, 2]))
+            follow = closing and m.follow
+            turn(now["pc"] if follow else pick([1, 1, 1, 2]))
             now["at"] += timedelta(seconds=pick([0, 1, 60, 3600, -3600 if rng.random() < 0.2 else 5]), microseconds=7)
             now["mono"] += pick([0.0, 1.0, 61.0, 301.0, 700.0])
             now["mode"] = rng.random() < 0.07
             logs.clear()
             if sending and rng.random() < 0.06:
                 now["at"] = pick([datetime(2026, 9, 1, 9), datetime(2026, 8, 20, 9)])
-            step = (send_step if sending else flow_step)(rng, m, repos[now["pc"]], root, backups, pick(lines), early=len(steps) < 6)
+            if follow:
+                now["at"] = follow["at"]
+            elif closing and rng.random() < 0.75:
+                now["at"] = pick(CLOSE_TIMES) + timedelta(seconds=rng.randrange(60))
+            step = (close_step if closing else send_step if sending else flow_step)(rng, m, repos[now["pc"]], root, backups, pick(lines), early=len(steps) < 6)
             after, placed_ = seen(), flow_files(root)
             steps.append({"pc": now["pc"], "now": now["at"].isoformat(), "mono": now["mono"], "mode": now["mode"], **step, "logs": no_place([[name, level, text.split("\n")[0]] for name, level, text in logs if level != "DEBUG" and name not in FLOW_QUIET], root),
                           "db": {name: {k: v[2] if k in last[name] else v for k, v in one.items() if last[name].get(k) != v} for name, one in after.items() if one != last[name]},
@@ -5878,6 +5895,95 @@ def after_save(rng, many):
 def after_push(rng, many):
     """共有へ送る流れ。"""
     return {"場面": [flow_scene(rng, n, many, sending=True) for n in range(160 if many else 15)]}
+
+
+CLOSE_TIMES = [datetime(2026, 8, day, hour, minute) for day in (1, 2, 2, 3) for hour, minute in ((6, 52), (6, 56), (7, 1), (12, 0), (14, 44), (14, 55), (14, 58), (14, 59), (15, 2), (16, 58), (17, 12), (22, 46), (22, 51))] + [datetime(2026, 9, 1, 6, 58)]
+
+
+def shift_end(rng, many):
+    """直の終わりの流れ。自動確定・拾い直し・引き継ぎ・放置の直・時間の自動割り振り・集計の作り直しの頼みごと。本物の画面の口(`close_shift`)を動かす。"""
+    with tool_modules("nippou"):
+        import app as web
+        found = {"web": web, "routes": importlib.import_module("app.routes.entry"), "current": importlib.import_module("app.current"), "made": web.create_app(token="t", port=0),
+                 **{name: importlib.import_module(f"nippou.{full}") for name, full in (("shift_close", "services.shift_close"), ("rebuild_all", "services.rebuild_all"), ("handover", "services.handover"), ("access", "services.access_rights"),
+                                                                                       ("anchors", "logic.shift_anchor"), ("nsv", "services.nippou_service"))}}
+        plain = nippou_parts
+        with mock.patch.dict(globals(), {"nippou_parts": lambda: SimpleNamespace(**vars(plain()), **found)}):
+            return {"場面": [flow_scene(rng, n, many, sending=True, closing=True) for n in range(160 if many else 15)]}
+
+
+def close_step(rng, m, repo, root, backups, line, early):
+    """直の終わりの流れの、1つの操作と、その答え。"""
+    from nippou.access_bridge import pusher, runner
+    from nippou.services import page_writer
+    pick, have = rng.choice, sorted(repo.list_keys())
+    m.work_context.reset()
+    ctx = m.work_context.get_context()
+    follow, m.follow = m.follow, None
+    ctx.admin = rng.random() < 0.15
+    if follow:
+        ctx.line, ctx.anchor = follow["line"], follow["anchor"]
+    elif rng.random() < 0.15:
+        ctx.line = line
+    if have and not follow and rng.random() < 0.08:
+        key = pick(have)
+        ctx.recall = m.nsv.RecallState(True, *key, was_current=False)
+        ctx.line = key[1]
+    if not follow and rng.random() < 0.2:
+        ctx.anchor = m.anchors.start_key((f"2026年8月{pick([1, 2, 3])}日", ctx.line, pick(["1直", "2直", "4直", "4直"])), m.repository.datetime.now())
+    given = {"line": ctx.line, "admin": ctx.admin, "anchor": ctx.anchor.as_dict(), "recall": {"active": ctx.recall.active, "report_date": ctx.recall.report_date, "line": ctx.recall.line, "shift": ctx.recall.shift, "page": ctx.recall.page, "was_current": ctx.recall.was_current}}
+    web = m.made.test_request_context()
+    with web:
+        calc = m.current.current_calculator()
+        current = ctx.current_key(calc)
+        act = "閉じる" if follow else pick(["保存"] * 2 + ["直の時間"]) if early else pick(["保存"] * 8 + ["閉じる"] * 10 + ["引き継ぐ", "引き継ぐ", "止まり", "止まり", "頼む", "様子", "直の時間", "後から", "共有こわす"])
+        if act == "保存":
+            key = (*current, pick([1, 1, 2])) if rng.random() < 0.65 else pick(have) if have and rng.random() < 0.4 else (f"2026年{pick([7, 8, 8, 8])}月{pick([1, 2, 3])}日", line, pick(["1直", "2直", "3直", "日勤", "4直"]), pick([1, 1, 2]))
+            head, rows = typed_page(rng, m, key, True) if rng.random() < 0.55 else nippou_page(rng, m, key)
+            rows = [] if rng.random() < 0.15 else rows
+            head.worker = pick([head.worker, "人1", "人1　人3", "人2", "人2", ""])
+            test = pick([None] * 12 + [True])
+            if key[:3] == current and rng.random() < 0.7:
+                m.follow = {"at": m.repository.datetime.now(), "line": ctx.line, "anchor": ctx.anchor}
+            page_writer.save_page(repo, head, rows, by_screen=True, test=test)
+            return {"act": act, "given": enc({"head": dict(vars(head)), "rows": [dict(vars(r)) for r in rows], "by_screen": True, "test": test}), "told": [head.saved_at, head.dirty, head.test]}
+        if act in ("直の時間", "後から", "共有こわす"):
+            return send_step(Chosen(rng, act if act != "共有こわす" else "こわす"), m, repo, root, backups, line, False)
+        says = [pick(["OK:3", "OK:3", "OK:3", "ERRCODE=-2147217900|ERRDESC=構文エラー", "ERRCODE=3000|ERRDESC=ほか"]) for _ in range(7)]
+        scripts, pressed = [], []
+        fake = SimpleNamespace(run=lambda text: scripts.append(text) or runner._parse_output(says[(len(scripts) - 1) % 7]))
+        run_once = runner.run_with_retry
+        if act == "閉じる":
+            def work():
+                body = m.routes.close_shift().get_json()
+                return [body, pressed, len(web._after_request_functions)]
+            with mock.patch.object(pusher, "run_with_retry", lambda build, runner=None: run_once(build, fake)), mock.patch.object(m.routes, "log_button_click", lambda name, line="", extra="": pressed.append([name, line, extra])):
+                return {"act": act, "ctx": given, "says": says, "told": said(work), "scripts": scripts}
+        if act == "引き継ぐ":
+            worker = pick(["人1", "人3", "人1", ""])
+            return {"act": act, "ctx": given, "worker": worker, "told": said(lambda: m.handover.take_over(repo, current_key=current, worker=worker, admin=ctx.editor).as_dict())}
+        if act == "止まり":
+            read_only = rng.random() < 0.2
+            return {"act": act, "ctx": given, "read_only": read_only, "told": said(lambda: m.handover.gate(repo, current_key=current, admin=ctx.editor, read_only=read_only).as_dict())}
+        if act == "頼む":
+            span, by = (date(2026, pick([7, 8]), pick([1, 2])), date(2026, 8, pick([2, 3]))), pick(["", "PC-1 管理者"])
+            return {"act": act, "span": [d.isoformat() for d in span], "by": by, "told": said(lambda: m.rebuild_all.request(*span, by))}
+        return {"act": act, "told": said(m.rebuild_all.status)}
+
+
+class Chosen:
+    """はじめの1回だけ、決めた物を選ぶくじ。"""
+    def __init__(self, rng, act):
+        self.rng, self.act = rng, act
+
+    def __getattr__(self, name):
+        return getattr(self.rng, name)
+
+    def choice(self, items):
+        if self.act in items:
+            act, self.act = self.act, None
+            return act
+        return self.rng.choice(items)
 
 
 def send_rows(path):
@@ -5903,6 +6009,7 @@ def send_step(rng, m, repo, root, backups, line, early):
         month = pick([7, 8, 8, 8])
         key = pick(have) if have and rng.random() < 0.5 else (f"2026年{month}月{pick([1, 2, 2, 3])}日", line, pick(["1直", "2直", "3直", "日勤", "4直"]), pick([1, 1, 2]))
         head, rows = nippou_page(rng, m, key)
+        head.worker = pick([head.worker] * 4 + ["人2"])
         given = {"head": dict(vars(head)), "rows": [dict(vars(r)) for r in rows], "by_screen": True, "test": pick([None] * 9 + [True])}
         page_writer.save_page(repo, head, rows, by_screen=True, test=given["test"])
         return {"act": act, "given": enc(given), "told": [head.saved_at, head.dirty, head.test]}
@@ -5981,7 +6088,7 @@ def master_sheet(rng):
         return [[f'CREATE TABLE "{title}" ({cols})'], *([f'INSERT INTO "{title}" VALUES ({",".join("?" * len(columns))})', *row] for row in rows)]
     return ([*table("作業停止時間内訳_1", ["内訳番号", "内訳"], [["0", "休憩"], ["1", "朝礼"], ["99", "その他"]]), *table("作業停止時間内訳_2", ["内訳番号", "内訳"], [["タ", "段取り, 替え"]]), *table("作業停止時間内訳_3", ["内訳番号", "内訳"], [["a", 'つり "上げ"']]),
              *table("用途名負荷係数算出", ["用途コード", "PENAを1とした場合の換算係数"], [["有", 1.5], ["無", 0.8], ["1.5t", 2]])],
-            [*table("集計から除く", ["管理番号", "作業者", "班", "理由", "有効"], [[1, "人2", "", "", 1]] if rng.random() < 0.3 else []), *table("ライン毎目標", ["ライン", "目標"], [["機側", 100], ["AIM", 12.5]])])
+            [*table("集計から除く", ["管理番号", "作業者", "班", "理由", "有効"], [[1, "人2", "", "試し", 1]] if rng.random() < 0.3 else []), *table("ライン毎目標", ["ライン", "目標"], [["機側", 100], ["AIM", 12.5]])])
 
 
 def flow_step(rng, m, repo, root, backups, line, early):
@@ -5998,6 +6105,7 @@ def flow_step(rng, m, repo, root, backups, line, early):
             head.count = pick(["1", "2", "3"])
         else:
             head, rows = nippou_page(rng, m, key)
+            head.worker = pick([head.worker] * 4 + ["人2"])
         given = {"head": dict(vars(head)), "rows": [dict(vars(r)) for r in rows], "by_screen": rng.random() < 0.6, "test": pick([None] * 8 + [True, False])}
         page_writer.save_page(repo, head, rows, by_screen=given["by_screen"], test=given["test"])
         return {"act": act, "given": enc(given), "told": [head.saved_at, head.dirty, head.test]}
@@ -6067,7 +6175,7 @@ PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_送信.json": after_push}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push}
 
 
 def text_of(data) -> str:

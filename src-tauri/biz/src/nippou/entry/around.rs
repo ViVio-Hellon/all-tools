@@ -325,16 +325,16 @@ pub fn standing_findings(report: Option<&Report>) -> J {
 /// 共有へ出ていない直
 pub struct Left {
     pub key: Key,
-    pages: usize,
-    problems: Vec<String>,
-    taken_by: String,
+    pub pages: usize,
+    pub problems: Vec<String>,
+    pub taken_by: String,
     taken_at: String,
     failed: bool,
     workers: Vec<String>,
 }
 
 impl Left {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         format!("{} {} {}", self.key.0, line_names::label(&self.key.1, ""), self.key.2)
     }
     fn who(&self) -> String {
