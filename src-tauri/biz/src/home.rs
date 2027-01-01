@@ -18,13 +18,30 @@ fn newest(root: &Path) -> Option<SystemTime> {
     std::fs::read_dir(root.join("data")).ok()?.flatten().filter_map(|f| f.metadata().ok().filter(|m| m.is_file())?.modified().ok()).max()
 }
 
+/// `base` の下で、Store 版の Python の `name` が置かれる場所(まだ無いものも)
+fn stores(base: &Path, name: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(base.join("Packages")).into_iter().flatten().flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with(STORE)).map(|f| f.path().join("LocalCache"))
+        .filter(|cache| cache.is_dir()).map(|cache| cache.join("Local").join(name)).collect()
+}
+
+/// いま使う場所 `local` と、どれかの Python が同じツールを動かすときに使う場所ぜんぶ(錠を掛ける所)
+pub fn all_roots(env: &str, name: &str, local: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![local.to_path_buf()];
+    if let (None, Some(base)) = (named(env), named("LOCALAPPDATA")) {
+        roots.push(base.join(name));
+        roots.extend(stores(&base, name));
+    }
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|root| seen.insert(root.clone()));
+    roots
+}
+
 /// `base` の下の `name`。Store 版の Python の場所のほうが新しければ、そちら
 pub fn under(base: &Path, name: &str) -> PathBuf {
     let plain = base.join(name);
-    let stores = std::fs::read_dir(base.join("Packages")).into_iter().flatten().flatten()
-        .filter(|f| f.file_name().to_string_lossy().starts_with(STORE)).map(|f| f.path().join("LocalCache").join("Local").join(name));
     let mut best = (newest(&plain), plain);
-    for root in stores {
+    for root in stores(base, name) {
         let at = newest(&root);
         if at > best.0 {
             best = (at, root);

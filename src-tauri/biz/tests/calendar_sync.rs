@@ -152,13 +152,12 @@ impl Terminal {
 
     fn step(&self, root: &Path, step: &J) -> J {
         let b = &self.business;
-        let ask = |what: &str, given: J| b.ask(what, &given, today()).unwrap();
         let conn = b.local.connect().unwrap();
         let place = |v: &J| root.join(s(v));
         match s(&step[0]) {
             "get" => {
                 let (path, query) = unpercent(s(&step[1]));
-                b.read(&path, &query, today()).map_or(J::Null, |(status, body)| json!([status, body]))
+                b.read(&path, &query, today()).map_or(J::Null, |done| json!(done.unwrap()))
             }
             "post" => {
                 let mut body = step[2].clone();
@@ -167,8 +166,7 @@ impl Terminal {
                         *t = t.replace("<場所>", &root.display().to_string());
                     }
                 }
-                let got = ask(s(&step[1]), json!({"body": body}));
-                json!([got["status"], got["body"]])
+                json!(b.post(s(&step[1]), body.as_object().unwrap_or(&serde_json::Map::new()), today()).unwrap().unwrap())
             }
             "sync" => json!(b.service.run_now(step[1] == true, Duration::from_secs(5))),
             "sql" => {
@@ -185,14 +183,17 @@ impl Terminal {
                 b.service.reload();
                 J::Null
             }
-            "start" => ask("start", J::Null),
+            "start" => {
+                b.begin();
+                J::Null
+            }
             "file" => {
                 let path = place(&step[1]);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, unhex(s(&step[2]))).unwrap();
                 J::Null
             }
-            "exit" => ask("before_exit", json!({"wait": 5})),
+            "exit" => b.leaving(Duration::from_secs(5)).into(),
             "publish" => json!(terminals::publish(&b.local, &conn)),
             "import" => said(import_source(&conn, &place(&step[1]), step[2] == true), |t| json!(t)),
             "import_table" => said(import_table(&conn, &place(&step[1]), s(&step[2])), |n| json!(n)),
@@ -327,7 +328,7 @@ fn sent(share: &Path) -> Vec<String> {
 }
 
 fn post(t: &Terminal, what: &str, body: J) -> u64 {
-    t.business.ask(what, &json!({"body": body}), today()).unwrap()["status"].as_u64().unwrap()
+    t.business.post(what, body.as_object().unwrap(), today()).unwrap().unwrap().0.into()
 }
 
 fn settle(terms: &[Terminal]) {
@@ -409,7 +410,7 @@ fn 裏の同期が登録を送り_止めると止まる() {
     let share = share_of(&root.0);
     let hand = Terminal::new(&root.0, "PC-1", &conf(), "x");
     let business = Business::with_host(hand.business.local.boot.clone(), Arc::new(Logs(hand.home.clone())), false);
-    business.ask("start", &J::Null, today()).unwrap();
+    business.begin();
     let wait = |what: &dyn Fn() -> bool| {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !what() {
@@ -418,16 +419,16 @@ fn 裏の同期が登録を送り_止めると止まる() {
         }
     };
     wait(&|| !business.service.status().received_at.is_empty());
-    let got = business.ask("comment", &json!({"body": {"date": "2026/11/10", "line": "コイル", "group": "A", "text": "すぐ送る"}}), today()).unwrap();
-    assert_eq!(got["status"], 200);
+    let body = json!({"date": "2026/11/10", "line": "コイル", "group": "A", "text": "すぐ送る"});
+    assert_eq!(business.post("comment", body.as_object().unwrap(), today()).unwrap().unwrap().0, 200);
     wait(&|| sent(&share).len() == 1);
     // 終わる前にも送る。共有が無ければ、残した数を覚える
-    assert_eq!(business.ask("before_exit", &json!({"wait": 5}), today()).unwrap(), 0);
+    assert_eq!(business.leaving(Duration::from_secs(5)), 0);
     business.stop();
     wait(&|| !business.service.is_busy());
     std::fs::rename(&share, root.0.join("away")).unwrap();
     assert_eq!(post(&hand, "comment", json!({"date": "2026/11/10", "line": "コイル", "group": "A", "text": "残る"})), 200);
-    assert_eq!(hand.business.ask("before_exit", &json!({"wait": 1}), today()).unwrap(), 1);
+    assert_eq!(hand.business.leaving(Duration::from_secs(1)), 1);
     let conn = hand.business.local.connect().unwrap();
     assert_eq!(alltools_biz::calendar::store::get_meta(&conn, "unsent_at_exit").unwrap(), "1");
 }

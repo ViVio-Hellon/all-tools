@@ -42,7 +42,7 @@ from calendar_app.presenters import calendar as presenter
 from calendar_app.repository import Repository
 
 from .. import shell
-from . import get_db, relay
+from . import get_db
 
 log = get_logger("app.routes.calendar")
 
@@ -147,9 +147,6 @@ def register_rest():
     直・残業繋ぎ・早出繋ぎは、**3交替(A/B/C/D班)の人だけ**に聞く。
     昼勤・日勤の人は直そのものが無いので、送られてきても捨てる。
     """
-    done = relay("rest")
-    if done is not None:
-        return done
     blocked = _require_source()
     if blocked is not None:
         return blocked
@@ -201,9 +198,6 @@ def register_rest():
 @bp.post("/api/comment")
 def register_comment():
     """コメント・連絡を登録する (tkinter 版 ``_register_comment``)。"""
-    done = relay("comment")
-    if done is not None:
-        return done
     blocked = _require_source()
     if blocked is not None:
         return blocked
@@ -251,9 +245,6 @@ def delete():
     最終確認は画面側のモーダルで取る ── 取り消せない操作なので、
     トーストではなく止める確認にしてある。
     """
-    done = relay("delete")
-    if done is not None:
-        return done
     blocked = _require_source()
     if blocked is not None:
         return blocked

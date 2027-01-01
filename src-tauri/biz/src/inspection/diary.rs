@@ -72,16 +72,6 @@ fn safe(text: &str) -> String {
     if cut.is_empty() { "unknown".into() } else { cut.into() }
 }
 
-fn user_name() -> String {
-    let named = ["LOGNAME", "USER", "LNAME", "USERNAME"].iter().find_map(|n| std::env::var(n).ok().filter(|t| !t.is_empty()));
-    #[cfg(unix)]
-    let named = named.or_else(|| {
-        let id = std::fs::read_to_string("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix("Uid:")?.split_whitespace().next().map(String::from))?;
-        std::fs::read_to_string("/etc/passwd").ok()?.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|p| p.get(2) == Some(&id.as_str())).map(|p| p[0].to_string())
-    });
-    named.unwrap_or_else(|| "unknown".into())
-}
-
 pub fn keep_days(v: Option<&J>) -> i64 {
     v.and_then(py_int).map_or(DEFAULT_KEEP, |n| n.clamp(KEEP.0, KEEP.1))
 }
@@ -146,7 +136,7 @@ impl Diary {
         let pc = std::env::var("COMPUTERNAME").ok().filter(|t| !t.is_empty()).unwrap_or_else(pyos::host_name);
         Arc::new(Self {
             local, settings, version: version.into(), hints: serde_json::from_str(include_str!("../texts/inspection_hints.json")).unwrap_or_default(),
-            pc: if pc.is_empty() { "unknown".into() } else { pc }, user: user_name(),
+            pc: if pc.is_empty() { "unknown".into() } else { pc }, user: pyos::user_name().unwrap_or_else(|| "unknown".into()),
             target: Mutex::new(Target { keep: DEFAULT_KEEP, ..Target::default() }), writing: Mutex::new(()),
         })
     }

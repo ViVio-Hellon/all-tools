@@ -121,6 +121,17 @@ pub fn host_name() -> String {
     std::env::var("COMPUTERNAME").ok().filter(|t| !t.is_empty()).or_else(|| read("/proc/sys/kernel/hostname")).unwrap_or_default()
 }
 
+/// Python の `getpass.getuser()`。分からなければ `None`
+pub fn user_name() -> Option<String> {
+    let named = ["LOGNAME", "USER", "LNAME", "USERNAME"].iter().find_map(|n| std::env::var(n).ok().filter(|t| !t.is_empty()));
+    #[cfg(unix)]
+    let named = named.or_else(|| {
+        let id = std::fs::read_to_string("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix("Uid:")?.split_whitespace().next().map(String::from))?;
+        std::fs::read_to_string("/etc/passwd").ok()?.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|p| p.get(2) == Some(&id.as_str())).map(|p| p[0].to_string())
+    });
+    named
+}
+
 /// この PC の中で重ならない字
 pub fn unique() -> String {
     static N: AtomicU64 = AtomicU64::new(1);

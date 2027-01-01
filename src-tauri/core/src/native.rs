@@ -4,6 +4,7 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use alltools_biz::calendar::desk::Calendar;
 use alltools_biz::inspection::desk::Inspection;
 use alltools_biz::native::{Inside, Setup};
 use alltools_biz::home;
@@ -48,6 +49,7 @@ fn claim(app_id: &str, local: &Path) -> Result<Box<dyn Any + Send + Sync>, bool>
 /// 切り替えたツールなら、exe の中で動かす作り方を渡す
 pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo: bool) {
     let make: fn(Setup) -> Arc<dyn Inside> = match tool.id.as_str() {
+        "calendar" => |s| Calendar::new(s),
         "inspection" => |s| Inspection::new(s),
         _ => return,
     };

@@ -27,6 +27,8 @@ nippou-core = { path = "../../crates/nippou-core" }
 minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "multi_template", "loader", "adjacent_loop_items", "serde", "preserve_order"] }
 # 要求の道の逃がした字を戻す
 percent-encoding = "2"
+# ログの行を読む(記録番号の後追い)・見本と比べる前に番号と時刻を消す
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # bundled: SQLite を中に持つ(ラインPC に何も足さない)
 rusqlite = { version = "0.32", features = ["bundled", "backup", "hooks"] }
@@ -36,7 +38,3 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1 = "0.10"
 sha2 = "0.10"
 unicode-normalization = "0.1"
-
-[dev-dependencies]
-# 見本と比べる前に、実行のたびに変わる番号・時間を消す
-regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }

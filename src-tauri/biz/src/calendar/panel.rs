@@ -1,5 +1,4 @@
 //! 設定画面(元: `app/routes/settings.py` `calendar_app/presenters/settings.py`)と、起動したときの設定の仕事。
-//! 設定ファイルの持ち主は exe。ログファイルだけは Python が持つので、書き先は聞く・決め直してもらう
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +13,7 @@ use super::importer::{import_members_csv, import_source, Fail};
 use super::local::{AUTO_SYNC, DATA_DIR, INTERVAL, LINE, LOG_DIR, MASTER_DIR};
 use super::sources::{text, Values};
 use super::store::{get_meta, member_count, MEMBERS};
-use super::{admin, browse, master, notices, site, terminals, Business};
+use super::{admin, browse, master, notices, site, terminals, Boot, Business};
 use crate::calendar_source_db::{probe, Source};
 use crate::inspection::browse::suffix;
 use crate::inspection::conf::truthy;
@@ -55,24 +54,36 @@ fn locate(found: Source<Option<PathBuf>>) -> (Option<PathBuf>, String) {
     }, |p| (p, String::new()))
 }
 
-impl Business {
-    /// 指定のログフォルダの中の、この端末の置き場所
-    fn log_folder(&self, given: &str) -> Option<PathBuf> {
-        let boot = &self.local.boot;
-        let mut pc = String::new();
-        for c in strip(&boot.pc).chars() {
-            if !"\\/:*?\"<>|".contains(c) {
-                pc.push(c);
-            } else if !pc.ends_with('\0') {
-                pc.push('\0');
-            }
+/// 指定のログフォルダの中の、この端末の置き場所
+pub(super) fn log_folder(boot: &Boot, given: &str) -> Option<PathBuf> {
+    let mut pc = String::new();
+    for c in strip(&boot.pc).chars() {
+        if !"\\/:*?\"<>|".contains(c) {
+            pc.push(c);
+        } else if !pc.ends_with('\0') {
+            pc.push('\0');
         }
-        let pc = pc.replace('\0', "_");
-        Some(boot.places.resolve(given)?.join(if pc.is_empty() { "PC" } else { &pc }))
     }
+    let pc = pc.replace('\0', "_");
+    Some(boot.places.resolve(given)?.join(if pc.is_empty() { "PC" } else { &pc }))
+}
 
+/// 画面の見た目の選び。選んでいなければ `None`
+pub(super) fn theme(values: &Values) -> Option<&str> {
+    values.get(THEME).and_then(J::as_str).filter(|t| THEMES.iter().any(|x| x.0 == *t))
+}
+
+/// 設定・マスタ・取り込みの画面が書く口(`/api/` の後ろの道)か
+pub(super) fn work(what: &str) -> bool {
+    const ALL: [&str; 17] = ["settings/line", "settings/paths", "settings/log-dir", "settings/theme", "settings/admin-password", "settings/auto-sync", "settings/browse",
+        "settings/distribution/export", "settings/distribution/remove", "settings/distribution/reapply", "sync/now", "sync/skipped/ack", "import", "import/csv",
+        "master/save", "master/add", "master/delete"];
+    ALL.contains(&what)
+}
+
+impl Business {
     /// 起動したとき: 配布設定 → 予約 → アクセス権限 → 同期を始める
-    pub(super) fn begin(&self) {
+    pub fn begin(&self) {
         if site::on_start(&self.local) {
             self.service.reload();
         }
@@ -138,7 +149,7 @@ impl Business {
         } else if members == 0 {
             problems.push("班員名簿が0件です。休みの作業者を選べません。同期を待っても入らないときは、「3. 取り込む」の[マスタDBだけ] を押すか、マスタDBに班員名簿があるか確かめてください。".into());
         }
-        let theme = values.get(THEME).and_then(J::as_str).filter(|t| THEMES.iter().any(|x| x.0 == *t)).unwrap_or("light");
+        let theme = theme(&values).unwrap_or("light");
         let path_of = |p: &Option<PathBuf>| p.as_deref().map_or_else(String::new, shown);
         let meta = |k: &str| get_meta(conn, k).map_err(|e| sql_text(&e));
         let lines: &[&str] = if grant.managed() { &grant.lines } else { &ALL_LINES };
@@ -190,7 +201,7 @@ impl Business {
         ];
         let given = text(values, LOG_DIR);
         if !given.is_empty() {
-            let path = self.log_folder(given);
+            let path = log_folder(&self.local.boot, given);
             out.push(item("設定で指定した場所(9. ログ)", "ログフォルダ", &path.as_deref().map_or_else(|| format!("{given}(読めない指定です)"), shown),
                 path.is_some_and(|p| p.exists()), "この端末の動きの記録(ログ)。PC名のフォルダに分けて書くので、共有フォルダを指定しても他の端末と混ざりません",
                 &format!("{days}日より古いものは、その端末が消します。消してもアプリは動きます。"), false));
@@ -321,7 +332,7 @@ impl Business {
         let before = self.local.host.logs(false)?;
         let mut after = PathBuf::from(before["default"].as_str().unwrap_or(""));
         if !raw.is_empty() {
-            let (Some(base), Some(target)) = (self.local.boot.places.resolve(&raw), self.log_folder(&raw)) else {
+            let (Some(base), Some(target)) = (self.local.boot.places.resolve(&raw), log_folder(&self.local.boot, &raw)) else {
                 return bad("ログフォルダの指定が正しくありません。");
             };
             if !base.is_dir() {

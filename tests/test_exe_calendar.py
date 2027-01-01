@@ -1,5 +1,6 @@
-"""カレンダー(台帳の 暦1〜暦3)を、本物の exe で Rust と Python の両方に動かさせて比べる
+"""カレンダー(台帳の 暦1〜暦4)を、本物の exe で Rust と Python の両方に動かさせて比べる
 
+    画面     カレンダー・履歴・設定の HTML・見出し・断り方・覚え・画面の錠・終わり方の返事が1字も違わない
     印刷     同じ手元DB・設定・カレンダーマスタ → 応答の本文と見出しが同じ(出力日時だけ、そろえてから比べる)
     同じ操作 登録・削除・同期・取り込み・設定・履歴 → 応答・手元DB・共有・ログの操作の行が同じ
     設定     参照パス・ライン・パスワード・ログフォルダ・配布設定・マスタ管理 → 応答・設定ファイル・共有・配布設定が同じ
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import unittest
@@ -32,6 +34,7 @@ KEPT = ("content-type", "cache-control", "referrer-policy", "x-content-type-opti
 class CalendarTests(_exe.ExeCase):
     maxDiff = 3000
     reserve = False
+    limit = 60
 
     def open(self, name: str, python: bool, line: str) -> None:
         """手元の領域と共有(写し)を分けて、1台を起こす。"""
@@ -47,7 +50,7 @@ class CalendarTests(_exe.ExeCase):
             conn.commit()
             conn.close()
         self.data = self.place / "LineCalendar" / "data"
-        self.data.mkdir(parents=True)
+        self.data.mkdir(parents=True, exist_ok=True)
         (self.data / "settings.json").write_text(json.dumps(
             {"PCライン": line, "保存用DBフォルダ": str(share), "マスタDBフォルダ": f' "{share}" '}, ensure_ascii=False), encoding="utf-8")
         portal = self.place / "AllTools" / "data" / "user_settings.json"
@@ -65,8 +68,8 @@ class CalendarTests(_exe.ExeCase):
         self.url = json.loads(opened)["url"].rstrip("/")
         self.token = self.waited(self.token_of, "カレンダーの画面が出ない")
         self.waited(self.imported, "取り込みが終わらない")
-        if not python:
-            self.waited(lambda: "exe(Rust)が受け持ちます" in self.log(), "exe に頼まない")
+        self.waited(lambda: json.loads(_exe.http(self.url + "/api/health")[2])["ready"], "準備が終わらない")
+        self.assertEqual("動かし方: 日報複合ツールの exe の中(Rust)" in self.log(), not python)
 
     def shared(self, share: Path) -> None:
         """共有の作り物。休み・連絡は、画面と同じ表の形で置く。"""
@@ -89,13 +92,13 @@ class CalendarTests(_exe.ExeCase):
         conn.close()
 
     def waited(self, look, why: str):
-        end = time.monotonic() + 60
+        end = time.monotonic() + self.limit
         while time.monotonic() < end:
             found = look()
             if found:
                 return found
             time.sleep(0.2)
-        self.fail(f"{why}\n{self.log()[-3000:]}")
+        self.fail(f"{why}\n{self.log()[-3000:]}\n{_exe.http(self.url + '/')[2].decode('utf-8', 'replace')[-3000:]}")
 
     def token_of(self):
         text = _exe.http(self.url + "/calendar")[2].decode("utf-8")
@@ -130,7 +133,7 @@ class CalendarTests(_exe.ExeCase):
     def one(self, name: str, python: bool, line: str) -> tuple:
         self.open(name, python, line)
         try:
-            # カレンダーマスタは、画面を開いたときに Python が作る。1か所だけ決まりを変えて、そのとおりに出るかも見る
+            # カレンダーマスタは、画面を開いたときに出来る。1か所だけ決まりを変えて、そのとおりに出るかも見る
             master = self.place / "共有" / "カレンダーマスタ.sqlite3"
             _exe.http(self.url + "/api/calendar?year=2026&month=5", headers={"X-Tool-Token": self.token})
             self.waited(master.exists, "カレンダーマスタが出来ない")
@@ -244,7 +247,7 @@ class CalendarTests(_exe.ExeCase):
             do("GET", f"/api/day/{day}")
             logs = [re.sub(r"^.*?\| (INFO|WARNING|ERROR) +\|", r"\1 |", self.steady(line)) for line in self.log().splitlines()
                     if re.search(r"操作 |断りました|登録しました|削除しました|確かめました|取り込みました|送らなかった", line)]
-            logs = [re.sub(r"\(\d+ms\)|\b[rs]=\w+|\b(bridge|inner)_\d+", "", line) for line in logs]
+            logs = [re.sub(r"\(\d+ms\)|\b[rs]=\w+|\bbridge_\d+|\btokio-[\w-]+", "", line) for line in logs]
             return out, self.tables(self.data / "calendar.db"), self.tables(share / "連絡帳.sqlite3"), sorted(logs)
         finally:
             self._end(self.run_)
@@ -379,6 +382,163 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
         self.assertNotIn("Traceback", self.log())
+
+    # ---- 画面の道 ----------------------------------------------------
+    def screens(self, name: str, python: bool) -> list:
+        self.open(name, python, "LVC")
+        try:
+            self.ask("POST", "/api/screen/claim", {"screen_id": "gamen-1", "force": True})
+            self.ask("POST", "/api/settings/auto-sync", {"enabled": False, "interval": 3600})
+            self.idle()
+            out = []
+
+            def do(method: str, path: str, body=None, raw=None, **headers) -> None:
+                head = {"X-Tool-Token": self.token, "X-Screen-Id": "gamen-1", "Content-Type": "application/json", **headers}
+                status, got, data = _exe.http(self.url + quote(path), method=method, headers={k: v for k, v in head.items() if v is not None},
+                                              body=raw if raw is not None else None if body is None else json.dumps(body).encode())
+                text = self.steady(data.decode("utf-8")).replace(self.token, "<合言葉>").replace(self.url, "<宛先>")
+                text = re.sub(r'(pid"?: ?)\d+', r"\1<pid>", text)
+                text = re.sub(r'("uptime_sec": ?)[\d.]+', r"\1<秒>", text)
+                text = re.sub(r"E\d{8}-\d{6}-[A-Z0-9]{3}", "<記録番号>", text)
+                text = re.sub(r'("holder_since":")\d\d:\d\d:\d\d', r"\1<時刻>", text)
+                text = re.sub(r"\d\d:\d\d:\d\d から", "<時刻> から", text)
+                text = re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{3}", "<いま>", text)
+                out.append([method, path, body and self.steady(json.dumps(body, ensure_ascii=False)), headers, status, {k: got.get(k) for k in (*KEPT, "location", "allow" if status == 200 else "location")}, text])
+
+            for path in ("/", "/calendar", "/history", "/settings", "/nope", "/api/nope", "/calendar/", "/api/day/", "/api/ui-memory", "/api/health",
+                         "/api/rest", "/api/logs/report", "/api/logs/report?ref=E20200101-000000-AAA", "/api/workers?t=x", "/static/js/nope.js"):
+                do("GET", path)
+            for path in ("/calendar", "/api/workers", "/api/settings", "/api/ui-memory", "/print"):
+                do("GET", path, **{"X-Tool-Token": None})
+            do("HEAD", "/calendar")
+            for path in ("/calendar", "/api/calendar", "/nope", "/api/nope"):
+                do("POST", path, {})
+            do("PUT", "/api/rest", {})
+            do("PUT", "/api/ui-memory", {})
+            # 画面の覚え
+            for body in ({"set": {"calendar.draft/a": "かきかけ <b>", "save_out.folder": "/x"}}, {"set": {"ちがう": "x"}}, {"set": 5}, [], {"set": {}, "remove": ["save_out.folder"]}):
+                do("POST", "/api/ui-memory", body)
+            do("POST", "/api/ui-memory", raw=b"{")
+            do("GET", "/api/ui-memory")
+            do("GET", "/calendar")
+            # 見た目と、送っていない数の印
+            do("POST", "/api/settings/theme", {"theme": "dark"})
+            do("GET", "/calendar")
+            do("POST", "/api/settings/theme", {"theme": "auto"})
+            do("GET", "/settings")
+            # 画面の錠・心拍
+            for body in ({"screen_id": "gamen-2"}, {"screen_id": " "}, {}, {"screen_id": "gamen-2", "force": True}, {"screen_id": "gamen-1"}):
+                do("POST", "/api/screen/claim", body)
+            do("POST", "/api/settings/theme", {"theme": "light"})
+            for body in ({"screen_id": "gamen-1"}, {"screen_id": "gamen-2", "state": "hidden"}, {"screen_id": "gamen-1", "leaving": True}, {"screen_id": "gamen-2", "leaving": True}, {}):
+                do("POST", "/api/alive", body)
+            do("POST", "/api/alive", {"screen_id": "gamen-1"}, Origin="http://example.com")
+            do("POST", "/api/screen/claim", {"screen_id": "gamen-1"})
+            # 画面の不具合・記録の後追い
+            fault = {"kind": "error", "message": "こわれた\r\n2行目", "source": "a.js", "line": 3, "col": 7, "page": "/calendar", "stack": "Error\n  at x (a.js:3)\n\n"}
+            for body in (fault, fault, {"message": "あ" * 600}, {}, []):
+                do("POST", "/api/client-log", body)
+            logs = json.loads(self.ask("GET", "/api/logs")[5])
+            self.assertEqual([e["where"] for e in logs["errors"]], ["画面(ブラウザ)"] * 3)
+            out.append([logs["status"], [{k: e[k] for k in ("level", "where", "what", "pc")} for e in logs["errors"]], logs["days"]])
+            told = self.ask("GET", f"/api/logs/report?ref={logs['errors'][-1]['ref']}")
+            report = re.sub(r"<いま>\.\d{3}", "<いま>", json.loads(told[5])["text"])
+            # 起動時の様子・直前の流れは、作りが違えば行が違う。項目の並びと、不具合そのものを比べる
+            out.append([told[3], re.findall(r"^(?:■|  [^ ].*? *:) ?[^(\n]*", re.sub(r"\d+ 行", "N 行", report.split("■ 直前の流れ")[0]), re.M),
+                        report.split("■ 例外の全文")[1], "■ 起動時の様子\n  20" in report.replace("<いま>", "20")])
+            # 直接書く
+            for path, body in (("", {"name": "a.csv", "text": "あ,い", "folder": str(self.place)}), ("", {"name": "a.csv", "text": "\ufeffう", "folder": str(self.place)}),
+                               ("", {"name": "a.exe", "text": "x", "folder": str(self.place)}), ("", {"name": "a.csv", "text": "x", "folder": "場所"}),
+                               ("", {"name": "a.csv", "folder": str(self.place)}), ("", {"name": "a.csv", "text": "x", "folder": str(self.place / "無い")}), ("", {"name": "a.csv", "text": "x"}),
+                               ("/folders", {"path": str(self.place / "共有")}), ("/folders", {"path": str(self.place / "無い")}), ("/folders", {}), ("/open", {"path": "x"})):
+                do("POST", "/api/save-out" + path, body)
+            out.append([(self.place / n).read_bytes() for n in ("a.csv", "a (2).csv")])
+            # 終わり方の返事(止めない)
+            for body in ({"check": True}, {"check": True, "force": True}):
+                do("POST", "/api/shutdown", body)
+            do("POST", "/api/shutdown", {"check": True}, **{"X-Tool-Token": "x"})
+            # 壊れた設定・読めない設定
+            file = self.data / "settings.json"
+            kept = file.read_bytes()
+            file.write_text("{こわれた", encoding="utf-8")
+            do("POST", "/api/settings/theme", {"theme": "dark"})
+            out.append([file.read_text(encoding="utf-8")])
+            file.unlink()
+            file.mkdir()
+            do("POST", "/api/settings/theme", {"theme": "dark"})
+            do("POST", "/api/settings/line", {"line": "HVC", "password": WORD})
+            do("GET", "/calendar")
+            do("GET", "/print?year=2026&month=5")
+            file.rmdir()
+            file.write_bytes(kept)
+            self.lines = [re.sub(r"\(\d+ms\)", "", self.steady(line.split(" | ", 5)[-1]).replace("gamen", "")) for line in self.log().splitlines()
+                          if re.search(r"操作 |断りました|画面を入れ替え|画面が閉じ|心拍を無視|種類: |場所: a", line)]
+            self.lines = [re.sub(r"\d\d:\d\d:\d\d から", "<時刻> から", line) for line in self.lines if "auto-sync" not in line]
+            return out
+        finally:
+            self._end(self.run_)
+
+    def test_画面の道がPythonと1字も違わない(self) -> None:
+        by_python = self.screens("hp", True)
+        said = self.lines
+        by_rust = self.screens("hr", False)
+        self.assertEqual(len(by_python), len(by_rust))
+        for want, got in zip(by_python, by_rust):
+            with self.subTest(what=want[:4]):
+                if isinstance(want[-1], str) and len(want) == 7:
+                    self.assertEqual(want[:-1], got[:-1])
+                    self.assertEqual(want[-1].splitlines(), got[-1].splitlines())
+                else:
+                    self.assertEqual(want, got)
+        self.assertEqual(said, self.lines, "ログ")
+
+    def test_Pythonを起こさない(self) -> None:
+        """Python が動かない PC でも、カレンダーは動く。終えたら後始末をする。"""
+        self.env["CALENDAR_PYTHON"] = str(self.dir / "無い-python")
+        self.open("alone", False, "LVC")
+        self.assertEqual(self.ask("POST", "/api/inner/record", {})[3], 404)
+        code, text = self.call("--stop")
+        self.assertEqual(code, 0, text)
+        self._end(self.run_)
+        self.assertIn("終了しました(デスクトップ版)", self.log())
+
+    def test_起こし直すと受け持ち直す(self) -> None:
+        self.open("again", False, "LVC")
+        portal = self.place / "AllTools" / "data" / "user_settings.json"
+        try:
+            for turn, tools in enumerate((["calendar"], [])):                # Python の処理に戻す → また exe に
+                portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
+                self.assertEqual(self.ask("POST", "/__alltools__/restart")[3], 200)
+                self.waited(lambda: self.log().count("待機画面まで") >= turn + 2 and json.loads(_exe.http(self.url + "/api/health")[2]).get("ready"), "起き直さない")
+                self.assertEqual(self.log().count("exe の中(Rust)"), 1 if tools else 2)
+                self.token = self.waited(self.token_of, "画面が出ない")
+                self.assertEqual(self.ask("GET", "/api/day/2026/05/20")[3], 200)
+        finally:
+            self._end(self.run_)
+
+    def test_ブラウザ版と同時に動かない(self) -> None:
+        tool, local = ROOT / "tools" / "calendar", self.dir / "r" / "LineCalendar"
+        look = "import sys, launch_guard as g; "
+        env = {**self.env, "CALENDAR_LOCAL_DIR": str(local)}
+        keep = subprocess.Popen([sys.executable, "-c", look + "print(g.StartupLock().acquire(), flush=True); sys.stdin.read()"], cwd=tool,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        self.limit = 8
+        try:
+            self.assertEqual(keep.stdout.readline().strip(), "True")
+            with self.assertRaises(AssertionError) as found:
+                self.open("r", False, "LVC")
+            self.assertIn("ライン管理カレンダーのブラウザ版が動いています", str(found.exception))
+        finally:
+            keep.communicate("")
+            self._end(self.run_)
+            self.limit = 60
+        self.open("s", False, "LVC")
+        try:
+            env["CALENDAR_LOCAL_DIR"] = str(self.place / "LineCalendar")
+            said = subprocess.run([sys.executable, "-c", look + "print(g.desktop_running(), g.StartupLock().acquire())"], cwd=tool, capture_output=True, text=True, env=env).stdout
+            self.assertEqual(said.strip(), "True False", "ブラウザ版から見えない")
+        finally:
+            self._end(self.run_)
 
     def test_RustとPythonの1枚が同じ(self) -> None:
         for line in ("LVC", "作業長"):

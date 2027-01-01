@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
+use serde_json::{json, Value as J};
+
+use crate::http::Ask;
+use crate::log;
+use crate::pyjson::{py_str, truthy};
 use crate::pynum::{digit, strip};
 use crate::pyos::{is_held, strerror};
 
@@ -13,6 +18,7 @@ use crate::pyos::{is_held, strerror};
 pub const REACH: Duration = Duration::from_secs(8);
 pub const WRITE: Duration = Duration::from_secs(60);
 pub const MAX_DIRS: usize = 500;
+const MAX_TEXT: usize = 50_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused {
@@ -184,4 +190,65 @@ pub fn folders(text: &str) -> Folders {
         Err(e) => out.message = format!("このフォルダーを開けません: {}({})", path.display(), strerror(&e)),
     }
     out
+}
+
+/// 既定の置き場所(場所, 無ければ作ってよいか)
+pub type Usual<'a> = &'a dyn Fn() -> Result<(PathBuf, bool), String>;
+
+fn open(folder: &str) -> Result<(), Refused> {
+    if !cfg!(windows) {
+        return Err(refused("unsupported", format!("この環境ではフォルダーを開けません: {folder}"), 501));
+    }
+    std::process::Command::new("explorer.exe").arg(folder).spawn().map(drop)
+        .map_err(|e| refused("open_failed", format!("フォルダーを開けませんでした: {folder}({})", strerror(&e)), 500))
+}
+
+/// `/api/save-out`(書く)・`/folders`(選ぶ)・`/open`(開く)。`Err` は思わぬ失敗
+pub fn respond(save: &SaveOut, ask: &Ask, default: Usual, log_name: &str) -> Result<(u16, J), String> {
+    let body = ask.fields();
+    let word = |k: &str| body.get(k).filter(|v| truthy(v)).map_or_else(String::new, py_str);
+    let no = |r: Refused| (r.status, json!({"error": {"code": r.code, "message": r.message}}));
+    Ok(match ask.path.as_str() {
+        "/api/save-out" => {
+            let Some(text) = body.get("text").and_then(J::as_str).filter(|t| t.chars().count() <= MAX_TEXT) else {
+                return Ok(no(refused("bad_text", "書く中身がありません", 400)));
+            };
+            let given = word("folder");
+            let chosen = strip(&given);
+            let (folder, create) = if chosen.is_empty() { default()? } else { (crate::pyos::plain(chosen), false) };
+            let name = body.get("name").map_or_else(String::new, |v| if v.is_null() { String::new() } else { py_str(v) });
+            // Excel・メモ帳でそのまま読めるよう、BOM 付き UTF-8
+            match save.save(&folder, &name, format!("\u{feff}{}", text.trim_start_matches('\u{feff}')).into_bytes(), create) {
+                Ok(target) => {
+                    log::info(log_name, &format!("書き出しました: {}", target.display()));
+                    (200, json!({"ok": true, "path": target.display().to_string(), "folder": folder.display().to_string()}))
+                }
+                Err(r) => {
+                    log::warn(log_name, &format!("書き出せませんでした: {}", r.message));
+                    no(r)
+                }
+            }
+        }
+        "/api/save-out/folders" => {
+            let given = word("path");
+            let at = match strip(&given) {
+                "" => default()?.0.display().to_string(),
+                given => given.into(),
+            };
+            let f = folders(&at);
+            let roots: Vec<J> = roots().iter().map(|p| {
+                let name = p.trim_end_matches('\\');
+                json!({"name": if name.is_empty() { p } else { name }, "path": p})
+            }).collect();
+            let dirs: Vec<J> = f.dirs.iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
+            (200, json!({"path": f.path, "parent": f.parent, "dirs": dirs, "roots": roots, "message": f.message}))
+        }
+        _ => {
+            let given = word("path");
+            match save.may_open(Path::new(&given)).and_then(|_| open(&given)) {
+                Ok(()) => (200, json!({"ok": true})),
+                Err(r) => no(r),
+            }
+        }
+    })
 }

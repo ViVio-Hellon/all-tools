@@ -1565,3 +1565,15 @@ VER4.2.17 の点検の続き。**この端末の設定ファイル(settings.json
 - 既定の管理者パスワードは Python から渡す。Rust の側には書いていない。記録にも出さない。
 - 前の処理に戻すとき: 大設定の「処理の切り替え」(カレンダーをまとめて戻す)。
 - 試験: `tests/test_follower.py`、入口の `tests/test_exe_calendar.py`。
+
+### 全部を exe(Rust)の中で動かす (VER4.8.0)
+
+- 日報複合ツールの中で動くとき、画面・通信・同期・ログ・起動と終了まで、全部 exe がする。**カレンダーのために Python を起動しない**。
+  画面・ボタン・印刷・保存先・共有DB の形・ログの文は同じ。
+- 画面のひな形(`app/templates/`)と部品(`app/static/`)は、これまでと同じファイルを exe が読む。待機画面は `loading.html` に分けた(Python も同じファイルを使う)。
+- 上の版で使っていた「exe に頼む」仕掛け(`calendar_app/follower.py`・`/api/inner/*`・`tests/test_follower.py`)は取り除いた。
+  動くのは、exe か Python のどちらか1つだけ。
+- ブラウザ版と同時に動かない仕組み(`runtime/desktop.lock` と `instance.lock`)は、exe も同じファイルを握る。
+- 前の処理に戻すとき: 大設定の「処理の切り替え」。次に開いたときから、全部が Python で動く。データはそのまま使える。
+- ブラウザ版(`Start.vbs`)は、これまでどおり Python で動く。
+- 試験: 入口の `tests/test_exe_calendar.py`(Python と exe に同じ操作をさせ、画面の HTML を1字ずつ比べる)。

@@ -1,9 +1,9 @@
 //! 画面の要求と答えの形(窓でもブラウザでも同じ)。ツールの Python(Flask)と同じ読み方をする
 
 use percent_encoding::percent_decode_str;
-use serde_json::{Map, Value as J};
+use serde_json::{json, Map, Value as J};
 
-use crate::pyjson::jsonify;
+use crate::pyjson::{dumps, jsonify, jsonify_ascii};
 use crate::pyjson_read::{decode, loads};
 
 #[derive(Debug, Clone, Default)]
@@ -70,6 +70,11 @@ impl Answer {
         Self::new(status, "application/json", jsonify(v))
     }
 
+    /// 日本語を `\uXXXX` にして返すツール(カレンダー)
+    pub fn json_ascii(status: u16, v: &J) -> Self {
+        Self::new(status, "application/json", jsonify_ascii(v))
+    }
+
     pub fn html(body: String) -> Self {
         Self::new(200, "text/html; charset=utf-8", body)
     }
@@ -83,4 +88,31 @@ impl Answer {
 /// 長さ・中身の違いで時間が変わらない比べ方
 pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
+}
+
+fn standard(status: u16, title: &str, text: &str) -> Answer {
+    Answer::new(status, "text/html; charset=utf-8", format!("<!doctype html>\n<html lang=en>\n<title>{status} {title}</title>\n<h1>{title}</h1>\n<p>{text}</p>\n"))
+}
+
+/// 知らない道
+pub fn not_found() -> Answer {
+    standard(404, "Not Found", "The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.")
+}
+
+/// 知っている道の、使えない呼び方
+pub fn not_allowed() -> Answer {
+    standard(405, "Method Not Allowed", "The method is not allowed for the requested URL.")
+}
+
+pub fn too_large() -> Answer {
+    let v = json!({"error": {"code": "too_large", "message": "送ったものが大きすぎます(上限 64MB)。小さくしてから送ってください"}});
+    Answer::new(413, "application/json; charset=utf-8", dumps(&v))
+}
+
+pub fn redirect(to: &str) -> Answer {
+    let mut a = Answer::new(302, "text/html; charset=utf-8", format!(
+        "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n\
+         <p>You should be redirected automatically to the target URL: <a href=\"{to}\">{to}</a>. If not, click the link.\n"));
+    a.set("Location", to);
+    a
 }

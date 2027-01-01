@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value as J};
 
+use crate::http::Ask;
 use crate::log;
 use crate::pyjson::{dumps, dumps_indent};
 use crate::pyos::{self, error_text};
@@ -166,6 +167,21 @@ impl Memory {
             }
         }
         format!("<script>{}</script>", SCRIPT.replace("__HEAD__", &text))
+    }
+}
+
+/// `/api/ui-memory` の答え(状態の番号と本文)
+pub fn respond(memory: &Memory, ask: &Ask) -> (u16, J) {
+    let error = |status: u16, code: &str, message: &str| (status, json!({"error": {"code": code, "message": message}}));
+    match ask.method.as_str() {
+        "GET" => (200, json!({"values": memory.values()})),
+        "POST" if ask.body.len() > MAX_BODY => error(413, "too_large", "大きすぎます"),
+        "POST" => match memory.apply(&ask.json(true).unwrap_or_default()) {
+            Ok(values) => (200, json!({"values": values})),
+            Err(ApplyError::Refused(why)) => error(400, "refused", why),
+            Err(ApplyError::Io(e)) => error(500, "write_failed", &format!("この端末に残せませんでした: {e}")),
+        },
+        _ => error(405, "method", "使えない呼び方です"),
     }
 }
 

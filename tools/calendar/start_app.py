@@ -686,15 +686,6 @@ def _open_local_db(db) -> None:
 
 
 def _initialize(srv, *, watch_idle: bool = True) -> None:
-    from calendar_app import follower
-
-    try:
-        _initialize_all(srv, watch_idle=watch_idle)
-    finally:
-        follower.settle()                         # 失敗しても、待っている画面の要求を放す
-
-
-def _initialize_all(srv, *, watch_idle: bool = True) -> None:
     """重い初期化。サーバが立ってから行う。
 
     ここで失敗しても**サーバは落とさない**。落とすと利用者のブラウザには
@@ -706,13 +697,7 @@ def _initialize_all(srv, *, watch_idle: bool = True) -> None:
     # **初期化より先に**立てる(初期化に失敗した PC も、お願いで止まるように)
     _watch_remote_stop(srv)
 
-    # デスクトップ版: 切り替えた業務は、日報複合ツールの exe に受け持ってもらう。そのときは
-    # 配布設定・予約・アクセス権限・同期の始まりも exe の仕事(設定ファイルの持ち主を2つにしない)
-    from calendar_app import follower
-
-    ask_exe = follower.wanted()
-    if not ask_exe:
-        _read_distribution(sync_service)
+    _read_distribution(sync_service)
 
     try:
         srv.mark_stage("アプリを準備中", "prepare")
@@ -734,15 +719,7 @@ def _initialize_all(srv, *, watch_idle: bool = True) -> None:
     # 送れないことと、アプリが使えないことは別(送信待ちに残って
     # 次の機会にやり直す)
     srv.mark_stage("Accessと同期しています", "sync")
-    by_exe = False
-    if ask_exe:
-        try:
-            by_exe = follower.start()
-        except Exception as exc:                  # noqa: BLE001 - 頼めなければ Python が受け持つ
-            log().warning("exe に頼めないので、登録・同期・設定・印刷も Python の処理で動きます: %s", exc)
-            _read_distribution(sync_service)
-    if not by_exe:
-        _begin_by_python(db, sync_service)
+    _begin_by_python(db, sync_service)
 
     srv.mark_ready(True)
 
@@ -768,7 +745,7 @@ def _read_distribution(sync_service) -> None:
 
 
 def _begin_by_python(db, sync_service) -> None:
-    """予約 → アクセス権限 → 同期を始める(Python が受け持つとき)。"""
+    """予約 → アクセス権限 → 同期を始める。"""
     # **前もって決めておいたラインがあれば、ここで受け取る。**
     # 同期を始める前に済ませる ── 受け取った直後の報告で、実績として
     # 一覧に出したい(マスタ確認で「効いた」ことが分かる)

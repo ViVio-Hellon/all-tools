@@ -30,7 +30,8 @@ impl BootPage<'_> {
         let mut page = crate::pyos::read_text(&dir.join("loading.html")).unwrap_or_else(|_| BARE.into());
         for (mark, value) in [
             ("{{TOKENS_CSS}}", tokens), ("{{DISPLAY_NAME}}", html_escape(self.display_name)), ("{{VERSION_LABEL}}", html_escape(self.version_label)),
-            ("{{STEPS}}", steps), ("{{LOG_DIR}}", html_escape(self.log_dir)), ("{{BOOT_OPTIONS}}", options),
+            ("{{STEPS}}", steps), ("{{HOME}}", html_escape(self.home)), ("{{LOG_DIR}}", html_escape(self.log_dir)), ("{{BOOT_OPTIONS}}", options),
+            ("{{ORDER}}", dumps(&json!(self.steps.iter().map(|s| s.0).collect::<Vec<_>>()))),
         ] {
             page = page.replace(mark, &value);
         }

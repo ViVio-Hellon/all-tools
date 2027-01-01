@@ -9,7 +9,6 @@
 
 pub mod bridge;
 pub mod browser;
-pub mod calendar;
 pub mod catalog;
 pub mod cli;
 pub mod config;

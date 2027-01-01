@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, g, jsonify, request
 
-from calendar_app import app_config, db, follower
+from calendar_app import app_config, db
 from calendar_app.logging_utils import get_logger
 
 log = get_logger("app")
@@ -67,11 +67,8 @@ TOKEN_EXEMPT_PATHS = frozenset({"/api/health", "/api/alive"})
 #:   /api/shutdown     … 停止。``stop.bat`` は画面を持たない
 #:   /api/client-log   … 画面で起きたエラーの報告。**裏に回った画面の
 #:                       エラーこそ取りこぼしたくない**
-#:   /api/inner/record … 日報複合ツールの exe の記録。画面からではない
-#:                       (exe の合言葉で確かめる。``routes/inner.py``)
 SCREEN_EXEMPT_PATHS = frozenset({"/api/screen/claim", "/api/alive", "/api/ui-memory",
-                                 "/api/shutdown", "/api/client-log", "/api/inner/record",
-                                 "/api/inner/logs", "/api/inner/follow", "/api/inner/reply"})
+                                 "/api/shutdown", "/api/client-log"})
 
 #: 受け付けるホスト名。DNS リバインディング対策(上の 2 番)
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
@@ -111,40 +108,16 @@ def create_app(*, token: Optional[str] = None,
 
     tracing.install(app)
     _install_guards(app)
-    _install_owner_wait(app)
     app_config.screen_memory().install(app)      # 守り(合言葉)の直後。画面が覚えておく値
     _install_db(app)
     _register_routes(app)
     return app
 
 
-def _install_owner_wait(app: Flask) -> None:
-    """持ち主(exe か Python か)が決まるまで、業務の要求を待たせる。
-
-    待たせないと、始まりの遅い PC では、exe が受け持つ直前の登録を Python が自分で書き、
-    手元DB の持ち主が2つになる。起動の様子を答える口・終わる口・exe からの口は待たせない。
-    """
-    free = ("/", "/api/health", "/api/alive", "/api/shutdown")
-
-    @app.before_request
-    def _wait_owner() -> None:
-        if request.path not in free and not request.path.startswith(("/static/", "/api/inner/")):
-            follower.wait_settled()
-
-
 # ---------------------------------------------------------------------------
 # 守り
 # ---------------------------------------------------------------------------
 def _install_guards(app: Flask) -> None:
-    @app.errorhandler(follower.ExeFailed)
-    def _exe_failed(exc: Exception):
-        """exe に頼んだ仕事の答えが無い。**書けたかどうか分からない**ので、そう伝える。"""
-        log.error("exe に頼んだ仕事が終わりませんでした: %s", exc)
-        return jsonify({"error": {
-            "code": "exe_failed",
-            "message": "処理の答えが届きませんでした。登録や削除ができているか、"
-                       "画面を開き直して確かめてください。"}}), 503
-
     @app.before_request
     def _guard():                                  # noqa: ANN202
         path = request.path
@@ -254,7 +227,6 @@ def _register_routes(app: Flask) -> None:
     from .routes import diagnostics as diagnostics_routes
     from .routes import health as health_routes
     from .routes import history as history_routes
-    from .routes import inner as inner_routes
     from .routes import master as master_routes
     from .routes import screen as screen_routes
     from .routes import settings as settings_routes
@@ -268,4 +240,3 @@ def _register_routes(app: Flask) -> None:
     app.register_blueprint(master_routes.bp)
     app.register_blueprint(screen_routes.bp)
     app.register_blueprint(diagnostics_routes.bp)
-    app.register_blueprint(inner_routes.bp)

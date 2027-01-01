@@ -35,7 +35,7 @@ const REPLACE_WAIT: Duration = Duration::from_millis(50);
 
 /// この部品の外でしかできないこと
 pub trait Host: Send + Sync {
-    /// ログに1行。書くのは Python(2つのプロセスで書くと、行が欠けることがある)
+    /// ログに1行
     fn record(&self, name: &str, level: Level, trace: &str, text: &str);
     /// ログの書き先のいま。`again` なら、設定を読み直して書き先を決め直してから
     fn logs(&self, again: bool) -> Result<J, String>;

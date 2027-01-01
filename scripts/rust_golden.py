@@ -5382,9 +5382,54 @@ def stop_scene(rng, root, steps):
     return {"desks": [{"env": hide(d.env), "pid": d.pid, "app": d.m._setup.app, "app_id": d.app_id, "hosted": d.hosted, "flush": d.flush, "extra": d.extra, "leave": d.leave, "local": hide(str(d.m._setup.local_root))} for d in desks], "files": plain, "steps": out}
 
 
+def calendar_report(rng, many):
+    """カレンダーのログから作る、不具合の一覧と「なぜなぜ分析の材料」。前の形の行・Python の例外・読めない字を含む。"""
+    with tool_modules("calendar"):
+        from calendar_app import log_report as m
+    names = ["calendar.client", "calendar.app.uncaught", "calendar.app.request", "calendar.calendar_app.sync_service", "calendar.launcher", "x"]
+    head = "Traceback (most recent call last):"
+    frames = ['  File "C:\\一式\\tools\\calendar\\calendar_app\\db.py", line 12, in connect', '  File "/usr/lib/python3/sqlite3.py", line 5, in <module>', '  File "/x/app/routes/settings.py", line 77, in theme ', "    conn = open()", '  File "/a/start_app.py", line 9, in main']
+    links = ["The above exception was the direct cause of the following exception:", "During handling of the above exception, another exception occurred:"]
+    extras = [head, *frames, *links, "", "sqlite3.OperationalError: locked", "OSError: [Errno 13] 断られた", "    場所: a.js:3:7", "場所: b.js", "種類: error", "\t字下げ", "\ufffd 読めない字"]
+    scenes = []
+    for number in range(150 if many else 6):
+        root = WORK / f"記録{number}"
+        folders = [root / "logs", root / "共有" / "PC-1"]
+        refs, files = [], {}
+        for folder in folders:
+            folder.mkdir(parents=True)
+            for day in rng.sample(range(1, 12), rng.randint(1, 4)):
+                lines = [rng.choice(extras)] if rng.random() < .2 else []
+                for _ in range(rng.randint(0, 45)):
+                    name, when = rng.choice(names), f"2026/12/{day:02} {rng.randrange(24):02}:{rng.randrange(60):02}:{rng.randrange(60):02}"
+                    level, told = rng.choice(["DEBUG", "INFO", "INFO", "WARNING", "ERROR", "CRITICAL", "TRACE"]), rng.choice(["画面でエラー: こわれた", "登録しました | 続き", "", "長" * 230, "読めません: x"])
+                    if name.endswith("launcher") and rng.random() < .7:
+                        told = rng.choice([*m._BOOT_MARKS, "版: 4.7"]) + rng.choice(["", " …"])
+                    if rng.random() < .1:
+                        lines.append(f"{when} | {name} | {level} | {told}")
+                        continue
+                    trace = rng.choice(["-", "-", "", "r=ab12", "r=cd34", "s=77"])
+                    if rng.random() < .25:
+                        refs.append(f"E202612{day:02}-{rng.randrange(10 ** 6):06}-{rng.choice('ABC')}1Z")
+                        trace += f" 記録番号={refs[-1]}"
+                    lines.append(f"{when}{rng.choice(['', '.123', '.007'])} | {level} | {name} | {rng.choice(['MainThread', 'sync-1', '', 'waitress-0'])} | {trace} | {told}")
+                    lines += rng.sample(extras, rng.randint(0, 7)) if rng.random() < .35 else []
+                file = folder / f"calendar_202612{day:02}.log"
+                file.write_bytes((rng.choice(["\n", "\r\n"]).join(lines) + rng.choice(["", "\n"])).encode().replace("\ufffd".encode(), b"\xff"))
+                files[str(file.relative_to(root))] = file.read_bytes().hex()
+        (folders[0] / "calendar_20261399.log").write_bytes(b"x")
+        files["logs/calendar_20261399.log"] = b"x".hex()
+        hide = lambda v: json.loads(json.dumps(v, ensure_ascii=False).replace(str(root), PLACE))   # noqa: E731
+        wanted = [*rng.sample(refs, min(len(refs), 6)), "E20260101-000000-AAA", "", "X"]
+        scenes.append({"files": files, "recent": [[n, hide(m.recent_errors(days=36000, limit=n, folders=folders))] for n in (50, 3)],
+                       "reports": [[ref, hide(m.report(ref, folders=folders))] for ref in wanted]})
+        shutil.rmtree(root)
+    return {"場面": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
-         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
+         "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}

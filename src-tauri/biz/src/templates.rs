@@ -54,8 +54,12 @@ pub fn to_json(v: &J) -> String {
 
 /// 部品の宛先(`url_for('static', …)`)
 pub fn static_url(name: &str, version: &str) -> String {
-    let quoted: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"_.-~/!$&'()*+,;=:@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    format!("/static/{quoted}?v={version}")
+    let quoted = quote(name, b"_.-~/!$&'()*+,;=:@");
+    if version.is_empty() { format!("/static/{quoted}") } else { format!("/static/{quoted}?v={version}") }
+}
+
+fn quote(text: &str, keep: &[u8]) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 pub struct Pages {
@@ -63,7 +67,7 @@ pub struct Pages {
 }
 
 impl Pages {
-    /// `dir` の型紙を読む。`version` は部品の宛先に付ける版
+    /// `dir` の型紙を読む。`version` は部品の宛先に付ける版(付けないツールは空)
     pub fn new(dir: &Path, version: &str) -> Self {
         let mut env = Environment::new();
         env.set_loader(minijinja::path_loader(dir));
@@ -77,6 +81,7 @@ impl Pages {
             let v = serde_json::to_value(&v).map_err(|e| Error::new(ErrorKind::BadSerialization, e.to_string()))?;
             Ok(Value::from_safe_string(to_json(&v)))
         });
+        env.add_filter("urlencode", |v: Value| quote(&text_of(&v), b"_.-~/"));
         let version = version.to_string();
         env.add_function("url_for", move |endpoint: String, more: Kwargs| -> Result<String, Error> {
             if endpoint != "static" {

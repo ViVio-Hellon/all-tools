@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{calendar, kanban, native, nippou};
+use crate::{kanban, native, nippou};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -124,8 +124,6 @@ pub struct Shell {
     exiting: AtomicBool,
     /// 終わると決めた(画面からの書き込みをもう受けない)
     leaving: AtomicBool,
-    /// カレンダーの、exe が受け持つ業務
-    pub calendar: Arc<calendar::Front>,
     /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口の Python が教える)
     first_contact_min: AtomicU64,
     /// 管理者以外停止で、確認なしに閉じているところ([`crate::closing::force_close`]。1度だけ)
@@ -150,7 +148,6 @@ impl Shell {
             .filter_map(|t| Some((t.id.clone(), format!("http://127.0.0.1:{}/", view.port(&t.id)?).into())))
             .collect();
         let mut bridges = HashMap::new();
-        let calendar = Arc::new(calendar::Front::default());
         for tool in catalog.all() {
             let mut env = vec![
                 ("ALLTOOLS_SHELL".to_string(), "1".to_string()),
@@ -170,9 +167,6 @@ impl Shell {
                 env.push((name.clone(), if demo { "1" } else { "0" }.to_string()));
             }
             let secret = bridge::new_token();
-            if tool.id == calendar::ID {
-                env.push((calendar::ENV.to_string(), secret.clone()));
-            }
             if tool.id == kanban::ID {
                 env.push((kanban::ENV.to_string(), secret.clone()));
             }
@@ -190,15 +184,6 @@ impl Shell {
             };
             let made = Bridge::new(spec, bridge::new_token());
             native::install(&made, &root, tool, view.mode(), demo);
-            if tool.id == calendar::ID {
-                let front = calendar.clone();
-                made.set_on_closing(move |limit| front.close(limit));
-                let (front, weak, secret) = (calendar.clone(), Arc::downgrade(&made), secret.clone());
-                made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
-                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
-                    _ => front.forget(),
-                });
-            }
             if tool.id == nippou::ID {
                 let (weak, secret) = (Arc::downgrade(&made), secret.clone());
                 made.set_on_ask(move |ask| if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
@@ -223,7 +208,6 @@ impl Shell {
             view,
             screens: Screens::default(),
             bridges,
-            calendar,
             hands: OnceLock::new(),
             closing: AtomicBool::new(false),
             exiting: AtomicBool::new(false),

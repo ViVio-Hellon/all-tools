@@ -20,14 +20,14 @@ use crate::app_conf::AppConf;
 use crate::boot_page::BootPage;
 use crate::http::{same, Answer, Ask};
 use crate::log::{self, Level};
-use crate::native::{env, Failure, Inside, Said, Setup};
+use crate::native::{env, kit, Failure, Inside, Said, Setup};
 use crate::pyjson::{dumps, py_str};
 use crate::pynum::strip;
 use crate::pystr::head;
 use crate::remote_stop::{self, Desk, Hooks};
 use crate::templates::Pages;
-use crate::ui_memory::{self, ApplyError, Memory};
-use crate::{home, pyos};
+use crate::ui_memory::{self, Memory};
+use crate::{home, http, pyos};
 
 const LAUNCHER: &str = "launcher";
 const FRAME_ANCESTORS: &str = "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*";
@@ -126,13 +126,9 @@ fn prune_dirs(folder: &Path, older: Duration) {
     }
 }
 
-fn from_env(name: &str, other: PathBuf) -> PathBuf {
-    std::env::var(name).ok().filter(|t| !t.trim().is_empty()).map_or(other, |t| t.trim().into())
-}
-
 impl Inspection {
     pub fn new(setup: Setup) -> Arc<Self> {
-        let conf = AppConf::load(&from_env("INSPECTION_APP_CONFIG", setup.dir.join("config").join("app.json")), &json!({
+        let conf = AppConf::load(&kit::from_env("INSPECTION_APP_CONFIG", setup.dir.join("config").join("app.json")), &json!({
             "app_id": "nlm.inspection-sheet-print", "display_name": "点検表 選択・印刷", "version": "0.0.0", "monitor_level": 2,
             "local_dir_name": "InspectionSheetPrint", "server": {"host": "127.0.0.1", "port": 8781, "port_retry": 3},
             "monitoring": {"health_poll_seconds": 15, "job_poll_ms": 500}}));
@@ -196,17 +192,7 @@ impl Inspection {
     // --- 起動 ---
 
     fn prepare(&self) -> Result<(), Failure> {
-        for name in SUBDIRS {
-            let dir = self.local.join(name);
-            std::fs::create_dir_all(&dir).map_err(|e| Failure {
-                message: format!("作業用フォルダを作れません: {}", pyos::error_text(&e, &dir)),
-                hint: "書き込みの権限があるか、ディスクの空きがあるか確認してください。".into(), ..Failure::default()
-            })?;
-        }
-        let probe = self.local.join("runtime").join(".write-test");
-        std::fs::write(&probe, "ok").and_then(|_| std::fs::remove_file(&probe)).map_err(|e| Failure {
-            message: format!("作業用フォルダに書き込めません: {}", self.local.display()), hint: pyos::error_text(&e, &probe), ..Failure::default()
-        })?;
+        kit::ensure_dirs(&self.local, &SUBDIRS)?;
         if !self.conf.load_error.is_empty() {
             self.warn(LAUNCHER, &format!("{} — 既定値で起動します", self.conf.load_error));
         }
@@ -216,14 +202,10 @@ impl Inspection {
         self.info(LAUNCHER, &format!("アプリ本体: {}", self.setup.dir.display()));
         self.info(LAUNCHER, &format!("ローカル領域: {}", self.local.display()));
         let guard = (self.setup.claim)(&self.conf.text("app_id"), &self.local).map_err(|browser| {
-            let (message, hint) = if browser {
+            if browser {
                 self.warn(LAUNCHER, "ブラウザ版が動いているので、デスクトップ版は起動しません");
-                ("点検表のブラウザ版が動いています", "ブラウザ版とデスクトップ版は同時には使えません。\
-                  ブラウザの画面の「終了」(または stop.bat)で閉じてから、このタブの「もう一度開く」を押してください。")
-            } else {
-                ("点検表がほかの窓で動いています", "開いている窓をお使いください。")
-            };
-            Failure { message: message.into(), hint: hint.into(), ..Failure::default() }
+            }
+            kit::already_running("点検表", browser)
         })?;
         *held(&self.guard) = Some(guard);
         Ok(())
@@ -288,23 +270,11 @@ impl Inspection {
     fn boot(&self, forced_root: String) -> Boot {
         let (root, dir) = (&self.setup.bundle, &self.setup.dir);
         let own = dir.join("配布設定");
-        let at = from_env("INSPECTION_DISTRIBUTION_DIR", own.clone());
-        let integrated = match std::env::var("ALLTOOLS_DISTRIBUTION_DIR").ok().filter(|t| !t.trim().is_empty()) {
-            Some(custom) => Some(PathBuf::from(custom.trim()).join("日報複合ツール.json")),
-            None => (at == own).then(|| root.join("配布設定").join("日報複合ツール.json")),
-        };
-        let inside = at.parent().is_some_and(|tool| tool.parent().is_some_and(|t| pyos::file_name(t) == "tools" && t.parent().is_some_and(|r| r.join("config").join("tools.json").is_file())));
-        let named = |p: &Path| pyos::file_name(p);
-        let shown = if inside {
-            format!("日報複合ツールの一式の中の「tools\\{}\\{}」に入っています({})。配るときは一式の scripts\\make_dist.bat を実行してください\
-                     (大設定と各ツールの配布設定がまとめて入ります。大設定の「配布設定」に一覧があります)。",
-                    at.parent().map_or_else(String::new, named), named(&at), at.display())
-        } else {
-            String::new()
-        };
+        let at = kit::from_env("INSPECTION_DISTRIBUTION_DIR", own.clone());
+        let (integrated, shown) = (kit::integrated_file(root, at == own), kit::integrated_where(&at));
         Boot {
             data_dir: self.local.join("data"), backup_dir: self.local.join("backup"), cache_dir: self.local.join("cache"),
-            runtime_dir: self.local.join("runtime"), config: from_env("INSPECTION_BUSINESS_CONFIG", dir.join("config").join("inspection.json")),
+            runtime_dir: self.local.join("runtime"), config: kit::from_env("INSPECTION_BUSINESS_CONFIG", dir.join("config").join("inspection.json")),
             worker: dir.join("app").join("vbscript").join("excel_worker.vbs"), forced_root, demo: self.setup.demo,
             admin_default: std::env::var("INSPECTION_ADMIN_PASSWORD").unwrap_or_else(|_| crate::admin_password::FIRST.into()),
             places: Places {
@@ -446,15 +416,15 @@ impl Inspection {
     fn route(&self, business: &Business, ask: &Ask, reference: &str) -> Done {
         self.check(ask)?;
         if ask.path == ui_memory::PATH {
-            return Ok(self.ui_memory(ask));
+            let (status, v) = ui_memory::respond(&self.memory, ask);
+            return Ok(Answer::json(status, &v));
         }
         let allowed = methods(&ask.path);
         if allowed.is_empty() {
             return Ok(Answer::json(404, &error_body("not_found", "ページが見つかりません", None, reference)));
         }
         if !allowed.contains(&ask.method.as_str()) {
-            return Ok(Answer::new(405, "text/html; charset=utf-8", "<!doctype html>\n<html lang=en>\n<title>405 Method Not Allowed</title>\n\
-                                  <h1>Method Not Allowed</h1>\n<p>The method is not allowed for the requested URL.</p>\n"));
+            return Ok(http::not_allowed());
         }
         match ask.path.as_str() {
             "/" => self.main_page(business),
@@ -556,20 +526,6 @@ impl Inspection {
     fn note(&self, op: &str, more: J) -> String {
         let (reference, screen) = super::out::current();
         self.diary.record(op, "info", &reference, &screen, fields(more))
-    }
-
-    fn ui_memory(&self, ask: &Ask) -> Answer {
-        let error = |status: u16, code: &str, message: &str| Answer::json(status, &json!({"error": {"code": code, "message": message}}));
-        match ask.method.as_str() {
-            "GET" => Answer::json(200, &json!({"values": self.memory.values()})),
-            "POST" if ask.body.len() > ui_memory::MAX_BODY => error(413, "too_large", "大きすぎます"),
-            "POST" => match self.memory.apply(&ask.json(true).unwrap_or_default()) {
-                Ok(values) => Answer::json(200, &json!({"values": values})),
-                Err(ApplyError::Refused(why)) => error(400, "refused", why),
-                Err(ApplyError::Io(e)) => error(500, "write_failed", &format!("この端末に残せませんでした: {e}")),
-            },
-            _ => error(405, "method", "使えない呼び方です"),
-        }
     }
 
     fn logs(&self, more: J) -> J {

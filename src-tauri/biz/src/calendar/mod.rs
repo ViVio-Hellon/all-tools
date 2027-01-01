@@ -1,11 +1,13 @@
 //! カレンダー(`tools/calendar`)の業務の Rust 版。台帳の 暦1(印刷)・暦2(休み・連絡・履歴・同期)・暦3(設定・マスタ)。
 //!
-//! 手元DB・設定ファイルと、共有への書き込みの持ち主はここ(ログファイルだけは Python が書く)
+//! 手元DB・設定ファイル・ログファイルと、共有への書き込みの持ち主はここ。画面の道は [`desk`]
 
 pub mod access;
 pub mod admin;
 pub mod browse;
 pub mod deletes;
+pub mod desk;
+pub mod diary;
 pub mod entry;
 pub mod holiday;
 pub mod importer;
@@ -18,7 +20,9 @@ pub mod outbox;
 pub mod panel;
 pub mod print;
 pub mod records;
+pub mod report;
 pub mod rules;
+pub mod screen;
 pub mod screens;
 pub mod site;
 pub mod sources;
@@ -34,7 +38,7 @@ use std::time::Duration;
 
 use chrono::{Days, NaiveDate, NaiveDateTime};
 use rusqlite::Connection;
-use serde_json::{json, Value as J};
+use serde_json::json;
 
 use entry::{refuse, Answer, Body, Seen};
 use local::{Host, Local, Silent};
@@ -43,7 +47,6 @@ use sources::Places;
 use sync::Service;
 
 use crate::connection::connect_readonly;
-use crate::pyjson::py_str;
 use crate::pynum::py_int;
 use crate::sqlite_toolkit::error_text;
 
@@ -78,7 +81,7 @@ pub struct Facts {
     pub admin_given: bool,
 }
 
-/// 始めるときに Python から受け取るもの
+/// 始めるときに決まるもの
 #[derive(Clone, Default)]
 pub struct Boot {
     /// 手元の `data` フォルダ。**先にあるほうを使う**(Store 版の Python は、書いたものを別の所へ振り替える)
@@ -93,52 +96,6 @@ pub struct Boot {
     /// 紙に出す版(`VER4.5.0`)
     pub version: String,
     pub facts: Facts,
-}
-
-impl Facts {
-    fn read(data: &J) -> Option<Facts> {
-        let text = |k: &str| data.get(k)?.as_str().map(String::from);
-        Some(Facts {
-            version: text("version")?,
-            display_name: text("display_name")?,
-            problems: data.get("problems")?.as_array()?.iter().map(py_str).collect(),
-            app_root: text("app_root")?,
-            data_home: text("data_home")?,
-            settings_file: text("settings_file")?,
-            sqlite_file: text("sqlite_file")?,
-            backup: text("backup")?,
-            logs: text("logs")?,
-            local_root: text("local_root")?,
-            config_file: text("config_file")?,
-            dist: text("dist")?.into(),
-            dist_where: text("dist_where")?,
-            dist_whole: text("dist_whole").filter(|t| !t.is_empty()).map(Into::into),
-            admin: text("admin")?,
-            admin_given: data.get("admin_given")?.as_bool()?,
-        })
-    }
-}
-
-impl Boot {
-    pub fn read(data: &J) -> Option<Boot> {
-        let text = |k: &str| data.get(k)?.as_str().map(String::from);
-        let paths = |k: &str| data.get(k)?.as_array()?.iter().map(|h| h.as_str().map(PathBuf::from)).collect::<Option<_>>();
-        Some(Boot {
-            homes: paths("homes")?,
-            backups: paths("backups")?,
-            places: Places {
-                app_dir: text("app_dir")?.into(),
-                home: text("home")?.into(),
-                data_dir: text("data_dir")?,
-                master_dir: text("master_dir")?,
-            },
-            login: text("login")?,
-            pc: text("pc")?,
-            operator: text("operator")?,
-            version: text("version")?,
-            facts: Facts::read(data.get("facts")?)?,
-        })
-    }
 }
 
 pub struct Business {
@@ -169,7 +126,7 @@ impl Business {
     /// 印刷用の1枚。読めなければ理由
     pub fn print(&self, year: i64, month: i64, now: NaiveDateTime) -> Result<String, String> {
         let (year, month) = print::clamp(year, month);
-        let values = self.local.conf_checked()?;
+        let values = self.local.conf();
         let my_line = sources::text(&values, "PCライン");
         let start = print::grid_start(year, month);
         let conn = connect_readonly(&self.local.file("calendar.db"), Duration::from_secs(5)).map_err(|e| format!("手元DB を開けません: {e}"))?;
@@ -183,108 +140,99 @@ impl Business {
     /// 読むだけの口か
     pub fn reads(path: &str) -> bool {
         ["/api/calendar", "/api/workers", "/api/comment-targets", "/api/history", "/api/sync", "/api/settings", "/api/master"].contains(&path)
-            || path.starts_with("/api/day/") || path.starts_with("/api/history/day/")
+            || ["/api/day/", "/api/history/day/"].iter().any(|head| path.strip_prefix(head).is_some_and(|day| !day.is_empty()))
     }
 
     /// 終わる前に、未送信を送れるだけ送る。返すのは残した数
-    fn leaving(&self, limit: Duration) -> i64 {
+    pub fn leaving(&self, limit: Duration) -> i64 {
         self.left.store(true, Ordering::SeqCst);
         self.service.send_before_exit(limit)
     }
 
-    /// 窓を閉じて終わるとき。もう送り終えていれば何もしない
-    pub fn closing(&self, limit: Duration) {
-        if !self.left.load(Ordering::SeqCst) {
-            self.local.logged("-", || self.leaving(limit));
-        }
-        self.stop();
+    /// 画面が読むだけの口。受け持ちでなければ `None`
+    pub fn read(&self, path: &str, query: &[(String, String)], today: NaiveDate) -> Option<Answer> {
+        Self::reads(path).then(|| self.view(path, query, today))
     }
 
-    /// 画面が読むだけの口。受け持ちでない・指定を読めない・思わぬ失敗なら None(Python が答える)
-    pub fn read(&self, path: &str, query: &[(String, String)], today: NaiveDate) -> Option<(u16, J)> {
+    fn view(&self, path: &str, query: &[(String, String)], today: NaiveDate) -> Answer {
+        const DAY: &str = "日付の形式が正しくありません。";
+        const MONTH: &str = "年月の指定が正しくありません。";
         let given = |key: &str, default: i64| query.iter().find(|(k, _)| k == key).map_or(Some(default), |(_, v)| py_int(v));
+        let bad = |message: &str| Ok(refuse(400, "bad_request", message));
+        let sql = |e: rusqlite::Error| error_text(&e);
         if path == "/api/sync" {
-            return Some((200, self.service.to_json(today)));
+            return Ok((200, self.service.to_json(today)));
         }
         if path == "/api/master" {
             let word = |key: &str, default: &str| query.iter().find(|(k, _)| k == key).map_or(default, |(_, v)| v.as_str()).to_string();
             let wish = master::Wish { query: word("q", ""), sort: word("sort", ""), desc: ["1", "true"].contains(&word("desc", "").as_str()) };
-            return Some((200, master::page(&self.local, &word("table", store::MEMBERS), &wish)));
+            return Ok((200, master::page(&self.local, &word("table", store::MEMBERS), &wish)));
         }
-        let conn = self.local.connect().ok()?;
+        // 日付は、手元DB を開く前に確かめる
+        let day = match path.strip_prefix("/api/day/").or_else(|| path.strip_prefix("/api/history/day/")) {
+            Some(text) => match screens::parse_date(text) {
+                Some(day) => Some(day),
+                None => return bad(DAY),
+            },
+            None => None,
+        };
+        let conn = self.open()?;
         if path == "/api/settings" {
-            return self.settings_view(&conn).ok().map(|v| (200, v));
+            return Ok((200, self.settings_view(&conn)?));
         }
         let mine = self.local.my_line();
         if path == "/api/workers" {
-            return screens::worker_options(&conn, &mine).ok().map(|v| (200, v));
+            return Ok((200, screens::worker_options(&conn, &mine).map_err(sql)?));
         }
         let rights = self.local.rights(&mine);
         let eyes = Eyes { line: &mine, rights: &rights };
         use chrono::Datelike;
-        let listed = || Choices::read(&conn, today, &eyes).ok()?;
-        let not_listed = |text: String| Some(refuse(422, "not_listed", text));
-        let done = match path {
-            "/api/calendar" => {
-                let (y, m) = (given("year", today.year().into())?, given("month", today.month().into())?);
+        let listed = || Choices::read(&conn, today, &eyes).map_err(sql)?.ok_or_else(|| "年月の形を読めない登録があります".to_string());
+        let not_listed = |text: String| Ok(refuse(422, "not_listed", text));
+        let done = match (path, day) {
+            ("/api/calendar", _) => {
+                let (Some(y), Some(m)) = (given("year", today.year().into()), given("month", today.month().into())) else { return bad(MONTH) };
                 screens::month(&conn, y, m, today, &eyes).map(|mut v| {
                     v["sync"] = self.service.to_json(today);
                     v
                 })
             }
-            "/api/comment-targets" => screens::comment_targets(&conn, &eyes),
-            "/api/history" => {
+            ("/api/comment-targets", _) => screens::comment_targets(&conn, &eyes),
+            (path, Some(day)) if path.starts_with("/api/day/") => screens::day(&conn, day, &eyes),
+            (_, Some(day)) => {
+                if !listed()?.has(day.year().into(), day.month().into()) {
+                    return not_listed("その日は履歴として選べません。".into());
+                }
+                screens::history_day(&conn, day, &eyes)
+            }
+            _ => {
                 let listed = listed()?;
                 let Some(last) = listed.latest() else {
-                    return Some((200, json!({"choices": listed.to_json(), "month": null})));
+                    return Ok((200, json!({"choices": listed.to_json(), "month": null})));
                 };
-                let (y, m) = (given("year", last.0)?, given("month", last.1)?);
+                let (Some(y), Some(m)) = (given("year", last.0), given("month", last.1)) else { return bad(MONTH) };
                 if !(1..=12).contains(&m) || !listed.has(y, m) {
                     return not_listed(format!("{y}年{m}月は履歴として選べません(選べるのは、登録がある最も古い月から先月までです)。"));
                 }
                 screens::history_month(&conn, y, m, today, &eyes, &listed).map(|v| json!({"choices": listed.to_json(), "month": v}))
             }
-            _ => {
-                if let Some(day) = path.strip_prefix("/api/day/") {
-                    screens::day(&conn, screens::parse_date(day)?, &eyes)
-                } else {
-                    let day = screens::parse_date(path.strip_prefix("/api/history/day/")?)?;
-                    if !listed()?.has(day.year().into(), day.month().into()) {
-                        return not_listed("その日は履歴として選べません。".into());
-                    }
-                    screens::history_day(&conn, day, &eyes)
-                }
-            }
         };
-        done.ok().map(|v| (200, v))
+        Ok((200, done.map_err(sql)?))
     }
 
-    /// Python から頼まれた仕事。`Err` は思わぬ失敗(Python が記録番号を付けて断る)
-    pub fn ask(&self, what: &str, given: &J, today: NaiveDate) -> Result<J, String> {
-        let body = || given.get("body").and_then(J::as_object).cloned().unwrap_or_default();
-        let reply = |work: fn(&Self, &Body, NaiveDate) -> Answer| work(self, &body(), today).map(|(status, body)| json!({"status": status, "body": body}));
-        let limit = |k: &str| Duration::try_from_secs_f64(given.get(k).and_then(J::as_f64).unwrap_or(0.0)).unwrap_or_default();
-        if let Some(done) = self.panel(what, &body(), today) {
-            return done.map(|(status, body)| json!({"status": status, "body": body}));
-        }
-        match what {
-            "rest" => reply(Self::rest),
-            "comment" => reply(Self::comment),
-            "delete" => reply(Self::delete),
-            "sync" => {
-                let s = self.service.status();
-                Ok(json!({"state": s.state.key().to_uppercase(), "pending": s.pending, "message": s.message, "sent_at": s.sent_at, "received_at": s.received_at,
-                          "busy": self.service.is_busy(), "configured": self.service.configured(), "reachable": self.service.reachable(), "enabled": self.service.enabled()}))
-            }
-            "busy" => Ok(self.service.is_busy().into()),
-            "start" => {
-                self.begin();
-                Ok(J::Null)
-            }
-            "unsent" => Ok(self.service.unsent().into()),
-            "before_exit" => Ok(self.leaving(limit("wait")).into()),
-            other => Err(format!("知らない頼みです: {other}")),
-        }
+    /// 画面が書くだけの口か(`/api/` の後ろの道)
+    pub fn writes(what: &str) -> bool {
+        ["rest", "comment", "delete"].contains(&what) || panel::work(what)
+    }
+
+    /// 画面が書く口(`/api/` の後ろの道)。受け持ちでなければ `None`
+    pub fn post(&self, what: &str, body: &Body, today: NaiveDate) -> Option<Answer> {
+        Some(match what {
+            "rest" => self.rest(body, today),
+            "comment" => self.comment(body, today),
+            "delete" => self.delete(body, today),
+            what => return self.panel(what, body, today),
+        })
     }
 
     /// 終わる: 定期の同期を止める
