@@ -34,6 +34,7 @@ class FlashReportTests(flow.ScenarioCase):
 
     def page(self, day: str, shift: str, page: int, worker: str, count: int) -> None:
         from nippou.db.models import DetailRecord, HeaderRecord
+        from nippou.services import summary                  # 器が読み直したほう(いま動いている部品)
 
         key = dict(report_date=day, line="L-1", shift=shift, page=page)
         start = "07" if shift == "1直" else "15"
@@ -100,6 +101,31 @@ class FlashReportTests(flow.ScenarioCase):
         with patch("nippou.services.day_csv.owner_line", return_value="機側"):
             self.page("2026年11月26日", "1直", 1, "山田", 60)
         self.assertFalse((self.out / "L-1.json").exists())
+
+    def test_集計を作らない直が同じ日に2つあっても終わる(self) -> None:
+        """全部が集計から除く人の直は、集計が無いまま残る。速報を書くたびに
+        「まだ無い直」として作り直しに行き、そこでまた速報を書き…と入れ子になって、終わらなかった。"""
+        for shift in ("2直", "3直"):
+            self.page("2026年11月26日", shift, 1, "人2", 500)
+        user_settings.save(config.KEY_FLASH_DIR, str(self.out))
+        from nippou.services import agg_exclude, summary     # 器が読み直したほう(いま動いている部品)
+        made, real = [], summary._refresh_shift
+
+        def counted(repo, *key, **given):
+            made.append(key[2])
+            if len(made) > 60:
+                raise RuntimeError("終わらない")
+            return real(repo, *key, **given)
+
+        with patch.object(agg_exclude, "load", return_value=agg_exclude.Rules(workers={"人2"})), patch.object(summary, "_refresh_shift", counted):
+            for shift in ("2直", "3直"):
+                summary.refresh_shift(self.repo(), "2026年11月26日", "L-1", shift)
+            made.clear()
+            self.page("2026年11月26日", "1直", 1, "人1", 60)
+        self.assertEqual(made[:1], ["1直"])
+        self.assertEqual(sorted(made[1:]), ["2直", "3直"])
+        got = self.read()
+        self.assertEqual((got["shift"], got["shifts"], got["day_total"]), ("1直", {"1直": 60.0}, 60.0))
 
     def test_書けなくても保存は止めない(self) -> None:
         user_settings.save(config.KEY_FLASH_DIR, str(self.out))

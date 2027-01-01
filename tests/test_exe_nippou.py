@@ -222,9 +222,13 @@ class NippouTests(_exe.ExeCase):
             out += [self.get("/api/gw/lot", {"lot_no": lot}) for lot in ("a000001", "A000002", "B000001", "Z9", "")]
             out += [self.get("/api/gw/order", {"order_no": order, "vertical_bands": 2}) for order in ("J1", "J2", "J9", "")]
             sheet = {"thickness_mm": 1.5, "width_mm": 1000, "length_mm": 2000, "count": 100, "vertical_bands": 2, "horizontal_bands": 3, "pack_height_mm": 20000, "pallet_weight_kg": 35, "stack_pattern": 1, "band_kind": "シール無", "lot_no": "A000001"}
-            out += [self.get("/api/gw/calculate", {**sheet, **more}) for more in ({}, {"input_weight_kg": 900, "use_vc": True, "vc_side_a": True, "vc_name_a": "V1"}, {"count": 0}, {"band_kind": "無い"}, {"use_vc": True, "vc_side_a": True, "vc_name_a": "無い"})]
+            def after_second(ask):
+                """一覧は秒までの時刻で並ぶ。同じ秒に入るかどうかで並びが変わらないように、次の秒まで待ってから頼む。"""
+                time.sleep(1.05 - time.time() % 1)
+                return ask()
+            out += [after_second(lambda: self.get("/api/gw/calculate", {**sheet, **more})) for more in ({}, {"input_weight_kg": 900, "use_vc": True, "vc_side_a": True, "vc_name_a": "V1"}, {"count": 0}, {"band_kind": "無い"}, {"use_vc": True, "vc_side_a": True, "vc_name_a": "無い"})]
             asked = "&".join(f"{k}={v}" for k, v in sheet.items() if k != "band_kind")
-            out += [self.page("/report/gw?packs=3&print=1&" + asked), self.page("/report/gw?count=0"), self.page("/gw/records")]
+            out += [after_second(lambda: self.page("/report/gw?packs=3&print=1&" + asked)), self.page("/report/gw?count=0"), self.page("/gw/records")]
             out.append(self.get("/api/gw/master"))
             out.append(self.masters())
             out += [re.sub(r"\d\d:\d\d:\d\d", "<時刻>", self.steady(p.read_text(encoding="utf-8-sig"))) for p in sorted(self.place.rglob("GW計算記録*.csv"))]
