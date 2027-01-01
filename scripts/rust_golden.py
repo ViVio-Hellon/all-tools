@@ -6225,8 +6225,9 @@ def settings_texts(rng, many):
             local, shared = place(storage.local_places(), "important"), place(storage.shared_places())
         values = [{}, {"access_dir": "Z:\\共有", "gw_reference_dir": "\\\\ｻｰﾊﾞ\\参照", "report_output_dir": " d:/出力", "admin_password": "x"}, {"access_dir": "C:\\共有", "gw_reference_dir": "~/参照", "log_dir": "~", "sound_dir": "", "coil_master_file": "E:\\x.sqlite3", "wip_master_2_lot_file": "あ.sqlite3", "line_target_file": "q:\\目標.csv"},
                   {"access_dir": 5, "gw_reference_dir": True, "material_master_dir": "相対/下", "vc_master_dir": '"Y:\\VC"'}]
-        home = str(Path.home())
-        warned = [[v, [{**w, "text": w["text"].replace(home, PLACE)} for w in s.distribution_warnings(v)]] for v in values]
+        home = str(WORK / "家")                                  # 道具のフォルダが利用者フォルダの下にある PC でも、同じ答えにする
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            warned = [[v, [{**w, "text": w["text"].replace(home, PLACE)} for w in s.distribution_warnings(v)]] for v in values]
     return {"fields": fields, "tabs": [vars(t) for t in s.TABS], "default_tab": s.DEFAULT_TAB, "groups": [[key, label, list(members)] for key, label, members in s.PATH_GROUPS], "keys": s.PATH_KEY_NAMES, "file_tab": s.FILE_TAB, "created_on_use": sorted(s.CREATED_ON_USE),
             "local": local, "shared": shared, "stop_groups": [{"category": name, "number": no, "call": call, "table": table, "kind": stop_csv.CHAR_TYPE_WORDS[kind]} for no, name, table, call, kind in stop_csv.CATEGORIES], "stop_note": list(stop_csv.NOTE), "stop_header": list(stop_csv.HEADER), "target_note": targets.CSV_NOTE,
             "rename_kinds": list(line_rename.KINDS), "copy_kinds": list(accdb_copy.KINDS), "launchers": list(distribution.LAUNCHERS), "readme": distribution._readme({"created_at": "<日時>", "created_on": "<PC>", "settings": {}}, []), "labels": {k: s.setting_label(k) for k in sorted(distribution.SETTING_KEYS)}, "warned": warned}
