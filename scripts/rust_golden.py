@@ -5611,13 +5611,55 @@ def rights(rng, many):
     return {"場面": out}
 
 
+def tabs(rng, many):
+    """打てるタブは1つだけ(`logic/tab_lock`)と、止まっていた時間を数えない時計(`awake_clock`)。"""
+    from nippou import awake_clock
+    from nippou.logic import tab_lock
+    pick, out = rng.choice, []
+    for _ in range(600 if many else 60):
+        desk, now, steps = tab_lock.TabDesk(), 1000.0, []
+        for _ in range(rng.randrange(5, 30)):
+            now += pick([0.0, 0.5, 4.9, 5.0, 15.0, 15.1, 40.0, 700000.0] if rng.random() < 0.9 else [0.1])
+            act, token = pick(["claim", "claim", "ping", "ping", "ping", "take", "hide", "release", "write", "may_edit"]), pick(["a", "b", "c", ""])
+            hidden, loaded = rng.random() < 0.25, pick([None, None, now - 1.0, now - 20.0, now + 5.0])
+            if act == "claim":
+                got = desk.claim(token, now=now, hidden=hidden, loaded=loaded).as_dict()
+            elif act == "ping":
+                got = desk.ping(token, now=now, hidden=hidden).as_dict()
+            elif act == "take":
+                got = desk.take(token, now=now).as_dict()
+            elif act == "hide":
+                got = desk.hide(token, now=now)
+            elif act == "release":
+                got = desk.release(token, now=now, loaded=loaded)
+            elif act == "write":
+                got = desk.note_write(token, now=now)
+            else:
+                got = [desk.may_edit(token, now=now), desk.stale(token, now=now)]
+            steps.append([act, token, enc(now), hidden, enc(loaded), enc(got)])
+        out.append(steps)
+    clocks = []
+    for _ in range(200 if many else 30):
+        at = [100.0, 5000.0]
+        clock, steps = awake_clock.AwakeClock(lambda: at[0], lambda: at[1]), []
+        clock.start(thread=False)
+        for _ in range(rng.randrange(2, 12)):
+            step = pick([0.5, 2.0, 6.0, 6.5, 600.0])
+            at[0] += step
+            at[1] += step + pick([0.0, 0.0, 5.0, 900.0, -50.0])
+            got = clock.now()
+            steps.append([enc(at[0]), enc(at[1]), enc(got), enc(clock.last_resume.as_dict() if clock.last_resume else None)])
+        clocks.append(steps)
+    return {"タブ": out, "時計": clocks}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs}
 
 
 def text_of(data) -> str:

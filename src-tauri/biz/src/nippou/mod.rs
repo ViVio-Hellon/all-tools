@@ -31,6 +31,7 @@ mod standard_push;
 mod standard_view;
 pub mod store;
 mod summary;
+pub mod tabs;
 pub mod test_mode;
 mod vc;
 mod view;

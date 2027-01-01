@@ -6,6 +6,7 @@
 //! 名前(欄・関数)は、読み比べやすいように Python の元と同じにしてある。
 
 // 土1 丸め・文字
+pub mod awake_clock;
 pub mod calculations;
 mod fold_table;
 mod nd_table;
