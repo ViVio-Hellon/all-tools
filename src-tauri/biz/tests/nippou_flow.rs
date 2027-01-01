@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use alltools_biz::access_bridge::Done;
 use alltools_biz::log;
@@ -17,35 +17,14 @@ use alltools_biz::nippou::entry::screen::Recall;
 use alltools_biz::nippou::progress::Step;
 use alltools_biz::nippou::rights::Rights;
 use alltools_biz::nippou::send::roll_lines;
-use alltools_biz::nippou::store::{raw, Key, PageKey, Store};
+use alltools_biz::nippou::store::{Key, PageKey, Store};
 use alltools_biz::nippou::work::Work;
 use alltools_biz::source_db::Copier;
 use base64::Engine;
+use common::local::*;
 use common::*;
-use regex::Regex;
 use rusqlite::Connection;
-use serde_json::{json, Map, Value as J};
-
-/// DB の表ぜんぶ(見本の `hand_rows` と同じ形)
-fn dump(path: &Path) -> J {
-    if !path.exists() || std::fs::read(path).unwrap().starts_with(b"broken") {
-        return json!({});
-    }
-    let conn = Connection::open(path).unwrap();
-    let tables: Vec<(String, String)> = conn.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name<>'sqlite_sequence'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
-    tables.into_iter().map(|(name, _)| {
-        let mut st = conn.prepare(&format!("SELECT * FROM \"{name}\" ORDER BY rowid")).unwrap();
-        let width = st.column_count();
-        let mut rows: Vec<Vec<J>> = st.query_map([], |r| (0..width).map(|i| Ok(enc(&raw(r.get_ref(i)?)))).collect()).unwrap().map(Result::unwrap).collect();
-        if name == "backup_pending" {
-            rows.iter_mut().for_each(|r| r[4] = json!(s(&r[4]).split('#').next()));
-        }
-        if name == "T_共有保存履歴" || name == "push_history" {
-            rows.iter_mut().for_each(|r| r[0] = json!("番号"));
-        }
-        (name, json!(rows))
-    }).collect::<Map<_, _>>().into()
-}
+use serde_json::{json, Value as J};
 
 fn page_key(v: &J) -> PageKey {
     (s(&v[0]).into(), s(&v[1]).into(), s(&v[2]).into(), v[3].as_i64().unwrap())
@@ -56,12 +35,6 @@ fn key(v: &J) -> Key {
 fn moved(m: &Moved) -> J {
     json!({"written": m.written, "removed": m.removed, "pulled": m.pulled, "pending": m.pending, "error": m.error, "message": m.message(), "adopted": m.adopted, "shifts": m.shifts})
 }
-/// OS が断った文は、Windows と Linux で番号と言葉が違う
-fn calm(v: &J) -> J {
-    static WHY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(Errno|WinError) \d+\] [^:]*:").unwrap());
-    serde_json::from_str(&WHY.replace_all(&v.to_string(), "[断り]:")).unwrap()
-}
-
 fn block(root: &Path, at: &str) {
     let path = root.join(at);
     let aside = path.with_file_name(format!("{}よけ", path.file_name().unwrap().to_string_lossy()));
@@ -239,7 +212,11 @@ fn close_act(desk: &Desk, x: &J) -> J {
     let rights = Rights::default();
     let current = |work: &Work| work.current_key(&Store::open(&desk.conf.sqlite_path()).unwrap().shift_rows().unwrap(), desk.now().at);
     match s(&x["act"]) {
-        "閉じる" => said(desk.close(&work_of(desk, &x["ctx"]), &rights), |c| json!([c.body, c.pressed, c.queued as i64])),
+        "閉じる" => {
+            let pressed = Mutex::new(Vec::new());
+            let got = desk.close(&work_of(desk, &x["ctx"]), &rights, &|name, line, extra| pressed.lock().unwrap().push([name, line, extra].map(String::from)));
+            said(got, |c| json!([c.body, *pressed.lock().unwrap(), c.queued as i64]))
+        }
         "引き継ぐ" => {
             let work = work_of(desk, &x["ctx"]);
             said(desk.take_over(&current(&work), s(&x["worker"]), work.editor(&rights)), |g| g.json())
@@ -252,13 +229,6 @@ fn close_act(desk: &Desk, x: &J) -> J {
         "様子" => said(Ok::<_, String>(desk.rebuild_told()), |g| g),
         other => panic!("{other}"),
     }
-}
-
-/// 同じ記録が続いたら1つにする。1枚だけの束が送れなかったとき、Python は同じ1枚をもう一度送って同じ記録を2つ残す(exe は1度で断る)
-fn once(logs: &J) -> J {
-    let mut out: Vec<J> = list(logs).to_vec();
-    out.dedup();
-    json!(out)
 }
 
 #[test]

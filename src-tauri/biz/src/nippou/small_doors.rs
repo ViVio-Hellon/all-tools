@@ -27,27 +27,27 @@ const CLIENT_PER_MINUTE: usize = 30;
 
 pub(super) const WAYS: &[Way] = &[
     ("POST", "/api/tab/claim", |me, req| me.tab_named(req, |me, req, tab| {
-        let v = held(&me.tabs).claim(tab, me.awake.now(), hidden(req), number_of(req.body().get("loaded")));
+        let v = held(&me.tabs).claim(tab, me.desk.now().awake, hidden(req), number_of(req.body().get("loaded")));
         if !v.may_edit {
             log::info(TAB, &format!("2枚目のタブが開きました(見るだけ): others={}", v.others));
         }
         v.json()
     })),
-    ("POST", "/api/tab/ping", |me, req| me.tab_named(req, |me, req, tab| held(&me.tabs).ping(tab, me.awake.now(), hidden(req)).json())),
+    ("POST", "/api/tab/ping", |me, req| me.tab_named(req, |me, req, tab| held(&me.tabs).ping(tab, me.desk.now().awake, hidden(req)).json())),
     ("POST", "/api/tab/take", |me, req| me.tab_named(req, |me, _, tab| {
         log::info(TAB, "入力するタブが移りました");
-        held(&me.tabs).take(tab, me.awake.now()).json()
+        held(&me.tabs).take(tab, me.desk.now().awake).json()
     })),
     ("POST", "/api/tab/hide", |me, req| {
         let tab = beacon(req);
         if !tab.is_empty() {
-            held(&me.tabs).hide(&tab, me.awake.now());
+            held(&me.tabs).hide(&tab, me.desk.now().awake);
         }
         Ok(say(200, &json!({"ok": true})))
     }),
     ("POST", "/api/tab/release", |me, req| {
         let tab = beacon(req);
-        if !tab.is_empty() && !held(&me.tabs).release(&tab, me.awake.now(), number_of(req.body().get("loaded"))) {
+        if !tab.is_empty() && !held(&me.tabs).release(&tab, me.desk.now().awake, number_of(req.body().get("loaded"))) {
             log::info(TAB, "閉じる合図より先に、同じタブの新しい画面が名乗っていました(外しません)");
         }
         Ok(say(200, &json!({"ok": true})))

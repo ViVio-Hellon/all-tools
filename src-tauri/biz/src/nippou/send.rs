@@ -252,7 +252,7 @@ impl Desk {
         Pressed { at: iso(self.now().at), key_text: format!("{date} {shift}").trim().into(), by: AUTO_PRESSED_BY.into(), via: via.into() }
     }
     /// 押した記録の1行
-    pub fn history_row(&self, store: &Store, pressed: &Pressed, key: &Key, pages: usize, result: &str, failed: usize, detail: &str) -> Done<J> {
+    pub fn history_row(&self, store: &Store, pressed: &Pressed, key: &Key, pages: usize, (result, failed, detail): (&str, usize, &str)) -> Done<J> {
         Ok(json!({"id": new_id(), "pressed_at": pressed.at, "report_date": key.0, "line": key.1, "shift": key.2, "pages": pages, "worker": store.shift_workers(key)?.join("・"), "result": result,
             "failed_pages": failed, "detail": detail, "pressed_key": pressed.key_text, "pressed_by": pressed.by, "via": pressed.via, "terminal": self.pc}))
     }
@@ -278,10 +278,10 @@ impl Desk {
             let result = if ng == 0 { "送れた" } else if ok == 0 { "送れなかった" } else { "一部送れなかった" };
             let later = backfill_note(&store, &key)?;
             let detail: Vec<&str> = later.iter().map(String::as_str).chain(why).collect();
-            rows.push(self.history_row(&store, pressed, &key, ok + ng, result, ng, &detail.join(" / "))?);
+            rows.push(self.history_row(&store, pressed, &key, ok + ng, (result, ng, &detail.join(" / ")))?);
         }
         if rows.is_empty() {
-            rows.push(self.history_row(&store, pressed, current, 0, "送るもの無し", 0, "")?);
+            rows.push(self.history_row(&store, pressed, current, 0, ("送るもの無し", 0, ""))?);
         }
         drop(store);
         self.add_history(rows)
@@ -292,7 +292,7 @@ impl Desk {
         for r in reports {
             let [first, more @ ..] = &r.findings[..] else { continue };
             let more = if more.is_empty() { String::new() } else { format!("(ほか{}件)", more.len()) };
-            rows.push(self.history_row(&store, pressed, &r.key, r.pages, "関門で止めた", 0, &format!("{}{more}", first.message))?);
+            rows.push(self.history_row(&store, pressed, &r.key, r.pages, ("関門で止めた", 0, &format!("{}{more}", first.message)))?);
         }
         drop(store);
         self.add_history(rows)

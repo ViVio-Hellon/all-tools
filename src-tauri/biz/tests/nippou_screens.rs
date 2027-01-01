@@ -1,0 +1,188 @@
+//! 日8 画面の道: 見本と同じ要求を順に送り、答え・手元DB・控え・書いたファイル・記録が Python と同じか
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use alltools_biz::access_bridge::Done;
+use alltools_biz::http::{Answer, Ask};
+use alltools_biz::log;
+use alltools_biz::native::{Inside, Setup};
+use alltools_biz::nippou::desk::Now;
+use alltools_biz::nippou::front::Nippou;
+use common::local::*;
+use common::*;
+use rusqlite::Connection;
+use serde_json::{json, Value as J};
+use sha2::{Digest, Sha256};
+
+const TOKEN: &str = "e59088e8a880e89189";
+const TOPS: [&str; 8] = ["出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work"];
+
+#[test]
+fn 画面の字が見本と同じ() {
+    let ours = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/texts/nippou_entry.json")).unwrap();
+    assert_eq!(golden("日8_画面_字.json"), serde_json::from_str::<J>(&ours).unwrap(), "src/texts/nippou_entry.json を、見本と同じ中身に置き直してください");
+}
+
+#[test]
+fn 入力画面の道が全件同じ() {
+    run("日8_画面_入力.json");
+}
+
+fn mark(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes)[..8])
+}
+
+/// 版が上がるたびに変わるものを伏せる
+fn hide(text: &str, me: &Nippou, root: &Path) -> J {
+    let (stamp, label, version) = me.names();
+    placed(&json!(text.replace(&stamp, "<印>").replace(&label, "<版>").replace(&version, "<版>")), root)
+}
+
+fn told(a: &Answer, me: &Nippou, root: &Path) -> J {
+    let kind = a.headers.iter().find(|(k, _)| k == "Content-Type").map_or("", |(_, v)| v.as_str());
+    let text = || String::from_utf8(a.body.clone()).unwrap();
+    if kind.contains("json") {
+        return placed(&enc_all(&serde_json::from_str(&text()).unwrap()), root);
+    }
+    if kind.contains("html") {
+        let page = json!(s(&hide(&text(), me, root)).replace('\\', "/"));
+        return if std::env::var_os("GOLDEN_FULL").is_some() { page } else { json!({"長さ": s(&page).chars().count(), "印": mark(s(&page).as_bytes())}) };
+    }
+    if kind.starts_with("text/") { placed(&json!(text()), root) } else { json!(hex(&Sha256::digest(&a.body))) }
+}
+
+fn put_files(root: &Path) -> BTreeMap<String, J> {
+    let tops: Vec<&str> = TOPS.into_iter().chain(["控え"]).collect();
+    let mut out: BTreeMap<String, J> = files_if(root, &tops, |name| !name.contains(".sqlite3") && !name.contains(".lock"));
+    for (name, v) in &mut out {
+        if name.ends_with(".json") {
+            *v = placed(&json!(String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap())), root);
+        }
+    }
+    out
+}
+
+/// 見るDB。名前 → 場所
+fn places(root: &Path) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::from([("PC1".to_string(), root.join("PC1/data/nippou_local.sqlite3"))]);
+    let mut dirs = vec![root.join("控え"), root.join("共有")];
+    while let Some(dir) = dirs.pop() {
+        for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|e| e == "sqlite3") {
+                out.insert(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), p);
+            }
+        }
+    }
+    out
+}
+
+fn sql(path: &Path, statements: &J) {
+    let mut conn = Connection::open(path).unwrap();
+    let all = conn.transaction().unwrap();
+    for st in list(statements) {
+        let values: Vec<rusqlite::types::Value> = list(st)[1..].iter().map(|v| match value(v) {
+            alltools_biz::pynum::Value::Null => rusqlite::types::Value::Null,
+            alltools_biz::pynum::Value::Bool(b) => i64::from(b).into(),
+            alltools_biz::pynum::Value::Int(i) => i.into(),
+            alltools_biz::pynum::Value::Float(x) => x.into(),
+            alltools_biz::pynum::Value::Text(t) => t.into(),
+            alltools_biz::pynum::Value::Blob(b) => b.into(),
+        }).collect();
+        all.execute(s(&st[0]), rusqlite::params_from_iter(values)).unwrap();
+    }
+    all.commit().unwrap();
+}
+
+fn run(name: &str) {
+    let (g, mut d) = (golden(name), Diff::default());
+    for (n, scene) in list(&g["場面"]).iter().enumerate() {
+        let temp = Temp::new("biz_screens");
+        let root = &temp.0;
+        let home = root.join("家");
+        let refs = home.join("NippouGwRef");
+        for dir in [&refs, &root.join("控え"), &root.join("共有"), &root.join("PC1/runtime"), &root.join("PC1/data")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (file, statements) in scene["masters"].as_object().unwrap() {
+            make_db(&refs.join(file), statements);
+        }
+        std::fs::write(root.join("PC1/runtime/user_config.json"), scene["conf"].to_string().replace("<場所>", &root.display().to_string().replace('\\', "\\\\"))).unwrap();
+        for (key, value) in [("HOME", &home), ("USERPROFILE", &home), ("NIPPOU_LOCAL_DIR", &root.join("PC1")), ("NIPPOU_DIST_DIR", &root.join("配布設定")), ("ALLTOOLS_LOCAL_DIR", &root.join("複合"))] {
+            std::env::set_var(key, value);
+        }
+        std::env::set_var("COMPUTERNAME", "PC-1");
+        let now = Arc::new(Mutex::new(Now::default()));
+        let (says, scripts) = (Arc::new(Mutex::new(Vec::<J>::new())), Arc::new(Mutex::new(Vec::<String>::new())));
+        let setup = Setup {
+            dir: repo().join("tools/nippou"), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
+            default_shared: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
+        };
+        let (at, (answers, kept)) = (now.clone(), (says.clone(), scripts.clone()));
+        let me = Nippou::ready_at(setup, Box::new(move || *at.lock().unwrap()), Box::new(move |script, _| {
+            let (says, mut scripts) = (answers.lock().unwrap(), kept.lock().unwrap());
+            scripts.push(std::fs::read_to_string(script).unwrap().replace("\r\n", "\n"));
+            Ok(Done { stdout: s(&says[(scripts.len() - 1) % says.len()]).into(), ..Done::default() })
+        }));
+        let mut want: BTreeMap<String, J> = BTreeMap::new();
+        let mut before = BTreeMap::new();
+        for (i, x) in list(&scene["steps"]).iter().enumerate() {
+            match s(&x["act"]) {
+                "SQL" => {
+                    sql(&places(root)["PC1"], &x["sql"]);
+                    want = places(root).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
+                    continue;
+                }
+                "管理者" => {
+                    me.set_admin(x["on"] == true);
+                    continue;
+                }
+                _ => {}
+            }
+            if before.is_empty() {
+                before = put_files(root);
+            }
+            let mono = x["mono"].as_f64().unwrap();
+            *now.lock().unwrap() = Now { at: s(&x["now"]).parse().unwrap(), mono, awake: mono };
+            *says.lock().unwrap() = x["says"].as_array().cloned().unwrap_or_default();
+            scripts.lock().unwrap().clear();
+            let mut heads: Vec<(String, String)> = [("Host", "127.0.0.1"), ("X-Tool-Token", TOKEN), ("X-Tab", "た1")].map(|(k, v)| (k.into(), v.into())).into();
+            heads.extend(x["heads"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), s(v).to_string())));
+            if x.get("body").is_some() {
+                heads.push(("Content-Type".into(), "application/json".into()));
+            }
+            let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), s(v).to_string())).collect();
+            let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(Vec::new, |b| b.to_string().into_bytes()) };
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let sink = heard.clone();
+            let a = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text]))), || me.answer(&ask));
+            let at = || format!("場面{n} {i} {} {} {}", ask.method, ask.path, x["query"]);
+            d.same(|| at() + " 番号", &json!([x["status"], x["kind"]]), &json!([a.status, a.headers.iter().find(|(k, _)| k == "Content-Type").map(|(_, v)| v)]));
+            d.same(at, &calm(&x["told"]), &calm(&told(&a, &me, root)));
+            let quiet = ["nippou.access_bridge.importer", "nippou.services.agg_exclude"];
+            let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました"))
+                .map(|l| json!([l[0], l[1], s(&hide(s(&l[2]), &me, root)).split('\n').next()])).collect();
+            // コイルのマスタが読めないわけは、Python は2行、Rust は1行にまとめて残す
+            let coil = |all: &J| -> J { list(all).iter().filter(|l| !(s(&l[2]).starts_with("コイル縦横") || s(&l[2]).starts_with("コイル割り数を読めません"))).cloned().collect() };
+            d.same(|| at() + " 記録", &once(&calm(&coil(&x["logs"]))), &once(&calm(&coil(&json!(heard)))));
+            d.same(|| at() + " 台本", &x["scripts"], &placed(&json!(*scripts.lock().unwrap()), root));
+            for (name, tables) in x["db"].as_object().into_iter().flatten() {
+                let one = want.entry(name.clone()).or_insert_with(|| json!({}));
+                for (table, rows) in tables.as_object().unwrap() {
+                    one[table] = if rows[0].is_string() { rows[2].clone() } else { rows.clone() };
+                }
+            }
+            let found: BTreeMap<String, J> = places(root).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
+            d.same(|| at() + " DB", &calm(&json!(want)), &calm(&json!(found)));
+            let after = put_files(root);
+            let changed: BTreeMap<&String, J> = after.keys().chain(before.keys()).filter(|k| after.get(*k) != before.get(*k)).map(|k| (k, after.get(k).cloned().unwrap_or(J::Null))).collect();
+            d.same(|| at() + " ファイル", &x["files"], &json!(changed));
+            before = after;
+        }
+    }
+    d.end(name);
+}

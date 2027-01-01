@@ -94,8 +94,8 @@ impl ShiftTimes {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// マスタが変わっていたら読み直す。`now` は、動き始めてからの秒
-    pub fn refresh_if_changed(&self, conf: &Conf, copier: &Copier, store: &Store, now: f64) -> Done<Option<Times>> {
+    /// マスタが変わっていたら読み直す。`now` は動き始めてからの秒、`at` はいまの時刻
+    pub fn refresh_if_changed(&self, conf: &Conf, copier: &Copier, store: &Store, now: f64, at: NaiveDateTime) -> Done<Option<Times>> {
         let path = conf.transmission();
         let found = {
             let mut seen = self.seen();
@@ -106,7 +106,7 @@ impl ShiftTimes {
             stamp(&path).filter(|s| seen.read.get(&path) != Some(s) && !seen.failed.get(&path).is_some_and(|(f, at)| f == s && now - at < RETRY_FAILED))
         };
         let Some(found) = found else { return Ok(None) };
-        let times = self.reload(conf, copier, store)?;
+        let times = self.reload(conf, copier, store, at)?;
         match &times {
             None => {
                 self.seen().failed.insert(path, (found, now));
@@ -120,7 +120,7 @@ impl ShiftTimes {
     }
 
     /// 読み直して、手元へ写す。読めなければ `None`(手元はそのまま)
-    pub fn reload(&self, conf: &Conf, copier: &Copier, store: &Store) -> Done<Option<Times>> {
+    pub fn reload(&self, conf: &Conf, copier: &Copier, store: &Store, at: NaiveDateTime) -> Done<Option<Times>> {
         let path = conf.transmission();
         let before = stamp(&path);
         let rows = import_table(copier, &Runner::default(), &path, TABLE, "", false).map(|r| from_table(&r)).unwrap_or_default();
@@ -129,7 +129,7 @@ impl ShiftTimes {
             return Ok(None);
         }
         let given: Vec<J> = rows.iter().map(|r| json!({"key": r.stored_key(), "start": r.start, "end": r.end, "lines": r.lines.join("、"), "early": r.early, "overtime": r.overtime})).collect();
-        hand::replace_shift_rows(store, &given, now())?;
+        hand::replace_shift_rows(store, &given, at)?;
         let mut times = Times::new();
         for (row, key) in rows.iter().filter(|r| r.lines.is_empty()).map(|r| (r, r.key.clone())).chain(rows.iter().filter(|r| !r.lines.is_empty()).map(|r| (r, r.stored_key()))) {
             put(&mut times, key, row);
@@ -140,8 +140,4 @@ impl ShiftTimes {
         log::info(NAME, &format!("直の時間をマスタから写しました: {}件", times.len()));
         Ok(Some(times))
     }
-}
-
-fn now() -> NaiveDateTime {
-    chrono::Local::now().naive_local()
 }

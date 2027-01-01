@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod kanban;
+pub mod local;
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -117,7 +118,7 @@ impl Diff {
         println!("{name}: {} 件を比べ、違い {} 件", self.checked, self.bad.len());
         assert!(self.checked > 0, "{name}: 1件も比べていません");
         assert!(self.bad.is_empty(), "{name}: {} 件中 {} 件が違います\n{}", self.checked, self.bad.len(),
-                self.bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+                self.bad.iter().take(std::env::var("SHOW_BAD").ok().and_then(|n| n.parse().ok()).unwrap_or(40)).cloned().collect::<Vec<_>>().join("\n"));
     }
 }
 
@@ -273,6 +274,11 @@ pub fn placed(v: &J, root: &Path) -> J {
 
 /// 下にあるファイル → 中身の印
 pub fn files(root: &Path, tops: &[&str]) -> J {
+    json!(files_if(root, tops, |_| true))
+}
+
+/// `files` のうち、`wanted` が選んだ名前のもの
+pub fn files_if(root: &Path, tops: &[&str], wanted: impl Fn(&str) -> bool) -> std::collections::BTreeMap<String, J> {
     let full = std::env::var_os("GOLDEN_FULL").is_some();
     let mut out = std::collections::BTreeMap::new();
     for top in tops {
@@ -284,11 +290,15 @@ pub fn files(root: &Path, tops: &[&str]) -> J {
                     dirs.push(p);
                     continue;
                 }
+                let name = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if !wanted(&name) {
+                    continue;
+                }
                 let body = std::fs::read(&p).unwrap();
                 let shown = if full { String::from_utf8(body).unwrap() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };
-                out.insert(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), shown);
+                out.insert(name, json!(shown));
             }
         }
     }
-    json!(out)
+    out
 }

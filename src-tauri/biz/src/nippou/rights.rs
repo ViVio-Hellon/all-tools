@@ -195,7 +195,7 @@ impl Rights {
                 (work.terminal_line, work.terminal_sub) = (line.into(), d.number.clone());
                 conf.keep(&[("terminal_line", json!(line)), ("terminal_maru_sub", json!(d.number))])
             } else {
-                work.set_terminal_line(conf, line, &d.number)
+                work.set_terminal_line(conf, line, &d.number).is_ok()
             };
             let mut told = format!("アクセス権限の表({})から、この端末のラインを {} にしました", status.source, label(line, &d.number));
             if !(kept && conf.keep(&[("access_rights_line", json!(key))])) {

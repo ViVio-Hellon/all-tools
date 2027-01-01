@@ -84,7 +84,8 @@ fn 権限とラインと直の時間が全件同じ() {
                 }
                 "時計" => json!(w.roll_over(&store.shift_rows().unwrap(), now)),
                 "直の時間" => {
-                    let got = if step["force"] == true { times.reload(&c, &copier, &store).unwrap() } else { times.refresh_if_changed(&c, &copier, &store, float(&json!({"f": step["at"].to_string()}))).unwrap() };
+                    let at = chrono::Local::now().naive_local();
+                    let got = if step["force"] == true { times.reload(&c, &copier, &store, at).unwrap() } else { times.refresh_if_changed(&c, &copier, &store, float(&json!({"f": step["at"].to_string()})), at).unwrap() };
                     got.map_or(J::Null, |t| json!(describe(&t)))
                 }
                 "テスト" => {

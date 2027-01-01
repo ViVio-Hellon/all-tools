@@ -22,10 +22,10 @@ use crate::nippou::rest;
 use crate::nippou::shift::{chosen, ShiftRow};
 use crate::nippou::store::{Done, Key, PageKey, Store, Which};
 use crate::nippou::text;
-use crate::pyjson::{py_str, truthy};
+use crate::pyjson::{py_repr, py_str, truthy};
 use crate::pynum::{is_space, py_float, strip};
 
-const NAME: &str = "app.routes.entry";
+const NAME: &str = "nippou.app.routes.entry";
 const LINE_GATE: &str = "この端末のラインがまだ決まっていないので、日報は打てません(保存もしません)。設定・管理者 →「この端末と配布」→「この端末のライン」で決めてください(管理者モード)。";
 
 /// 呼び出した過去の直・前のページ
@@ -58,7 +58,7 @@ impl Ctx {
         let t = |v: &J, name: &str| text(v, name).to_string();
         Self {
             line: t(v, "line"), maru_sub: t(v, "maru_sub"), decided: v["decided"] == true, admin: v["admin"] == true, editor: v["editor"] == true,
-            anchor: Anchor { active: a["active"] == true, date: t(a, "report_date"), line: t(a, "line"), shift: t(a, "shift"), started_at: t(a, "started_at") },
+            anchor: Anchor::read(a),
             recall: Recall { active: r["active"] == true, date: t(r, "report_date"), line: t(r, "line"), shift: t(r, "shift"), page: r["page"].as_i64().unwrap_or(1), was_current: r["was_current"] == true },
         }
     }
@@ -141,7 +141,11 @@ impl<'a> Screen<'a> {
     }
 
     pub fn button(&mut self, name: &str, line: &str, extra: &str) {
-        self.pressed.push(json!([name, line, extra]));
+        if self.given["ui"] == true {
+            crate::nippou::entry_doors::button(name, line, extra);
+        } else {
+            self.pressed.push(json!([name, line, extra]));
+        }
     }
 
     fn set_anchor(&mut self, anchor: Anchor) {
@@ -379,7 +383,12 @@ impl<'a> Screen<'a> {
         let sheet = grid.to_page(page);
         let report = if pages.is_empty() { None } else { Some(checks::run(self.store, &Ask { screen: Some(&sheet), ..self.ask(&key, &self.codes, ctx.editor) })?).filter(|r| r.pages > 0) };
         let pick = if reason.is_empty() && !needs_line { self.pick() } else { Vec::new() };
-        let gate = if needs_line { Gate::default() } else { self.gate(&key, !reason.is_empty())? };
+        // 保存の前に確かめた「前の直」は、同じ返事の中では使い回す
+        let handover = match &self.given["gate"] {
+            known if reason.is_empty() && known["key"] == json!(key) => known["told"].clone(),
+            _ if needs_line => Gate::default().json(),
+            _ => self.gate(&key, !reason.is_empty())?.json(),
+        };
         let backfill = match self.store.backfill_of(&(date.clone(), line.clone(), shift.clone(), page))?.filter(|_| ctx.recall.active) {
             Some([opened, terminal, note]) => json!({"stamp": around::backfill_text(&opened, &terminal, &note), "key": format!("{date} {} {shift} 第{page}ページ", line_names::label(&line, ""))}),
             None => J::Null,
@@ -400,7 +409,7 @@ impl<'a> Screen<'a> {
             ("needs_worker", json!(worker_missing || !pick.is_empty())),
             ("time_locked", json!(self.time_locked(grid.head("worker")))),
             ("shift_pick", Self::pick_view(&pick)),
-            ("handover", gate.json()),
+            ("handover", handover),
             ("shift_times_note", json!(around::times_note(&self.shifts))),
             ("line_note", self.given["line_note"].clone()),
             ("anchor", ctx.anchor.json()),
@@ -637,7 +646,7 @@ impl<'a> Screen<'a> {
             return Ok(early(body, "直がまだ決まっていないため保存しません", &message));
         }
         if let Some(found) = self.mismatch()? {
-            log::warn(NAME, &format!("画面のページと書き先が違うので保存しませんでした {} → {} ({})", found["opened"], found["target"], if silent { "打ちかけ" } else { "押した保存" }));
+            log::warn(NAME, &format!("画面のページと書き先が違うので保存しませんでした {} → {} ({})", py_repr(&found["opened"]), py_repr(&found["target"]), if silent { "打ちかけ" } else { "押した保存" }));
             return Ok(Self::moved(found, silent));
         }
         self.anchor_on_worker(&grid);
@@ -700,8 +709,10 @@ impl<'a> Screen<'a> {
                 return Ok(Out::Reply(200, with(body, &[("saved", json!(false)), ("skipped", json!(why))])));
             }
         }
+        let mut told = J::Null;
         if !silent {
             let gate = self.gate(&shift, false)?;
+            told = json!({"key": shift, "told": gate.json()});
             if gate.blocked {
                 log::info(NAME, &format!("前の直が片付いていないので保存を止めました key={} 残={}", named(&key), gate.left.len()));
                 let message = gate.message();
@@ -722,7 +733,7 @@ impl<'a> Screen<'a> {
             log::info(NAME, &format!("空の紙は作りません key={}", named(&key)));
             return Ok(Out::Reply(422, with(body, &[("saved", json!(false)), ("message", json!(message)), ("error", error("empty_sheet", message)["error"].clone())])));
         }
-        Ok(Out::Go(json!({"state": grid_json(&grid), "key": key, "problem": problem, "current": [current_date, current_shift]})))
+        Ok(Out::Go(json!({"state": grid_json(&grid), "key": key, "problem": problem, "current": [current_date, current_shift], "gate": told})))
     }
 
     fn new_page(&mut self) -> Done<Out> {
@@ -737,7 +748,7 @@ impl<'a> Screen<'a> {
         }
         let key = self.target()?;
         if let Some(found) = self.mismatch()? {
-            log::warn(NAME, &format!("画面のページと書き先が違うので発行しませんでした {} → {}", found["opened"], found["target"]));
+            log::warn(NAME, &format!("画面のページと書き先が違うので発行しませんでした {} → {}", py_repr(&found["opened"]), py_repr(&found["target"])));
             return Ok(Self::moved(found, false));
         }
         let (date, shift) = self.clock_key();
@@ -844,6 +855,9 @@ impl<'a> Screen<'a> {
 
     fn told_previous(&mut self) -> Done<Out> {
         let (date, line, shift) = self.current_key();
+        if self.given["ui"] == true {
+            log::info("nippou.prev_shift", &format!("前直の警告を知らせ済みにしました: {date} {line} {shift}"));
+        }
         self.button("prev_shift_ack", &line, &format!("{date}/{shift}"));
         self.changed.insert("told".into(), json!([date, line, shift]));
         Ok(Out::Reply(200, json!({"acknowledged": true})))

@@ -113,6 +113,7 @@ impl Pages {
                 let found = args.first().map_or(Value::UNDEFINED, |k| v.get_item(k).unwrap_or_default());
                 Ok(if found.is_undefined() { args.get(1).cloned().unwrap_or_else(|| Value::from(())) } else { found })
             }
+            ("items", ValueKind::Map) => v.try_iter()?.map(|k| v.get_item(&k).map(|x| vec![k, x])).collect::<Result<Vec<_>, _>>().map(Value::from),
             _ => Err(Error::from(ErrorKind::UnknownMethod)),
         });
         Self { env }

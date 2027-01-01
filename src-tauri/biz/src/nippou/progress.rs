@@ -39,7 +39,7 @@ impl Progress {
         let job = JOBS.iter().find(|j| j.0 == self.job).unwrap_or(&JOBS[0]);
         let phase = PHASES.iter().find(|p| p.0 == self.phase);
         let step_no = job.2.iter().position(|p| *p == self.phase).map_or(0, |i| i + 1);
-        let percent = if self.total == 0 { 0 } else { (self.done * 100 / self.total).min(100) };
+        let percent = (self.done * 100).checked_div(self.total).unwrap_or(0).min(100);
         let mut headline = String::new();
         if self.running {
             if step_no > 0 {

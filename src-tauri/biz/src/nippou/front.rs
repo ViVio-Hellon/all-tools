@@ -1,5 +1,6 @@
 //! 日報を、exe の中だけで動かす(Python を起こさない)。元: `start_app.py` `launch_guard.py`。画面の道は `doors.rs`
 
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,16 +11,16 @@ use chrono::{Local as Clock, NaiveDateTime};
 use serde_json::{json, Value as J};
 
 use super::conf::Conf;
+use super::desk::{Desk, Execute, Hooks as Asks, Now};
 use super::diary::{Diary, LAUNCH};
 use super::doors::Doors;
 use super::rights::{identity, Rights};
-use super::running::Running;
 use super::shift_times::ShiftTimes;
 use super::sounds::{Gate, ShiftWatch};
-use super::store::Store;
+use super::store::{Key, Store};
 use super::tabs::Tabs;
 use super::test_mode::TestMode;
-use super::work::Work;
+use super::work::{decided, Work};
 use crate::access_rights::Identity;
 use crate::app_conf::AppConf;
 use crate::awake_clock::Awake;
@@ -62,19 +63,24 @@ pub struct Nippou {
     pub(super) doors: Doors,
     pub(super) stage: Mutex<Stage>,
     pub(super) began: Instant,
+    /// 保存のあとの流れ・マスタ・いまの時刻
+    pub(super) desk: Desk,
     pub(super) me: Identity,
     pub(super) work: Mutex<Work>,
-    pub(super) test: Mutex<TestMode>,
+    pub(super) test: Arc<Mutex<TestMode>>,
     pub(super) rights: Rights,
     pub(super) times: ShiftTimes,
     pub(super) copier: Arc<Copier>,
     pub(super) tabs: Mutex<Tabs>,
-    pub(super) awake: Awake,
+    pub(super) awake: Arc<Awake>,
     pub(super) cues: Gate,
     pub(super) shifts: ShiftWatch,
-    pub(super) running: Running,
+    /// 前の直のお知らせを、もう見せた直
+    pub(super) told: Mutex<BTreeSet<Key>>,
     /// 書く仕事は1つずつ
     pub(super) writing: Mutex<()>,
+    /// 裏の仕事も、その場でする(試験)
+    at_once: bool,
     stopping: AtomicBool,
     /// 終わり始めたか・終わり切ったか
     closing: AtomicBool,
@@ -85,6 +91,37 @@ pub struct Nippou {
 
 impl Nippou {
     pub fn new(setup: Setup) -> Arc<Self> {
+        let (awake, began) = (Arc::new(Awake::default()), Instant::now());
+        let asleep = awake.clone();
+        Self::made(setup, awake, began, Box::new(move || Now { at: Clock::now().naive_local(), mono: began.elapsed().as_secs_f64(), awake: asleep.now() }))
+    }
+
+    /// 試験のため: 時刻と Access への書き方を渡し、準備の済んだ所から始める
+    #[doc(hidden)]
+    pub fn ready_at(setup: Setup, now: Box<dyn Fn() -> Now + Send + Sync>, execute: Execute) -> Arc<Self> {
+        let mut me = Self::made(setup, Arc::default(), Instant::now(), now);
+        if let Some(me) = Arc::get_mut(&mut me) {
+            me.desk.execute = execute;
+            me.at_once = true;
+        }
+        if let Err(why) = Store::make(&me.conf.sqlite_path()) {
+            me.mark_error(&why.to_string());
+        }
+        held(&me.stage).ready = true;
+        me
+    }
+    /// 試験のため: 合言葉なしで管理者モードを替える
+    #[doc(hidden)]
+    pub fn set_admin(&self, on: bool) {
+        held(&self.work).admin = on;
+    }
+    /// 部品の印・版の書き方・版
+    #[doc(hidden)]
+    pub fn names(&self) -> (String, String, String) {
+        (self.doors.stamp.clone(), self.app.version_label(), self.app.version())
+    }
+
+    fn made(setup: Setup, awake: Arc<Awake>, began: Instant, now: Box<dyn Fn() -> Now + Send + Sync>) -> Arc<Self> {
         let config = kit::from_env("NIPPOU_APP_CONFIG", setup.dir.join("config").join("app.json"));
         let app = AppConf::load(&config, &json!({
             "app_id": "nlm.nippou-tool", "display_name": TITLE, "version": "0.0.0", "monitor_level": 1, "local_dir_name": "NippouTool",
@@ -97,24 +134,27 @@ impl Nippou {
             app: "日報".into(), app_id: "nippou".into(), version: app.version(), local_root: Some(local.clone()), bundle: Some(setup.bundle.clone()), hosted: true,
             default_shared: setup.default_shared.clone(), root: None, log: LAUNCH, env, pid: std::process::id(),
         });
+        let (me, copier, test) = (identity(), super::copier(&local.join("cache").join("source")), Arc::<Mutex<TestMode>>::default());
+        let mode = test.clone();
+        let desk = Desk::new(conf.clone(), copier.clone(), &me.pc, Asks { now, testing: Box::new(move || held(&mode).active) });
         Arc::new(Self {
+            at_once: false,
             diary: Diary::new(conf.clone(), &app.version()),
             remote,
             memory: Memory::new(&local.join("data"), &["nippou.theme", "nippou.skin", "nippou.review.view", "nippou.entry.kept", "vc-calculator.coil.theme", "vc-calculator.coil.shape"], &[], "nippou.theme_default"),
             doors: Doors::new(&setup.dir, &app.version()),
             stage: Mutex::new(Stage { ready: false, text: "実行環境を確認中".into(), key: "env", error: String::new() }),
-            began: Instant::now(),
-            me: identity(),
+            began, me,
             work: Mutex::new(Work::from_settings(&conf)),
-            test: Mutex::default(),
+            desk, test,
             rights: Rights::default(),
             times: ShiftTimes::default(),
-            copier: super::copier(&local.join("cache").join("source")),
+            copier,
             tabs: Mutex::default(),
-            awake: Awake::default(),
+            awake,
             cues: Gate::default(),
             shifts: ShiftWatch::default(),
-            running: Running::default(),
+            told: Mutex::default(),
             writing: Mutex::new(()),
             stopping: AtomicBool::new(false),
             closing: AtomicBool::new(false),
@@ -126,7 +166,7 @@ impl Nippou {
     }
 
     pub(super) fn now(&self) -> NaiveDateTime {
-        Clock::now().naive_local()
+        self.desk.now().at
     }
     pub(super) fn is_ready(&self) -> bool {
         held(&self.stage).ready
@@ -212,10 +252,10 @@ impl Nippou {
             }
         };
         log::info(LAUNCH, &format!("ローカルDBを確認しました: {}", path.display()));
-        let steps: [(&str, &dyn Fn()); 3] = [
+        let steps: [(&str, &dyn Fn()); 4] = [
             ("配布設定を確認中", &|| self.distribute()),
             ("直の時間を読み込み中", &|| {
-                if let Err(why) = self.times.reload(&self.conf, &self.copier, &store) {
+                if let Err(why) = self.times.reload(&self.conf, &self.copier, &store, self.now()) {
                     log::error(LAUNCH, &format!("直の時間の読み込みで予期しないエラー(起動は続けます)\n{why}"));
                 }
             }),
@@ -223,6 +263,11 @@ impl Nippou {
                 let mut work = held(&self.work);
                 work.adopt_stored(&self.conf); // 配布設定でラインが来たとき
                 self.rights.apply(&self.conf, &self.copier, &self.me, &mut work);
+            }),
+            ("控え(LocalBackup)を確認中", &|| {
+                if let Err(why) = self.look_at_backup() {
+                    log::error(LAUNCH, &format!("控え(LocalBackup)の確認で予期しないエラー(起動は続けます)\n{why}"));
+                }
             }),
         ];
         for (text, step) in steps {
@@ -257,6 +302,22 @@ impl Nippou {
         Store::make(&path).map_err(|e| e.to_string())
     }
 
+    /// 控えの新しいページを手元へ、写し残しを控えへ、書けなかった集計CSV をもう一度
+    fn look_at_backup(&self) -> Result<(), String> {
+        let line = held(&self.work).terminal_line.clone();
+        if decided(&self.conf) {
+            let got = self.desk.pull(&line)?;
+            if got.pulled > 0 || got.adopted > 0 {
+                log::info(LAUNCH, &got.message());
+            }
+        }
+        self.desk.flush(false, None)?;
+        for note in self.desk.retry_owed()? {
+            log::info(LAUNCH, &format!("集計CSV: {note}"));
+        }
+        Ok(())
+    }
+
     /// 配布設定のうち、この端末で決めていない項目だけを当てる
     fn distribute(&self) {
         log::info(LAUNCH, &distribution::describe(&self.conf.dist));
@@ -273,7 +334,7 @@ impl Nippou {
         let me = Arc::downgrade(self);
         let labels = {
             let me = me.clone();
-            move || me.upgrade().map_or_else(Vec::new, |me| me.running.labels())
+            move || me.upgrade().map_or_else(Vec::new, |me| me.desk.running.labels())
         };
         let (left, writing) = (labels.clone(), labels.clone());
         let mut hooks = Hooks::new(Arc::new(move || if let Some(me) = me.upgrade() { me.stop() }), Arc::new(move || Some(left())), "desktop");
@@ -297,6 +358,10 @@ impl Nippou {
     }
     fn wait_closed(&self, limit: Duration) -> bool {
         *self.closed.1.wait_timeout_while(held(&self.closed.0), limit, |done| !*done).unwrap_or_else(|e| e.into_inner()).0
+    }
+    /// 控えへ写す(答えを返したあと)
+    pub(super) fn back_up_soon(&self) {
+        if self.at_once { self.desk.flush_soon() } else { self.aside(|me| me.desk.flush_soon()) }
     }
     /// 裏で進める仕事
     pub(super) fn aside(&self, work: impl FnOnce(&Arc<Nippou>) + Send + 'static) {

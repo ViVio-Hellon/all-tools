@@ -20,7 +20,7 @@ use crate::nippou::{paths, text};
 use crate::numeric::format_fixed;
 use crate::pynum::{py_float, repr, strip};
 
-const LOT: &str = "services.lot_lookup";
+const LOT: &str = "nippou.services.lot_lookup";
 /// 前の値を消す欄
 const CLEARED: [&str; 24] = ["ZAI", "SIZ", "KEN", "SZ", "SH", "HIT", "MAI", "TUT", "VC", "S", "TH", "SS", "THS", "STH", "THT", "S4", "TH4", "S5", "TH5", "CON", "WEI", "ET", "TIM", "UNI"];
 
@@ -88,7 +88,7 @@ fn matches(row: &TextRow, goods: &Goods) -> bool {
     let t = |name| strip(get(row, name));
     let (conditions, rest) = parse_flag(t("フラグ"));
     if !rest.is_empty() {
-        log::warn("logic.pack_note", &format!("注意_包装仕様: 読めないフラグなので出しません 包装仕様NO={} フラグ={} 残り={rest}", t("包装仕様NO"), t("フラグ")));
+        log::warn("nippou.logic.pack_note", &format!("注意_包装仕様: 読めないフラグなので出しません 包装仕様NO={} フラグ={} 残り={rest}", t("包装仕様NO"), t("フラグ")));
         return false;
     }
     if excluded(t("納入先"), goods.delivery) || excluded(t("取引先"), goods.customer) {
@@ -385,7 +385,7 @@ pub fn lookup(s: &mut Screen) -> Done<Out> {
     let problem = s.recalculate(&mut grid, key.as_ref().map_or(&at.2, |k| &k.2))?;
     let ken = grid.value(row, "KEN").to_string();
     let told = json!({"row": row, "state": "filled", "lot_no": lot_no, "order_no": fill.order, "hiki_no": fill.number, "auto_marks": fill.marks, "note": fill.note.json(), "message": message, "g_course": fill.course,
-        "carry": carry(s, &(at.0, at.1, at.2), row, &lot_no, &ken).unwrap_or_else(|e| { log::error("app.routes.entry", &format!("前の直のロットを数えられませんでした: {lot_no}: {e}")); J::Null })});
+        "carry": carry(s, &(at.0, at.1, at.2), row, &lot_no, &ken).unwrap_or_else(|e| { log::error("nippou.app.routes.entry", &format!("前の直のロットを数えられませんでした: {lot_no}: {e}")); J::Null })});
     let body = with(s.view(&mut grid, key.as_ref(), "", option_json(problem.as_ref()))?, &[("lot", told)]);
     s.button("lot_lookup", &line, &lot_no);
     Ok(Out::Reply(200, body))
@@ -426,7 +426,7 @@ pub fn all_stop(s: &mut Screen) -> Done<Out> {
     let key: Key = (date.clone(), line.clone(), shift.clone());
     let pages = s.store.entry_pages(&key)?;
     if let Some(at) = pages.iter().find(|p| is_all_stop(p)).map(|p| p.page) {
-        log::info("app.routes.staff", &format!("全停入力を断りました(既に第{at}ページにあります) line={line} shift={shift}"));
+        log::info("nippou.app.routes.staff", &format!("全停入力を断りました(既に第{at}ページにあります) line={line} shift={shift}"));
         let mut body = error("already_all_stop", &format!("この直には、すでに全停入力があります(第{at}ページ)。\n理由を変えるときは、下の「第{at}ページを開く」を押し、1行目の停止理由を選び直して「保存(確定)」してください。\n全停そのものを取り消すときは、同じページの1行目を行番号の横の ✕ で空にしてから「保存(確定)」すると、もう一度「全停入力」を押せるようになります。"));
         body["page"] = json!(at);
         return Ok(Out::Reply(422, body));

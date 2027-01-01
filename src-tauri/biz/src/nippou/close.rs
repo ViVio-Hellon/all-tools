@@ -48,7 +48,6 @@ pub struct Seen {
 /// 確定の結果と、押した記録(名前・ライン・添え書き)
 pub struct Closed {
     pub body: J,
-    pub pressed: Vec<[String; 3]>,
     /// 控えへ写し残しがある。答えを返したあとで写す
     pub queued: bool,
 }
@@ -120,7 +119,7 @@ fn names(keys: &[Key]) -> String {
 
 impl Desk {
     /// 画面が1分ごとに聞く。終わりの近い直・終わった直を確定して、共有へ送る
-    pub fn close(&self, work: &Work, rights: &Rights) -> Done<Closed> {
+    pub fn close(&self, work: &Work, rights: &Rights, press: &dyn Fn(&str, &str, &str)) -> Done<Closed> {
         let (now, day) = (self.now(), work.day_shift());
         let (rows, mine) = (self.store()?.shift_rows()?, decided(&self.conf));
         let clock = work.clock(&rows);
@@ -150,9 +149,8 @@ impl Desk {
             }
         }
         let result = self.close_current(&current, left, work.recall.active)?;
-        let mut pressed = Vec::new();
         if result.ran {
-            pressed.push(["shift_close".into(), work.line.clone(), format!("{}/{}/残り{}分", current.0, current.2, result.minutes_left)]);
+            press("shift_close", &work.line, &format!("{}/{}/残り{}分", current.0, current.2, result.minutes_left));
         }
         let swept = if work.recall.active { Vec::new() } else { self.sweep(&current)? };
         let mut body = result.json();
@@ -161,7 +159,7 @@ impl Desk {
             body["sound_cue"] = json!("auto_closed");
         }
         if let Some(last) = swept.last() {
-            pressed.push(["shift_close_sweep".into(), work.line.clone(), swept.iter().map(|r| format!("{}/{}", r.key.0, r.key.2)).collect::<Vec<_>>().join("、")]);
+            press("shift_close_sweep", &work.line, &swept.iter().map(|r| format!("{}/{}", r.key.0, r.key.2)).collect::<Vec<_>>().join("、"));
             let mut note = format!("終わっていた {} を確定しました", names(&swept.iter().map(|r| r.key.clone()).collect::<Vec<_>>()));
             if last.pushed > 0 {
                 note += &format!("。共有へも送りました({}件)", last.pushed);
@@ -173,7 +171,7 @@ impl Desk {
             }
             body["message"] = json!(if result.ran { format!("{}\n{note}", result.message()) } else { note });
         }
-        Ok(Closed { body, pressed, queued })
+        Ok(Closed { body, queued })
     }
 
     // ---------------------------------------------------------------- 確定(shift_close)
@@ -363,7 +361,7 @@ impl Desk {
     }
 
     // ---------------------------------------------------------------- 前の直の始末(handover)
-    fn overdue_path(&self) -> String {
+    pub(super) fn overdue_path(&self) -> String {
         self.conf.user.path().with_file_name("overdue_errors.json").display().to_string()
     }
     pub fn stop_codes(&self) -> BTreeSet<String> {
@@ -392,7 +390,7 @@ impl Desk {
         if !taken.is_empty() {
             let keep = || -> Done<()> {
                 let (pressed, store) = (self.pressed_now(current, "", worker)?, self.store()?);
-                let rows = taken.iter().map(|l| self.history_row(&store, &pressed, &l.key, l.pages, "直せないまま引き継いだ", 0, &l.problems.join("\n"))).collect::<Done<Vec<_>>>()?;
+                let rows = taken.iter().map(|l| self.history_row(&store, &pressed, &l.key, l.pages, ("直せないまま引き継いだ", 0, &l.problems.join("\n")))).collect::<Done<Vec<_>>>()?;
                 drop(store);
                 self.add_history(rows).map(|_| ())
             };

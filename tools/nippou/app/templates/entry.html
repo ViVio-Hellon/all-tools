@@ -756,12 +756,12 @@
         {% set ns = namespace(i=0) %}
         {% for group, span in column_groups %}
           {% set col = columns[ns.i] %}
-          {% set cls = [] %}
-          {% for a, b, tone in stop_pairs %}{% if col.family in (a, b) %}{% set _ = cls.append("stop--" ~ tone) %}{% endif %}{% endfor %}
-          {% if col.outside_print %}{% set _ = cls.append("outside") %}{% endif %}
+          {% set cls = namespace(all=[]) %}
+          {% for a, b, tone in stop_pairs %}{% if col.family in (a, b) %}{% set cls.all = cls.all + ["stop--" ~ tone] %}{% endif %}{% endfor %}
+          {% if col.outside_print %}{% set cls.all = cls.all + ["outside"] %}{% endif %}
           {% set slot = stop_slot_of.get(col.family) %}
           {% if group and slot %}
-          <th class="{{ cls|join(' ') }} stop-head" colspan="{{ span }}" data-stop-slot="{{ slot }}">
+          <th class="{{ cls.all|join(' ') }} stop-head" colspan="{{ span }}" data-stop-slot="{{ slot }}">
             <span class="stop-head__t">作業停止</span>
             <span class="stopsw" role="group" aria-label="出す組">
               {% for n in range(1, stop_marks|length + 1) %}<button type="button" class="stopsw__b" data-stop-to="{{ n }}"
@@ -773,11 +773,11 @@
           <th class="stopsum-h" rowspan="2" data-hint="どの組に停止が入っているか(押すとその組を出す)と、停止の合計(分)">停止</th>
           {% endif %}
           {% elif group %}
-          <th class="{{ cls|join(' ') }}" colspan="{{ span }}">{{ group }}</th>
+          <th class="{{ cls.all|join(' ') }}" colspan="{{ span }}">{{ group }}</th>
           {% else %}
           {# 上段の見出しが無い列は、ここが唯一の見出し。
              打つ画面なので `screen_name`(`layout.Column.screen_label`) #}
-          <th class="{{ cls|join(' ') }}" rowspan="2" data-hint="{{ input_hint(col.family) }}"
+          <th class="{{ cls.all|join(' ') }}" rowspan="2" data-hint="{{ input_hint(col.family) }}"
               style="min-width:{{ col.width }}px">{{ col.screen_name }}</th>
           {% endif %}
           {% set ns.i = ns.i + span %}
@@ -787,13 +787,13 @@
       <tr>
         {% for col in columns %}
         {% if col.group %}
-        {% set cls = [] %}
-        {% for a, b, tone in stop_pairs %}{% if col.family in (a, b) %}{% set _ = cls.append("stop--" ~ tone) %}{% endif %}{% endfor %}
-        {% if col.outside_print %}{% set _ = cls.append("outside") %}{% endif %}
+        {% set cls = namespace(all=[]) %}
+        {% for a, b, tone in stop_pairs %}{% if col.family in (a, b) %}{% set cls.all = cls.all + ["stop--" ~ tone] %}{% endif %}{% endfor %}
+        {% if col.outside_print %}{% set cls.all = cls.all + ["outside"] %}{% endif %}
         {# **打つ画面だけの見出し**(`layout.Column.screen_label`)。
            紙とCSVは `label` のまま ── 紙は現物で、CSVの列名は取り込みが
            探す名前なので、こちらから変えられません #}
-        <th class="{{ cls|join(' ') }}" data-hint="{{ input_hint(col.family) }}"
+        <th class="{{ cls.all|join(' ') }}" data-hint="{{ input_hint(col.family) }}"
             {% if stop_slot_of.get(col.family) %}data-stop-slot="{{ stop_slot_of.get(col.family) }}"{% endif %}
             style="min-width:{{ col.width }}px">{{ col.screen_name }}</th>
         {% endif %}

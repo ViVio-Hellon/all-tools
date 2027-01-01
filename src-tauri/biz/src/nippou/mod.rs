@@ -13,6 +13,7 @@ mod dashboard;
 mod diary;
 mod doors;
 pub mod entry;
+mod entry_doors;
 mod formula;
 pub mod front;
 mod gw;

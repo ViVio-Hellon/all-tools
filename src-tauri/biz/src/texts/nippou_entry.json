@@ -1,0 +1,113 @@
+{
+"columns":[
+{"family":"LOT","label":"ロット№","group":"","width":68,"kind":"text","outside_print":false,"screen_label":"LOTNO","added":false,"screen_name":"LOTNO"},
+{"family":"ZAI","label":"材・調質","group":"","width":76,"kind":"text","outside_print":false,"screen_label":"","added":false,"screen_name":"材・調質"},
+{"family":"SIZ","label":"厚×幅×丈","group":"製品寸法","width":180,"kind":"text","outside_print":false,"screen_label":"","added":false,"screen_name":"厚×幅×丈"},
+{"family":"KEN","label":"検入枚数","group":"","width":56,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"検入枚数"},
+{"family":"KZ","label":"開始 時","group":"梱包作業時間","width":44,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"開始 時"},
+{"family":"KH","label":"開始 分","group":"梱包作業時間","width":44,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"開始 分"},
+{"family":"SZ","label":"終了 時","group":"梱包作業時間","width":44,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"終了 時"},
+{"family":"SH","label":"終了 分","group":"梱包作業時間","width":44,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"終了 分"},
+{"family":"HIT","label":"作業人数","group":"","width":48,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"作業人数"},
+{"family":"AI","label":"合紙","group":"","width":56,"kind":"select","outside_print":false,"screen_label":"","added":false,"screen_name":"合紙"},
+{"family":"MAI","label":"個装単位 枚数","group":"梱包数量","width":64,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"個装単位 枚数"},
+{"family":"TUT","label":"梱包単位 包数","group":"梱包数量","width":64,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"梱包単位 包数"},
+{"family":"VC","label":"両面・片面","group":"ＶＣ種別","width":108,"kind":"text","outside_print":false,"screen_label":"","added":false,"screen_name":"両面・片面"},
+{"family":"ET","label":"反転・EX etc","group":"etc","width":120,"kind":"text","outside_print":false,"screen_label":"","added":false,"screen_name":"反転・EX etc"},
+{"family":"S","label":"記号","group":"作業停止①","width":92,"kind":"select","outside_print":false,"screen_label":"","added":false,"screen_name":"記号"},
+{"family":"TH","label":"時間(分)","group":"作業停止①","width":52,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"時間(分)"},
+{"family":"SS","label":"記号","group":"作業停止②","width":92,"kind":"select","outside_print":false,"screen_label":"","added":false,"screen_name":"記号"},
+{"family":"THS","label":"時間(分)","group":"作業停止②","width":52,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"時間(分)"},
+{"family":"STH","label":"記号","group":"作業停止③","width":92,"kind":"select","outside_print":false,"screen_label":"","added":false,"screen_name":"記号"},
+{"family":"THT","label":"時間(分)","group":"作業停止③","width":52,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"時間(分)"},
+{"family":"S4","label":"記号","group":"作業停止④","width":92,"kind":"select","outside_print":false,"screen_label":"","added":true,"screen_name":"記号"},
+{"family":"TH4","label":"時間(分)","group":"作業停止④","width":52,"kind":"num","outside_print":false,"screen_label":"","added":true,"screen_name":"時間(分)"},
+{"family":"S5","label":"記号","group":"作業停止⑤","width":92,"kind":"select","outside_print":false,"screen_label":"","added":true,"screen_name":"記号"},
+{"family":"TH5","label":"時間(分)","group":"作業停止⑤","width":52,"kind":"num","outside_print":false,"screen_label":"","added":true,"screen_name":"時間(分)"},
+{"family":"CON","label":"枚数","group":"実績合計","width":60,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"枚数"},
+{"family":"WEI","label":"重量","group":"実績合計","width":72,"kind":"num","outside_print":false,"screen_label":"","added":false,"screen_name":"重量"},
+{"family":"TIM","label":"作業時間(分)","group":"印刷範囲外","width":68,"kind":"calc","outside_print":true,"screen_label":"","added":false,"screen_name":"作業時間(分)"},
+{"family":"UNI","label":"単重","group":"印刷範囲外","width":76,"kind":"num","outside_print":true,"screen_label":"","added":false,"screen_name":"単重"}
+],
+"column_groups":[
+["",1],
+["",1],
+["製品寸法",1],
+["",1],
+["梱包作業時間",4],
+["",1],
+["",1],
+["梱包数量",2],
+["ＶＣ種別",1],
+["etc",1],
+["作業停止①",2],
+["作業停止②",2],
+["作業停止③",2],
+["作業停止④",2],
+["作業停止⑤",2],
+["実績合計",2],
+["印刷範囲外",2]
+],
+"top_fields":[
+["worker","作業者名(担当者)","text"]
+],
+"total_fields":{"":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"L-1":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"LVC":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"HVC":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"トット":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"バランサー":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"AIM":[["lot_count","ﾛｯﾄ数","num",true],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]],"機側":[["lot_count","ﾛｯﾄ数","num",true],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",true]],"NS1":[["lot_count","ﾛｯﾄ数","num",true],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",true]],"中板":[["lot_count","ﾛｯﾄ数","num",false],["count","枚数","num",true],["weight_kg","重量(Kg)","num",true],["coefficient_lot_count","係数Lot数","num",false]]},
+"reason_field":[
+"reason",
+"理由",
+"text"
+],
+"stop_pairs":[
+["S","TH","loss"],
+["SS","THS","sudden"],
+["STH","THT","handling"],
+["S4","TH4","loss"],
+["S5","TH5","sudden"]
+],
+"stop_slot_of":{"S":1,"TH":1,"SS":2,"THS":2,"STH":3,"THT":3,"S4":4,"TH4":4,"S5":5,"TH5":5},
+"stop_marks":[
+"①",
+"②",
+"③",
+"④",
+"⑤"
+],
+"stop_seed":{"slots":[["S","TH"],["SS","THS"],["STH","THT"],["S4","TH4"],["S5","TH5"]],"marks":["①","②","③","④","⑤"]},
+"row_count":12,
+"marks":[
+{"key":"store","label":"ｽﾄｱ","text":"ストア","auto":false,"note":""},
+{"key":"ear","label":"耳付","text":"耳付き","auto":false,"note":""},
+{"key":"outsource","label":"外注","text":"外注出荷","auto":true,"note":"設計_設備ｺｰｽが GFS/GCT/GSS のいずれかを含む"},
+{"key":"ex","label":"EX","text":"EX","auto":true,"note":"受注番号の3桁目が1、または EX_輸出区分が1"},
+{"key":"flip","label":"反転","text":"反転作業","auto":false,"note":""},
+{"key":"spot","label":"ｽﾎﾟｯﾄ","text":"スポット有","auto":false,"note":""},
+{"key":"nobundle","label":"同梱なし","text":"同梱なし","auto":false,"note":""}
+],
+"stop_code_families":[
+"S",
+"SS",
+"STH",
+"S4",
+"S5"
+],
+"extra_families":[
+"others1",
+"others2",
+"others3",
+"others4",
+"others5",
+"others6",
+"reason",
+"hiki_no",
+"box_course",
+"break_range"
+],
+"interleaf_choices":[
+"",
+"有",
+"無"
+],
+"input_attrs":{"LOT":[["data-charset","alnum_upper"],["maxlength","7"],["lang","en"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"ZAI":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"SIZ":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"KEN":[["data-charset","digits"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"KZ":[["data-charset","digits"],["maxlength","2"],["data-advance-at","2"],["data-next","KH"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"],["data-stamp","start"]],"KH":[["data-charset","digits"],["maxlength","2"],["data-advance-at","2"],["data-next","SZ"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"],["data-stamp","start"]],"SZ":[["data-charset","digits"],["maxlength","2"],["data-advance-at","2"],["data-next","SH"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"],["data-stamp","end"]],"SH":[["data-charset","digits"],["maxlength","2"],["data-advance-at","2"],["data-next","HIT"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"],["data-stamp","end"]],"HIT":[["data-charset","digits"],["maxlength","1"],["data-advance-at","1"],["data-next","MAI"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"AI":[],"MAI":[["data-charset","digits"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"TUT":[["data-charset","digits"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"VC":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"ET":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"S":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"TH":[["data-charset","digits"],["maxlength","3"],["data-advance-at","3"],["data-next","SS"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"SS":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"THS":[["data-charset","digits"],["maxlength","3"],["data-advance-at","3"],["data-next","STH"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"STH":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"THT":[["data-charset","digits"],["maxlength","3"],["data-advance-at","3"],["data-next","S4"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"S4":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"TH4":[["data-charset","digits"],["maxlength","3"],["data-advance-at","3"],["data-next","S5"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"S5":[["data-charset","any"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"TH5":[["data-charset","digits"],["maxlength","3"],["inputmode","numeric"],["autocomplete","off"],["autocorrect","off"],["autocapitalize","off"],["spellcheck","false"]],"CON":[],"WEI":[],"TIM":[],"UNI":[]},
+"enter_attrs":{"LOT":[["data-enter-next","ZAI"],["data-enter-next-row","0"],["data-enter-prev","TH5"],["data-enter-prev-row","-1"]],"ZAI":[["data-enter-next","SIZ"],["data-enter-next-row","0"],["data-enter-prev","LOT"],["data-enter-prev-row","0"]],"SIZ":[["data-enter-next","KEN"],["data-enter-next-row","0"],["data-enter-prev","ZAI"],["data-enter-prev-row","0"]],"KEN":[["data-enter-next","KZ"],["data-enter-next-row","0"],["data-enter-prev","SIZ"],["data-enter-prev-row","0"]],"KZ":[["data-enter-next","KH"],["data-enter-next-row","0"],["data-enter-prev","KEN"],["data-enter-prev-row","0"]],"KH":[["data-enter-next","SZ"],["data-enter-next-row","0"],["data-enter-prev","KZ"],["data-enter-prev-row","0"]],"SZ":[["data-enter-next","SH"],["data-enter-next-row","0"],["data-enter-prev","KH"],["data-enter-prev-row","0"]],"SH":[["data-enter-next","HIT"],["data-enter-next-row","0"],["data-enter-prev","SZ"],["data-enter-prev-row","0"]],"HIT":[["data-enter-next","MAI"],["data-enter-next-row","0"],["data-enter-prev","SH"],["data-enter-prev-row","0"]],"AI":[["data-enter-next","MAI"],["data-enter-next-row","0"],["data-enter-prev","HIT"],["data-enter-prev-row","0"]],"MAI":[["data-enter-next","TUT"],["data-enter-next-row","0"],["data-enter-prev","HIT"],["data-enter-prev-row","0"]],"TUT":[["data-enter-next","VC"],["data-enter-next-row","0"],["data-enter-prev","MAI"],["data-enter-prev-row","0"]],"VC":[["data-enter-next","ET"],["data-enter-next-row","0"],["data-enter-prev","TUT"],["data-enter-prev-row","0"]],"ET":[["data-enter-next","S"],["data-enter-next-row","0"],["data-enter-prev","VC"],["data-enter-prev-row","0"]],"S":[["data-enter-next","TH"],["data-enter-next-row","0"],["data-enter-prev","ET"],["data-enter-prev-row","0"]],"TH":[["data-enter-next","SS"],["data-enter-next-row","0"],["data-enter-prev","S"],["data-enter-prev-row","0"]],"SS":[["data-enter-next","THS"],["data-enter-next-row","0"],["data-enter-prev","TH"],["data-enter-prev-row","0"]],"THS":[["data-enter-next","STH"],["data-enter-next-row","0"],["data-enter-prev","SS"],["data-enter-prev-row","0"]],"STH":[["data-enter-next","THT"],["data-enter-next-row","0"],["data-enter-prev","THS"],["data-enter-prev-row","0"]],"THT":[["data-enter-next","S4"],["data-enter-next-row","0"],["data-enter-prev","STH"],["data-enter-prev-row","0"]],"S4":[["data-enter-next","TH4"],["data-enter-next-row","0"],["data-enter-prev","THT"],["data-enter-prev-row","0"]],"TH4":[["data-enter-next","S5"],["data-enter-next-row","0"],["data-enter-prev","S4"],["data-enter-prev-row","0"]],"S5":[["data-enter-next","TH5"],["data-enter-next-row","0"],["data-enter-prev","TH4"],["data-enter-prev-row","0"]],"TH5":[["data-enter-next","LOT"],["data-enter-next-row","1"],["data-enter-prev","S5"],["data-enter-prev-row","0"]],"CON":[["data-enter-next","LOT"],["data-enter-next-row","1"],["data-enter-prev","TH5"],["data-enter-prev-row","0"]],"WEI":[["data-enter-next","LOT"],["data-enter-next-row","1"],["data-enter-prev","TH5"],["data-enter-prev-row","0"]],"TIM":[],"UNI":[["data-enter-next","LOT"],["data-enter-next-row","1"],["data-enter-prev","TH5"],["data-enter-prev-row","0"]]},
+"hints":{"LOT":"ロット№を7桁打つと、材・調質・寸法・検入枚数などが自動で埋まります","ZAI":"材・調質。ロット№から自動で入ります","SIZ":"厚×幅×丈。ロット№から自動で入ります","KEN":"検入枚数。ロット№から自動で入ります","KZ":"開始の時。ダブルクリックでいまの時刻を時と分に入れます(分は 0 か 5 に丸めます)。2桁で次の欄へ","KH":"開始の分。ダブルクリックでいまの時刻を時と分に入れます(分は 0 か 5 に丸めます)。2桁で次の欄へ","SZ":"終了の時。ダブルクリックでいまの時刻(分は 0 か 5 に丸めます)、下の「直の終わり」で直の終わりの時刻。終了は次の行の開始へ写ります(直の終わりは除く)","SH":"終了の分。ダブルクリックでいまの時刻(分は 0 か 5 に丸めます)、下の「直の終わり」で直の終わりの時刻。終了は次の行の開始へ写ります(直の終わりは除く)","HIT":"作業人数。1桁打つと次の欄へ進みます","AI":"合紙。ロット№から自動で選ばれます","MAI":"個装単位 枚数。ダブルクリックで上の行と同じ枚数・包数が入ります","TUT":"梱包単位 包数。空のまま欄を離れると 1 が入ります。ダブルクリックで上の行と同じ枚数・包数","VC":"ＶＣ種別。ロット№から自動で入ります","ET":"etc。表の上の押しボタン(ｽﾄｱ・耳付 など)でも入ります","S":"停止の記号。上の「よく使う」に、このラインでよく使う記号が並びます。Delete で(停止なし)に戻ります","TH":"止まっていた時間(分)。3桁打つと次の欄へ進みます","SS":"停止の記号。上の「よく使う」に、このラインでよく使う記号が並びます。Delete で(停止なし)に戻ります","THS":"止まっていた時間(分)。3桁打つと次の欄へ進みます","STH":"停止の記号。上の「よく使う」に、このラインでよく使う記号が並びます。Delete で(停止なし)に戻ります","THT":"止まっていた時間(分)。3桁打つと次の欄へ進みます","S4":"停止の記号。上の「よく使う」に、このラインでよく使う記号が並びます。Delete で(停止なし)に戻ります","TH4":"止まっていた時間(分)。3桁打つと次の欄へ進みます","S5":"停止の記号。上の「よく使う」に、このラインでよく使う記号が並びます。Delete で(停止なし)に戻ります","TH5":"止まっていた時間(分)。3桁打つと次の欄へ進みます","CON":"実績合計 枚数 = 個装単位 枚数 × 梱包単位 包数(自動)","WEI":"実績合計 重量 = 枚数 × 単重(自動)。量った重量を打つこともできます","TIM":"作業時間(分) = 終了 − 開始 − 停止(自動。紙には載りません)","UNI":"単重。ロット№から入ります。分けて打った行は上の行の単重を使います"}
+}

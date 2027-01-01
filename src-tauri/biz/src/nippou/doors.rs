@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
@@ -147,8 +147,6 @@ pub(super) struct Doors {
     line_labels: String,
     /// 画面のエラーが続くときの、受け取る数の上限
     pub flood: Flood,
-    /// 控えへ写すページがある(答えを返したあとで写す)
-    pub queued: AtomicBool,
 }
 
 impl Doors {
@@ -163,6 +161,7 @@ impl Doors {
             let stamp = state.lookup("_stamp").map_or_else(String::new, |v| v.to_string());
             Ok(format!("/sv/{}/{}", quote(&stamp, b"_.-~"), quote(&more.get::<String>("filename")?, b"_.-~/")))
         });
+        super::entry_doors::add_functions(pages.env());
         pages.env().add_filter("line_label", |code: Value, number: Option<Value>| {
             let text = |v: &Value| if v.is_none() || v.is_undefined() { String::new() } else { v.to_string() };
             line_names::label(&text(&code), &number.as_ref().map_or_else(String::new, text))
@@ -171,7 +170,7 @@ impl Doors {
         let labels: Map<String, J> = names(|d| d.old).chain(names(|d| d.official)).collect();
         Self {
             pages, boot: std::fs::read_to_string(app.join("templates").join("boot_screen.html")).ok(), tokens_css: std::fs::read_to_string(app.join("static").join("css").join("tokens.css")).unwrap_or_default(),
-            stamp: stamp(&app.join("static"), version), line_labels: dumps(&J::Object(labels)), flood: Flood::default(), queued: AtomicBool::new(false),
+            stamp: stamp(&app.join("static"), version), line_labels: dumps(&J::Object(labels)), flood: Flood::default(),
         }
     }
 }
@@ -212,20 +211,23 @@ impl Nippou {
             return http::too_large(512);
         }
         if !self.is_ready() {
-            return log::with(self.diary.sink(Record::new()), || self.waiting(ask));
+            return log::with(self.sink(Record::new()), || self.waiting(ask));
         }
         let number = format!("{:08x}", crate::inspection::out::random_below(1 << 32));
         let screen = Some(ask.head("x-screen")).filter(|s| !s.is_empty()).unwrap_or(if ask.path.starts_with("/api/") { "" } else { &ask.path });
         let asked: Record = [("screen", screen.to_string()), ("tab", ask.head("x-tab").into()), ("request", number), ("action", format!("{} {}", ask.method, ask.path))].map(|(k, v)| (k.to_string(), J::from(v))).into_iter().collect();
         let req = Req { ask, now: self.now(), parts: vec![], asked, from: Instant::now(), path: self.conf.sqlite_path(), store: OnceCell::new(), noted: std::cell::Cell::new(false) };
-        let mut a = log::with(self.diary.sink(req.asked.clone()), || {
+        let mut a = log::with(self.sink(req.asked.clone()), || {
             let (mut req, mut one) = (req, None);
             let done = catch_unwind(AssertUnwindSafe(|| self.pass(&mut req, &mut one))).unwrap_or_else(|_| Err("思わぬ失敗".into()));
             let a = done.unwrap_or_else(|why| self.failed(&req, &why));
             if tab_guarded(ask) && a.status < 400 {
-                held(&self.tabs).note_write(&req.tab(), self.awake.now());
+                held(&self.tabs).note_write(&req.tab(), self.desk.now().awake);
             }
             drop(one);
+            if self.desk.queued.swap(false, Ordering::SeqCst) {
+                self.back_up_soon();
+            }
             self.record(&req, &a);
             a
         });
@@ -239,6 +241,11 @@ impl Nippou {
             a.body.clear();
         }
         a
+    }
+
+    /// 記録の書き先。呼んだ側が決めていれば、そちら
+    fn sink(&self, asked: Record) -> log::Local {
+        log::here().unwrap_or_else(|| self.diary.sink(asked))
     }
 
     // ---------------------------------------------------------------- 準備ができるまで
@@ -317,7 +324,7 @@ impl Nippou {
             return None;
         }
         let (tab, mut desk, path) = (req.tab(), held(&self.tabs), &req.ask.path);
-        if !desk.may_edit(&tab, self.awake.now()) {
+        if !desk.may_edit(&tab, self.desk.now().awake) {
             log::warn(APP, &format!("打てないタブからの書き込みを断りました: {path}"));
             return Some(refuse(409, "other_tab", "この日報は、もう1つのタブで開いています。打てるのは1つだけです ── 打ちたいときは、この画面の「このタブで入力する」を押してください"));
         }
@@ -349,7 +356,7 @@ impl Nippou {
         }
         if !starts(path, &NO_ROLL) {
             if !starts(path, &NO_LOCK) && !path.starts_with("/api/progress") {
-                let read = req.store().and_then(|store| self.times.refresh_if_changed(&self.conf, &self.copier, store, self.began.elapsed().as_secs_f64()));
+                let read = req.store().and_then(|store| self.times.refresh_if_changed(&self.conf, &self.copier, store, self.desk.now().mono, self.now()));
                 if let Err(why) = read {
                     log::error(APP, &format!("マスタの直の時間を読み直せませんでした\n{why}"));
                 }
@@ -365,7 +372,7 @@ impl Nippou {
 
     fn route(&self, req: &mut Req) -> Out {
         let (path, method) = (req.ask.path.as_str(), if req.ask.method == "HEAD" { "GET" } else { &req.ask.method });
-        let all = || [WAYS, super::small_doors::WAYS].into_iter().flatten();
+        let all = || [WAYS, super::small_doors::WAYS, super::entry_doors::WAYS].into_iter().flatten();
         let found: Vec<(&Way, Vec<String>)> = all().filter_map(|w| Some((w, fits(w.1, path)?))).collect();
         // 替わるところの無い道が先
         let least = found.iter().map(|f| f.1.len()).min();
@@ -513,7 +520,7 @@ impl Nippou {
         (self.began.elapsed().as_secs_f64() * 10.0).round() / 10.0
     }
     fn health(&self, req: &Req) -> Out {
-        let (names, remote) = (self.running.labels(), self.remote.from_query(|name| req.ask.arg(name).map(String::from)));
+        let (names, remote) = (self.desk.running.labels(), self.remote.from_query(|name| req.ask.arg(name).map(String::from)));
         let s = held(&self.stage);
         Ok(say(200, &json!({
             "app_id": self.app.text("app_id"), "display_name": self.app.text("display_name"), "version": self.app.version(), "stamp": self.doors.stamp, "app_root": self.setup.dir.display().to_string(),
@@ -528,7 +535,7 @@ impl Nippou {
         });
     }
     fn shutdown(&self, req: &Req) -> Out {
-        let (body, running) = (req.body(), self.running.labels());
+        let (body, running) = (req.body(), self.desk.running.labels());
         let on = |k: &str| body.get(k).is_some_and(truthy);
         let force = on("force");
         if !running.is_empty() && !force {
@@ -541,11 +548,6 @@ impl Nippou {
         log::info(HEALTH, &format!("停止要求を受け付けました (force={})", py_str(&force.into())));
         self.stop_soon();
         Ok(say(200, &json!({"stopped": true, "message": "終了します"})))
-    }
-
-    /// 控えへ写すものがあると覚える
-    pub(super) fn queue_backup(&self) {
-        self.doors.queued.store(true, Ordering::SeqCst);
     }
 }
 

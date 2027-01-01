@@ -213,8 +213,9 @@ impl Diary {
             let f = held(&self.files);
             (if name.starts_with("nippou.launch") { f.launch.clone() } else { f.main.as_ref().map(|m| m.1.clone()) }, line(Clock::now().naive_local(), level, name, text))
         };
-        if let Some(file) = file {
-            let _ = file.write(&text);
+        match file {
+            Some(file) => drop(file.write(&text)),
+            None => eprintln!("{text}"),
         }
     }
 

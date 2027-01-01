@@ -6169,13 +6169,39 @@ def flow_step(rng, m, repo, root, backups, line, early):
     return {"act": act, "line": line}
 
 
+def screen_ways(name, steps, lines=None):
+    """画面の道(`rust_golden_web.py`)。"""
+    def make(rng, many):
+        spec = importlib.util.spec_from_file_location("rust_golden_web", Path(__file__).with_name("rust_golden_web.py"))
+        web = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(web)
+        return web.make(SimpleNamespace(**globals()), rng, many, name, getattr(web, steps), lines)
+    return make
+
+
+def entry_texts(rng, many):
+    """入力画面の、動かない中身(列・見出し・案内・打てる字)。Rust は同じ中身の `biz/src/texts/nippou_entry.json` を読む。"""
+    with tool_modules("nippou"):
+        from nippou import constants
+        from nippou.logic import etc_marks, input_rules, input_shortcuts, line_names
+        from nippou.presenters import entry as pm
+    enter = input_shortcuts.enter_targets(c.family for c in pm.COLUMNS if c.kind != "calc")
+    families = [c.family for c in pm.COLUMNS]
+    pairs = lambda make: {f: list(map(list, make(f).items())) for f in families}                              # noqa: E731
+    return {"columns": [{**dataclasses.asdict(c), "screen_name": c.screen_name} for c in pm.COLUMNS], "column_groups": [list(g) for g in pm.column_groups()], "top_fields": [list(t) for t in pm.TOP_FIELDS],
+            "total_fields": {line: [list(t) for t in pm.total_fields(line)] for line in ("", *constants.LINE_NAMES)}, "reason_field": list(pm.REASON_FIELD), "stop_pairs": [list(t) for t in pm.STOP_PAIRS], "stop_slot_of": pm.STOP_SLOT_OF,
+            "stop_marks": list(constants.STOP_MARKS), "stop_seed": {"slots": [list(t) for t in constants.STOP_SLOTS], "marks": list(constants.STOP_MARKS)}, "row_count": constants.ROW_COUNT, "marks": etc_marks.choices(),
+            "stop_code_families": list(pm.STOP_CODE_FAMILIES), "extra_families": list(pm.EXTRA_FAMILIES), "interleaf_choices": list(pm.INTERLEAF_CHOICES),
+            "input_attrs": pairs(input_rules.as_attributes), "enter_attrs": pairs(lambda f: input_shortcuts.enter_attributes(enter.get(f))), "hints": {f: input_shortcuts.hint(f) for f in families}}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push, "日8_画面_字.json": entry_texts, "日8_画面_入力.json": screen_ways("入力", "entry")}
 
 
 def text_of(data) -> str:

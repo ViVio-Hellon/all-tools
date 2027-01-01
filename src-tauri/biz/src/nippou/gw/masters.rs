@@ -248,7 +248,7 @@ impl Places {
     pub fn pack_notes(&self, table: &str, number: &str) -> Vec<TextRow> {
         let filter = format!("[包装仕様NO]={}", sql_literal(number, "TEXT"));
         self.table(&self.material, table, &filter).unwrap_or_else(|e| {
-            log::warn(NAME, &format!("注意_包装仕様 の取得に失敗しました 包装仕様NO={number} error={e}"));
+            log::warn("nippou.access_bridge.pack_note_master", &format!("注意_包装仕様 の取得に失敗しました 包装仕様NO={number} error={e}"));
             vec![]
         })
     }

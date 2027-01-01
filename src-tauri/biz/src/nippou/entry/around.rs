@@ -49,6 +49,10 @@ impl Anchor {
     pub fn start(date: &str, line: &str, shift: &str, now: NaiveDateTime) -> Self {
         Self { active: true, date: date.into(), line: line.into(), shift: shift.into(), started_at: crate::nippou::hand::iso(now) }
     }
+    pub fn read(v: &J) -> Self {
+        let t = |name| crate::nippou::text(v, name).to_string();
+        Self { active: v["active"] == true, date: t("report_date"), line: t("line"), shift: t("shift"), started_at: t("started_at") }
+    }
     pub fn json(&self) -> J {
         json!({"active": self.active, "report_date": self.date, "line": self.line, "shift": self.shift, "started_at": self.started_at})
     }

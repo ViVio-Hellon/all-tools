@@ -16,6 +16,7 @@ const MARU: &str = "中板";
 /// 日勤だけのライン
 pub const DAY_SHIFT_LINES: [&str; 3] = ["バランサー", "中板", "トット"];
 
+#[derive(Clone)]
 pub struct Work {
     pub line: String,
     pub maru_sub: String,
@@ -74,12 +75,12 @@ impl Work {
         self.from_settings = true;
     }
 
-    /// 設定に覚えられたら true
-    pub fn set_terminal_line(&mut self, conf: &Conf, line: &str, sub: &str) -> bool {
+    /// 設定に覚えられなければ、そのわけ
+    pub fn set_terminal_line(&mut self, conf: &Conf, line: &str, sub: &str) -> Result<(), String> {
         (self.terminal_line, self.terminal_sub) = (line.into(), sub_of(line, sub));
         self.return_to_terminal();
         self.from_settings = true;
-        conf.keep(&[("terminal_line", json!(line)), ("terminal_maru_sub", json!(self.terminal_sub))])
+        conf.try_keep(&[("terminal_line", json!(line)), ("terminal_maru_sub", json!(self.terminal_sub))])
     }
 
     pub fn return_to_terminal(&mut self) {

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -194,6 +195,8 @@ pub struct Desk {
     pub jobs: Jobs,
     /// Access へ書く台本を動かす(試験では作り物に替える)
     pub execute: Execute,
+    /// 控えへ写すページがある(答えを返したあとで写す)
+    pub queued: AtomicBool,
     hooks: Hooks,
     memo: Mutex<Memo>,
     /// 控えへ写すのは、1つずつ
@@ -226,7 +229,7 @@ fn sorted(keys: impl IntoIterator<Item = Key>) -> Vec<Key> {
 
 impl Desk {
     pub fn new(conf: Arc<Conf>, copier: Arc<Copier>, pc: &str, hooks: Hooks) -> Self {
-        Self { conf, copier, masters: Masters::default(), pc: pc.into(), running: Running::default(), jobs: Jobs::default(), execute: Box::new(cscript), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()), seen: Mutex::default() }
+        Self { conf, copier, masters: Masters::default(), pc: pc.into(), running: Running::default(), jobs: Jobs::default(), execute: Box::new(cscript), queued: AtomicBool::new(false), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()), seen: Mutex::default() }
     }
     pub fn now(&self) -> Now {
         (self.hooks.now)()
@@ -251,6 +254,7 @@ impl Desk {
     pub fn save_page(&self, given: &J, by_screen: bool) -> Done<J> {
         let head = &given["head"];
         let got = self.hand("save", json!({"head": head, "rows": given["rows"], "test": given["test"], "mode": self.testing(), "pc": self.pc}))?;
+        self.queued.store(true, Ordering::SeqCst);
         if !by_screen {
             let t = |n: &str| super::text(head, n).to_string();
             self.note_aside((t("report_date"), t("line"), t("shift"), head["page"].as_i64().unwrap_or(1)));
@@ -259,6 +263,7 @@ impl Desk {
     }
     pub fn delete_page(&self, key: &PageKey) -> Done<bool> {
         let gone = self.hand("delete_page", json!({"keys": [key]}))?;
+        self.queued.fetch_or(gone == true, Ordering::SeqCst);
         self.note_aside(key.clone());
         Ok(gone == true)
     }
@@ -271,6 +276,7 @@ impl Desk {
     }
     /// 共有へ送れた印
     pub fn mark_synced(&self, keys: &[PageKey]) -> Done<()> {
+        self.queued.fetch_or(!keys.is_empty(), Ordering::SeqCst);
         keys.iter().try_for_each(|k| self.hand("synced", json!({"keys": [k]})).map(|_| ()))
     }
 
@@ -367,6 +373,10 @@ impl Desk {
         let backup = if self.refusal(&key.1).is_empty() { json!([]) } else { json!([self.backup_path(&key.1).display().to_string()]) };
         factor::answer(&self.store()?, key, &json!({"act": act, "table": table, "problem": problem, "pc": self.pc, "mode": self.testing(), "backup": backup}), self.now().at)
     }
+    /// あとの直の係数を数え直す。変わった直
+    pub fn recalculate_following(&self, key: &Key) -> Done<Vec<Key>> {
+        Ok(super::push::shift_keys(&self.factor("following", key)?))
+    }
     /// その直の係数とロット数を数え直す
     pub fn recalculate(&self, key: &Key) -> Done<J> {
         self.factor("recalculate", key)
@@ -398,7 +408,7 @@ impl Desk {
                     if !self.store()?.page_numbers(key)?.is_empty() {
                         self.recalculate(key)?;
                     }
-                    Ok(super::push::shift_keys(&self.factor("following", key)?))
+                    self.recalculate_following(key)
                 };
                 match work() {
                     Ok(next) => all.extend(next),
@@ -432,7 +442,8 @@ impl Desk {
                 continue;
             }
             match self.write_day(date, line) {
-                Ok(folder) => {
+                Ok(got) => {
+                    let folder = super::text(&got, "folder");
                     log::info(CSV, &format!("集計CSVを書き直しました {date}/{line} → {folder}"));
                     notes.push(format!("{date} {line} の集計CSVを {folder} に書き直しました"));
                 }
@@ -465,7 +476,7 @@ impl Desk {
         }
     }
     /// 正式な出力先へ、1日ぶん。書けなければ覚えておく(1分ごとに書き直す)
-    pub fn write_day(&self, date: &str, line: &str) -> Done<String> {
+    pub fn write_day(&self, date: &str, line: &str) -> Done<J> {
         let base = self.conf.report_dir();
         {
             let _one = held(&self.csv);
@@ -473,7 +484,7 @@ impl Desk {
                 Ok(got) => {
                     self.paid(date, line);
                     self.note_output_dir(line, &base);
-                    return Ok(super::text(&got, "folder").into());
+                    Ok(got)
                 }
                 Err(e) => {
                     self.owe(date, line, &e);
@@ -513,7 +524,8 @@ impl Desk {
                 continue;
             }
             match self.write_day(&date, &line) {
-                Ok(folder) => {
+                Ok(got) => {
+                    let folder = super::text(&got, "folder");
                     log::info(CSV, &format!("書けていなかった集計CSVを書き直しました {date}/{line} → {folder}"));
                     notes.push(format!("{date} {line} の集計CSVを {folder} に書き直しました"));
                 }
@@ -895,7 +907,7 @@ impl Desk {
 
 /// 共有の道を、割り当てた文字(`Z:`)の無い形に
 fn real_path(path: &Path) -> String {
-    let text = std::fs::canonicalize(path).map_or_else(|_| pyos::abspath(path), |p| p).display().to_string();
+    let text = std::fs::canonicalize(path).unwrap_or_else(|_| pyos::abspath(path)).display().to_string();
     match text.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
         None => text.strip_prefix(r"\\?\").unwrap_or(&text).into(),

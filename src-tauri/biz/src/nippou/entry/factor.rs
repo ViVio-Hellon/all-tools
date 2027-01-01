@@ -155,6 +155,18 @@ fn message(a: &Applied, coefficient: bool) -> String {
     text
 }
 
+/// 数え直した答え([`answer`])を、画面へ渡す形に。数えていなければ `None`
+pub fn shown(told: &J) -> Option<J> {
+    if told["applied"] != true {
+        return None;
+    }
+    let coefficient = told["counts"] == true;
+    let cleared: Vec<String> = told["cleared"].as_array().into_iter().flatten().filter_map(J::as_str).map(String::from).collect();
+    let a = Applied { applied: true, lots: told["lots"].as_u64().unwrap_or(0) as usize, coefficient: told["coefficient"].as_f64().unwrap_or(0.0), cleared, ..Applied::default() };
+    Some(json!({"applied": true, "lot_count": a.lots.to_string(), "coefficient": if coefficient { format!("{:.1}", a.coefficient) } else { String::new() }, "cleared_lots": a.cleared, "message": message(&a, coefficient),
+        "pages": told["pages"], "written": told["written"]}))
+}
+
 /// 手元へ保存する形
 pub fn to_save((date, line, shift): &Key, page: &Page, given: &J) -> J {
     let mut head = json!({"report_date": date, "line": line, "shift": shift, "page": page.page});

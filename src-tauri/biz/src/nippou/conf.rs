@@ -101,7 +101,11 @@ impl Conf {
     }
     /// この端末に覚える。覚えられたら true
     pub fn keep(&self, values: &[(&str, J)]) -> bool {
-        self.user.save_many(values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).inspect_err(|e| crate::log::warn("nippou.user_settings", e)).is_ok()
+        self.try_keep(values).is_ok()
+    }
+    /// この端末に覚える。だめなら、そのわけ
+    pub fn try_keep(&self, values: &[(&str, J)]) -> Result<(), String> {
+        self.user.save_many(values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).inspect_err(|e| crate::log::warn("nippou.user_settings", e))
     }
 
     fn expand(&self, text: &str) -> PathBuf {
