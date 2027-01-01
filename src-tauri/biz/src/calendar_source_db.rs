@@ -288,7 +288,10 @@ impl SourceConnection {
 
     pub fn insert(&self, table: &str, values: Pairs) -> Source<i64> {
         let (sql, params) = build_insert(table, values)?;
-        self.execute(&sql, &params)
+        let done = self.execute(&sql, &params);
+        #[cfg(test)]
+        let done = lost::reply(table, done);
+        done
     }
     pub fn update(&self, table: &str, values: Pairs, target: Pairs) -> Source<i64> {
         let (sql, params) = build_update(table, values, target)?;
@@ -303,7 +306,7 @@ impl SourceConnection {
     pub fn insert_unless(&self, table: &str, values: Pairs, exists_sql: &str, exists_params: &[Value]) -> Source<bool> {
         self.writable()?;
         let (sql, params) = build_insert(table, values)?;
-        self.retry(&sql, None, || {
+        let done = self.retry(&sql, None, || {
             let step = |sql: &str| self.conn.execute_batch(sql).map_err(|e| error_text(&e));
             step("BEGIN IMMEDIATE")?;
             let done = select_text(&self.conn, exists_sql, exists_params).and_then(|rows| {
@@ -324,7 +327,10 @@ impl SourceConnection {
                     other
                 }
             }
-        })
+        });
+        #[cfg(test)]
+        let done = if matches!(done, Ok(false)) { done } else { lost::reply(table, done) };
+        done
     }
 
     /// 同じ時点の中身を続けて読む
@@ -353,6 +359,35 @@ impl SourceConnection {
     pub fn columns(&self, table: &str) -> Source<Vec<String>> {
         let sql = format!("PRAGMA table_info({})", quote_identifier(table)?);
         self.retry(&sql, None, || names(&self.conn, &sql))
+    }
+}
+
+/// 共有へ書けたあとの返事を失わせる(試験だけ)
+#[cfg(test)]
+pub mod lost {
+    use super::{failed, Source};
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// 失わせる残りの回数と、そのときの言い方
+        static LEFT: RefCell<(usize, &'static str)> = const { RefCell::new((0, "")) };
+    }
+
+    pub fn set(times: usize, message: &'static str) {
+        LEFT.set((times, message));
+    }
+    pub fn left() -> usize {
+        LEFT.with_borrow(|l| l.0)
+    }
+    /// 端末一覧への書き込みは数えない
+    pub fn reply<T>(table: &str, done: Source<T>) -> Source<T> {
+        LEFT.with_borrow_mut(|l| {
+            if done.is_err() || l.0 == 0 || !["休み管理", "削除履歴"].contains(&table) {
+                return done;
+            }
+            l.0 -= 1;
+            Err(failed(l.1))
+        })
     }
 }
 

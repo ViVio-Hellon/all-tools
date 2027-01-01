@@ -58,8 +58,8 @@ class GuardedSendResult:
         return self.sent + self.duplicates
 
 
-def duplicate_guard(source_table: str,
-                    values: dict[str, object]) -> tuple[str, list[object]] | None:
+def duplicate_guard(source_table: str, values: dict[str, object],
+                    own_op_id: str = "") -> tuple[str, list[object]] | None:
     """休みの登録なら、重複確認用の COUNT(*) を (SQL, 値) で返す。
 
     それ以外 (コメント・連絡) は ``None`` ── 同じ日に何件でも登録できる。
@@ -68,6 +68,10 @@ def duplicate_guard(source_table: str,
     組み立てるしかなく、日付を ``#...#`` に変換する必要があったが、
     sqlite3 では日付も TEXT のまま比べられる(手元も取り込み元も
     ``yyyy/mm/dd`` の TEXT で持っている)。
+
+    **自分が前に送った行は数えない**(``own_op_id`` = この行の送信ID)。届いていたのに
+    失敗の返事が来た行を送り直すと、共有の自分の行に当たって「他ラインが登録済み」に
+    なり、取りやめの知らせが出た。送信IDの無い行(前の版・手で入れた行)は数える。
     """
     if values.get("区分") != config.KUBUN_REST:
         return None
@@ -81,7 +85,11 @@ def duplicate_guard(source_table: str,
         f"SELECT COUNT(*) AS cnt FROM {source_db.quote_identifier(source_table)} "
         'WHERE "日付" = ? AND "識別コード" = ? AND "区分" = ?'
     )
-    return sql, [date_value, code, config.KUBUN_REST]
+    params: list[object] = [date_value, code, config.KUBUN_REST]
+    if own_op_id:
+        sql += f" AND {source_db.quote_identifier(outbox_sync.DEFAULT_OP_ID_COLUMN)} IS NOT ?"
+        params.append(own_op_id)
+    return sql, params
 
 
 def _waiting_for_delete(conn: sqlite3.Connection, source_table: str,
@@ -195,7 +203,8 @@ def send_data_with_duplicate_guard(
             values = {k: row[k] for k in row.keys()
                       if k != spec.key_column and k not in unsendable}
 
-            guard = duplicate_guard(spec.source_table, values)
+            guard = duplicate_guard(spec.source_table, values,
+                                    op_ids[row_id] if op_id_ready else "")
             if guard and _waiting_for_delete(conn, spec.source_table, values):
                 # **同じ人・同じ日を消して登録し直したところ。** 消す前の行が
                 # まだ取り込み元にあるうちに確かめると「先に登録済み」に
@@ -225,11 +234,13 @@ def send_data_with_duplicate_guard(
                     )
                     continue
             except source_db.SourceError as exc:
-                if op_id_ready and source_db.is_duplicate_error(exc):
+                if op_id_ready and outbox_sync.already_sent(spec, exc):
                     pass  # 前回の送信が既に届いていた (送信ID重複 = 成功扱い)
                 else:
                     debug_log(f"business_rules: 送信失敗 行{row_id} {exc}")
                     result.errors.append(f"{spec.source_table}(行{row_id}): {exc}")
+                    if op_id_ready:
+                        op_ids.tried(row_id)        # 届いたかもしれない。同じ送信IDで送り直す
                     failed.append(row_id)
                     continue
             outbox_sync.mark_synced(conn, spec, [row_id])

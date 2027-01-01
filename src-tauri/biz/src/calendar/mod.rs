@@ -10,6 +10,8 @@ pub mod entry;
 pub mod holiday;
 pub mod importer;
 pub mod local;
+#[cfg(test)]
+mod lost_reply;
 pub mod master;
 pub mod notices;
 pub mod outbox;

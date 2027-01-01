@@ -7,10 +7,10 @@ use std::sync::{LazyLock, Mutex};
 use rusqlite::Connection;
 
 use super::deletes::waiting;
-use super::outbox::{claim, ensure_op_id, id_of, mark_synced, release, values_of, OP_ID, REST as SPEC};
+use super::outbox::{already_sent, claim, ensure_op_id, id_of, mark_synced, release, values_of, OP_ID, REST as SPEC};
 use super::records::REST;
 use super::store::{Sql, ADDED, DATA};
-use crate::calendar_source_db::{is_duplicate_error, is_transient_error, quote_identifier, Source, SourceConnection};
+use crate::calendar_source_db::{is_transient_error, quote_identifier, Source, SourceConnection};
 use crate::pynum::{strip, Value};
 use crate::sqlite_toolkit::Row;
 
@@ -23,8 +23,8 @@ pub struct Sent {
     pub skipped: Vec<Row>,
 }
 
-/// 二重の登録を確かめる文。確かめない行なら None
-fn guard(row: &Row) -> Option<(String, Vec<Value>)> {
+/// 二重の登録を確かめる文。確かめない行なら None。自分が前に送った行(`own` = この行の送信ID)は数えない
+fn guard(row: &Row, own: Option<Value>) -> Option<(String, Vec<Value>)> {
     if *row.get("区分") != Value::from(REST) {
         return None;
     }
@@ -32,8 +32,13 @@ fn guard(row: &Row) -> Option<(String, Vec<Value>)> {
     if code.is_empty() || code == "-" || !matches!(row.get("日付"), Value::Text(t) if !t.is_empty()) {
         return None;
     }
-    let sql = format!("SELECT COUNT(*) AS cnt FROM \"{DATA}\" WHERE \"日付\" = ? AND \"識別コード\" = ? AND \"区分\" = ?");
-    Some((sql, vec![row.get("日付").clone(), code.into(), REST.into()]))
+    let mut sql = format!("SELECT COUNT(*) AS cnt FROM \"{DATA}\" WHERE \"日付\" = ? AND \"識別コード\" = ? AND \"区分\" = ?");
+    let mut params = vec![row.get("日付").clone(), code.into(), REST.into()];
+    if let Some(own) = own {
+        sql += &format!(" AND \"{OP_ID}\" IS NOT ?");
+        params.push(own);
+    }
+    Some((sql, params))
 }
 
 type Known = HashMap<(String, String), HashSet<&'static str>>;
@@ -73,7 +78,7 @@ fn missing_columns(source: &SourceConnection, table: &str) -> Source<HashSet<&'s
 
 pub fn send(conn: &Connection, source: &SourceConnection) -> Sql<Sent> {
     let mut out = Sent::default();
-    let claim = claim(conn, &SPEC)?;
+    let mut claim = claim(conn, &SPEC)?;
     if claim.rows.is_empty() {
         return Ok(out);
     }
@@ -85,11 +90,11 @@ pub fn send(conn: &Connection, source: &SourceConnection) -> Sql<Sent> {
             return Ok(out);
         }
     };
-    let mut failed = Vec::new();
+    let (mut failed, mut tried) = (Vec::new(), Vec::new());
     let mut each = || -> Sql<()> {
         for row in &claim.rows {
             let id = id_of(row);
-            let guard = guard(row);
+            let guard = guard(row, ready.then(|| claim.op_id(id)));
             if guard.is_some() {
                 // 同じ登録を消す予約がまだ伝わっていない。先に入れると「登録済み」と断られるので、次の回に送る
                 let wanted = ["日付", "区分", "識別コード"].map(|n| (n, row.get(n).text_or_empty())).into();
@@ -116,10 +121,13 @@ pub fn send(conn: &Connection, source: &SourceConnection) -> Sql<Sent> {
                     continue;
                 }
                 // 前の回に届いていた
-                Err(e) if ready && is_duplicate_error(&e.to_string()) => {}
+                Err(e) if ready && already_sent(&e) => {}
                 Err(e) => {
                     out.errors.push(format!("{DATA}(行{id}): {e}"));
                     failed.push(id);
+                    if ready {
+                        tried.push(id);
+                    }
                     continue;
                 }
             }
@@ -129,6 +137,7 @@ pub fn send(conn: &Connection, source: &SourceConnection) -> Sql<Sent> {
         Ok(())
     };
     let done = each();
+    claim.tried(&tried);
     release(conn, &SPEC, &failed, &claim)?;
     done.map(|()| out)
 }

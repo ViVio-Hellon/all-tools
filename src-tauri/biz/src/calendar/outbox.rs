@@ -62,13 +62,18 @@ pub fn was_sent(conn: &Connection, spec: &Spec, id: i64) -> Sql<bool> {
 pub struct Claim {
     pub rows: Vec<Row>,
     ids: HashMap<i64, String>,
-    /// 前に送りかけていた(届いているかもしれない)行。送信ID を捨てない
+    /// 一度でも送ろうとした(届いているかもしれない)行。送信ID を捨てない
     reclaimed: HashSet<i64>,
 }
 
 impl Claim {
     pub fn op_id(&self, id: i64) -> Value {
         self.ids.get(&id).map_or(Value::Null, |t| t.as_str().into())
+    }
+    /// 送って失敗の返事が来た行。書き終わる瞬間に通信が切れると、届いていても失敗で返る。
+    /// 失敗の言い方では見分けない(見分け損なうと、同じ登録が2行になる)
+    pub fn tried(&mut self, ids: &[i64]) {
+        self.reclaimed.extend(ids);
     }
     pub fn all(&self) -> Vec<i64> {
         self.ids.keys().copied().collect()
@@ -144,7 +149,13 @@ pub fn mark(conn: &Connection, spec: &Spec, ids: &[i64]) -> Sql<()> {
     Ok(())
 }
 
-/// 送れなかった行を放す。前に送りかけていた行は、同じ送信ID のまま次の回にすぐ送り直す
+/// その送信ID が共有にもう入っている、と断られたか(= 前の送信が届いていた)。ほかの決まりで断られたものは含めない
+pub fn already_sent(e: &SourceError) -> bool {
+    let text = e.to_string();
+    is_duplicate_error(&text) && text.contains(OP_ID)
+}
+
+/// 送れなかった行を放す。一度でも送ろうとした行は、同じ送信ID のまま次の回にすぐ送り直す
 pub fn release(conn: &Connection, spec: &Spec, ids: &[i64], claim: &Claim) -> Sql<()> {
     if ids.is_empty() {
         return Ok(());
@@ -232,7 +243,7 @@ pub fn id_of(row: &Row) -> i64 {
 
 /// そのまま送る表(削除履歴)。送った数を返す。送れない理由は `errors` へ
 pub fn write_back(conn: &Connection, source: &SourceConnection, spec: &Spec, errors: &mut Vec<String>) -> Sql<usize> {
-    let claim = match claim(conn, spec) {
+    let mut claim = match claim(conn, spec) {
         Ok(c) => c,
         Err(e) => {
             errors.push(format!("{}: {}", spec.view, error_text(&e)));
@@ -260,7 +271,7 @@ pub fn write_back(conn: &Connection, source: &SourceConnection, spec: &Spec, err
                 values.push((OP_ID, claim.op_id(id)));
             }
             if let Err(e) = source.insert(spec.table, &values) {
-                if ready && is_duplicate_error(&e.to_string()) {
+                if ready && already_sent(&e) {
                     log::info(NAME, &format!("{} 行{id} は既に届いていました(送信ID重複)", spec.table));
                 } else {
                     log::warn(NAME, &format!("{} の1行を送れませんでした: {e}", spec.table));
@@ -275,6 +286,9 @@ pub fn write_back(conn: &Connection, source: &SourceConnection, spec: &Spec, err
         Ok(())
     };
     let done = each();
+    if ready {
+        claim.tried(&failed);
+    }
     release(conn, spec, &failed, &claim)?;
     done.map(|()| sent)
 }

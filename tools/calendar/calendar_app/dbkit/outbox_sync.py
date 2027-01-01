@@ -184,14 +184,23 @@ def unsent_tables(conn: sqlite3.Connection,
 class OpIds(dict):
     """行ID → 送信ID。``claim_rows`` が返す。
 
-    ``reclaimed`` は**前にも送ったことのある**行(送信中のまま残っていた予約を
-    拾い直したもの)。前の送信が共有へ届いていたかどうかは分からないので、
-    この送信IDは捨てない(``release_claim``)。
+    ``reclaimed`` は**一度でも送ろうとした**行(送信中のまま残っていた予約を
+    拾い直したものと、今回送って失敗の返事が来たもの)。共有へ届いていたかどうかは
+    分からないので、この送信IDは捨てない(``release_claim``)。
     """
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.reclaimed: set[int] = set()
+
+    def tried(self, row_id: int) -> None:
+        """送って、失敗の返事が来た。**届いていないとは言い切れない。**
+
+        書き終わる瞬間に通信が切れると、共有には入っているのに失敗で返る。失敗の
+        言い方(使用中・読み書きの失敗・開けない)では見分けない ── 見分け損なうと
+        同じ登録が2行になる。届いていなくても、同じ送信IDで送り直して困ることは無い。
+        """
+        self.reclaimed.add(row_id)
 
 
 #: 送れなかった予約を「すぐ拾い直してよい」にしておく印(``同期日時`` に入れる)。
@@ -300,13 +309,11 @@ def mark_synced(conn: sqlite3.Connection, spec: WriteBackSpec,
 
 def release_claim(conn: sqlite3.Connection, spec: WriteBackSpec,
                   row_ids: Iterable[int], op_ids: Optional[dict] = None) -> None:
-    """送れなかったことが確実な行の予約を外す(次回すぐ新しい送信IDで拾える)。
+    """今回は送らなかった・失敗の返事が来た行を放す(次の回にすぐ拾い直す)。
 
-    ここに渡すのは、取り込み元への送信で `SourceError` を捕まえて「届いて
-    いない」と判断できた行**だけ**にすること(型不一致・列不足など、
-    待っても直らない失敗)。記録ごと削除するので、次回は真新しい予約
-    として拾われ、送信IDも採番し直される――届いていないと分かっている
-    のでそれで安全。
+    記録ごと削除して次回に新しい送信IDで送るのは、**まだ一度も送ろうと
+    していない**行だけ(共有の形を確かめられなかった・削除が届くのを待つ)。
+    送って失敗の返事が来た行は、先に ``OpIds.tried`` を呼んでおく。
 
     逆に「取り込み元に届いたかどうか分からない行」(想定外の例外で処理を
     抜けた場合など)はここに渡さず、「送信中」のまま残すこと。
@@ -314,7 +321,7 @@ def release_claim(conn: sqlite3.Connection, spec: WriteBackSpec,
     一意インデックスに二重登録を弾かせるのが、その場合の唯一の安全策
     になる。
 
-    【拾い直した行は、送信IDを捨てない】(``op_ids`` に ``claim_rows`` の戻り値を渡す)
+    【送ろうとした行は、送信IDを捨てない】(``op_ids`` に ``claim_rows`` の戻り値を渡す)
     「今回は届かなかった」と分かっても、**前の回の送信**が届いていたかは分からない
     (届いたあと「済」を書く前に落ちたから、送信中のまま残っていた)。前は今回の失敗
     (ロック中・共有の瞬断)だけで予約ごと消していたので、次は新しい送信IDで送り、
@@ -463,6 +470,15 @@ def reset_op_id_cache() -> None:
 # ------------------------------------------------------------------
 # 書き戻し本体
 # ------------------------------------------------------------------
+def already_sent(spec: WriteBackSpec, exc: BaseException) -> bool:
+    """**その送信ID が共有にもう入っている**、と断られたか(= 前の送信が届いていた)。
+
+    ほかの決まり(空にできない列など)で断られたものを「届いていた」と読むと、
+    共有に無い登録が送り済みになって消える。
+    """
+    return source_db.is_duplicate_error(exc) and spec.op_id_column in str(exc)
+
+
 def write_back(conn: sqlite3.Connection,
                source: "source_db.SourceConnection",
                specs: Iterable[WriteBackSpec]) -> WriteBackResult:
@@ -492,7 +508,7 @@ def write_back(conn: sqlite3.Connection,
             continue
 
         sent = 0
-        # ここに入るのは「確実に失敗した」とわかった行だけ(release_claim参照)
+        # 失敗の返事が来た行(届いているかもしれない。release_claim参照)
         failed: list[int] = []
         try:
             for row in rows:
@@ -503,7 +519,7 @@ def write_back(conn: sqlite3.Connection,
                 try:
                     source.insert(spec.source_table, values)
                 except source_db.SourceError as exc:
-                    if op_id_ready and source_db.is_duplicate_error(exc):
+                    if op_id_ready and already_sent(spec, exc):
                         # 前回の送信が届いていた(送信ID重複)。エラーではなく成功
                         log.info("%s 行%s は既に届いていました(送信ID重複)",
                                  spec.source_table, row_id)
@@ -512,12 +528,14 @@ def write_back(conn: sqlite3.Connection,
                                     spec.source_table, exc)
                         result.errors.append(
                             f"{spec.source_table}(行{row_id}): {exc}")
+                        if op_id_ready:
+                            op_ids.tried(row_id)
                         failed.append(row_id)
                         continue
                 mark_synced(conn, spec, [row_id])
                 sent += 1
         except Exception:
-            # 想定外の例外。ここまでに確実に失敗したとわかった分だけ予約を
+            # 想定外の例外。ここまでに失敗の返事が来た分だけ予約を
             # 戻し、残り(未処理の行・取り込み元に届いたかもしれない行)は
             # 「送信中」のまま残す。期限切れ拾い直しが同じ送信IDで後日
             # 再送し、取り込み元の一意インデックスが二重登録を防ぐ
