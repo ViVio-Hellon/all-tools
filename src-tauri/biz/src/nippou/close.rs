@@ -18,7 +18,7 @@ use super::lots::day_of;
 use super::progress::Step;
 use super::rights::Rights;
 use super::send::{oldest_first, VIA_AUTO_CLOSE, VIA_SWEEP};
-use super::store::{shift_text, Done, Key};
+use super::store::{shift_text, Done, Key, PageKey};
 use super::work::{decided, Work};
 use crate::log;
 use crate::pyjson::{dumps_indent, py_repr};
@@ -261,11 +261,15 @@ impl Desk {
     }
     /// 送る前に、送る直を全部確かめる
     pub fn check_unsent(&self, keys: &[Key]) -> Done<Vec<Report>> {
+        self.check_sending(keys, false, |_| false)
+    }
+    /// `skip`: その直の、途中までの保存を通すか
+    pub fn check_sending(&self, keys: &[Key], admin: bool, skip: impl Fn(&Key) -> bool) -> Done<Vec<Report>> {
         let (codes, store) = (self.stop_codes(), self.store()?);
         self.jobs.step(Step { phase: "check", total: Some(keys.len()), done: Some(0), ..Step::default() });
         keys.iter().enumerate().map(|(i, key)| {
             self.jobs.step(Step { label: Some(&format!("{} {} {}", key.0, key.1, key.2)), ..Step::default() });
-            let report = checks::run(&store, &Ask { key: key.clone(), codes: codes.clone(), admin: false, skip: false, screen: None });
+            let report = checks::run(&store, &Ask { key: key.clone(), codes: codes.clone(), admin, skip: skip(key), screen: None });
             self.jobs.step(Step { done: Some(i + 1), ..Step::default() });
             report
         }).collect()
@@ -349,9 +353,12 @@ impl Desk {
     }
     /// 画面の中身を1ページとして手元DB へ
     pub fn save_grid(&self, key: &Key, number: i64, grid: &Grid, test: Option<bool>, by_screen: bool) -> Done<J> {
-        let page = grid.to_page(number);
-        let mut head = json!({"report_date": key.0, "line": key.1, "shift": key.2, "page": number});
-        HEAD.iter().zip(page.head).for_each(|(name, t)| head[*name] = json!(t));
+        self.save_sheet(&(key.0.clone(), key.1.clone(), key.2.clone(), number), &grid.to_page(number), test, by_screen)
+    }
+    /// 1ページを手元DB へ。ページの番号は `key` のもの
+    pub fn save_sheet(&self, key: &PageKey, page: &checks::Page, test: Option<bool>, by_screen: bool) -> Done<J> {
+        let mut head = json!({"report_date": key.0, "line": key.1, "shift": key.2, "page": key.3});
+        HEAD.iter().zip(&page.head).for_each(|(name, t)| head[*name] = json!(t));
         let rows: Vec<J> = page.rows.iter().map(|r| {
             let mut row: serde_json::Map<String, J> = r.cells.iter().map(|(k, v)| (k.to_lowercase(), json!(v))).collect();
             row.insert("row_no".into(), json!(r.row_no));

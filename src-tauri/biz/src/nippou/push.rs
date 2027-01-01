@@ -34,14 +34,14 @@ const NAME: &str = "nippou.access_bridge.sqlite_backend";
 const PAGES_SENT: &str = "日報";
 const PUSHER: &str = "nippou.access_bridge.pusher";
 /// 共有のロックを待つ時間
-const BUSY: Duration = Duration::from_secs(10);
+pub(super) const BUSY: Duration = Duration::from_secs(10);
 
-const PAGE: &str = "頁";
-const PAGES: [&str; 2] = [PAGE, "ページ"];
+pub(super) const PAGE: &str = "頁";
+pub(super) const PAGES: [&str; 2] = [PAGE, "ページ"];
 const TEST: &str = "テスト";
 const STOP45: [&str; 4] = ["S4", "TH4", "S5", "TH5"];
-const HEADER: [&str; 12] = ["報告日", "ライン", "直", PAGE, "担当者", "昼勤", "枚数", "重量Kg", "Lot数", "係数Lot数", "理由", "保存日時"];
-const DETAIL: [&str; 40] = [
+pub(super) const HEADER: [&str; 12] = ["報告日", "ライン", "直", PAGE, "担当者", "昼勤", "枚数", "重量Kg", "Lot数", "係数Lot数", "理由", "保存日時"];
+pub(super) const DETAIL: [&str; 40] = [
     "報告日", "ライン", "直", PAGE, "行番号", "LOT", "ZAI", "SIZ", "KEN", "KZ", "KH", "SZ", "SH", "HIT", "AI", "MAI", "TUT", "VC", "ET", "S", "TH", "SS", "THS", "STH", "THT",
     "CON", "WEI", "TIM", "UNI", "Others1", "Others2", "Others3", "Others4", "Others5", "Others6", "係数", "S4", "TH4", "S5", "TH5",
 ];
@@ -62,11 +62,11 @@ fn t(v: &str) -> Value {
     Value::Text(v.into())
 }
 
-fn names(list: &[&str], with: &str) -> String {
+pub(super) fn names(list: &[&str], with: &str) -> String {
     list.iter().map(|c| quote(c)).collect::<Vec<_>>().join(with)
 }
 
-fn create(conn: &Connection, table: &str, columns: &[&str], key: &[&str]) -> Sql<()> {
+pub(super) fn create(conn: &Connection, table: &str, columns: &[&str], key: &[&str]) -> Sql<()> {
     conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {} ({}, PRIMARY KEY ({}))", quote(table), names(columns, ", "), names(key, ", ")))
 }
 
@@ -83,26 +83,29 @@ pub fn add_columns(conn: &Connection, table: &str, wanted: &[&str]) -> Sql<Vec<S
 
 /// その表のページの列。前の版は「ページ」で作っていて、両方ある表もある(そのときは両方へ書く)
 #[derive(Clone)]
-struct Paged(Vec<String>);
+pub(super) struct Paged(Vec<String>);
 
 impl Paged {
-    fn of(columns: &[String]) -> Self {
+    pub fn of(columns: &[String]) -> Self {
         Self(columns.iter().filter(|c| PAGES.contains(&c.as_str())).cloned().collect())
     }
-    fn read(conn: &Connection, table: &str) -> Sql<Self> {
+    pub fn read(conn: &Connection, table: &str) -> Sql<Self> {
         columns(conn, table).map(|c| Self::of(&c))
     }
-    fn names(&self) -> Vec<&str> {
+    pub fn names(&self) -> Vec<&str> {
         if self.0.is_empty() { vec![PAGE] } else { self.0.iter().map(String::as_str).collect() }
     }
-    fn key(&self) -> String {
-        let page = match self.names()[..] {
+    /// ページを読む式
+    pub fn sql(&self) -> String {
+        match self.names()[..] {
             [one] => quote(one),
             ref all => format!("COALESCE({})", names(all, ", ")),
-        };
-        format!("\"報告日\"=? AND \"ライン\"=? AND \"直\"=? AND {page}=?")
+        }
     }
-    fn insert(&self, conn: &Connection, table: &str, row: &[(&str, Value)]) -> Sql<()> {
+    pub fn key(&self) -> String {
+        format!("\"報告日\"=? AND \"ライン\"=? AND \"直\"=? AND {}=?", self.sql())
+    }
+    pub fn insert(&self, conn: &Connection, table: &str, row: &[(&str, Value)]) -> Sql<()> {
         let mut cells: Vec<(&str, &Value)> = Vec::new();
         for (name, value) in row {
             match *name {

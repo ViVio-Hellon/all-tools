@@ -459,10 +459,8 @@ impl Desk {
     fn worth_writing(&self, store: &Store, date: &str, line: &str) -> Done<bool> {
         let tests = store.test_shifts()?;
         let real = store.page_keys(line)?.iter().any(|k| k.0 == date && !tests.iter().any(|t| (&t.0, &t.1, &t.2) == (&k.0, &k.1, &k.2)));
-        Ok(real || nippou_core::date::Date::parse(date).is_some_and(|d| {
-            let p = nippou_core::csv::paths(&self.conf.report_dir(), d, line);
-            [p.aggregate, p.detail, p.stops].iter().any(|p| p.exists())
-        }))
+        let p = daily::spots(&self.conf.report_dir(), date, line);
+        Ok(real || [p.aggregate, p.detail, p.stops].iter().any(|p| p.exists()))
     }
     /// 1日ぶんの集計CSV を、渡された所へ。置いたフォルダを返す
     pub fn put_day(&self, date: &str, line: &str, base: &Path) -> Done<J> {
@@ -906,7 +904,11 @@ impl Desk {
 }
 
 /// 共有の道を、割り当てた文字(`Z:`)の無い形に
-fn real_path(path: &Path) -> String {
+/// 共有のフォルダか(`\\サーバー\…`)
+pub(super) fn is_shared(path: &str) -> bool {
+    path.replace('/', r"\").starts_with(r"\\")
+}
+pub(super) fn real_path(path: &Path) -> String {
     let text = std::fs::canonicalize(path).unwrap_or_else(|_| pyos::abspath(path)).display().to_string();
     match text.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),

@@ -43,7 +43,7 @@ impl Candidate {
     }
 }
 
-fn order(name: &str) -> (i64, String) {
+pub fn order(name: &str) -> (i64, String) {
     let digits: Vec<i64> = name.chars().filter_map(digit).map(i64::from).collect();
     (if digits.is_empty() { 999 } else { digits.iter().fold(0, |sum, d| sum * 10 + d) }, name.into())
 }

@@ -27,7 +27,7 @@ const VIEW: &str = "nippou.services.line_view";
 const STAFF: &str = "nippou.services.exe_view";
 const EVERY_LINE: &str = "全ライン";
 /// 共有の記録を待つ秒数と、読む直の上限
-const SHARED: (f64, u64) = (8.0, 2000);
+pub(super) const SHARED: (f64, u64) = (8.0, 2000);
 /// 集計の前に見る日数(前の日から続くロットのため)
 const LOOK_BACK: TimeDelta = TimeDelta::days(2);
 
@@ -121,7 +121,7 @@ pub(super) fn safe_name(name: &str, default: &str, most: usize) -> String {
 }
 
 /// 表を CSV に書く。画面に出す文
-fn write_table(table: &J, path: &Path) -> Done<String> {
+pub(super) fn write_table(table: &J, path: &Path) -> Done<String> {
     let cells = |v: &J| -> Vec<String> { v.as_array().into_iter().flatten().map(|c| c.as_str().unwrap_or("").to_string()).collect() };
     let mut all = vec![cells(&table["columns"])];
     all.extend(table["rows"].as_array().into_iter().flatten().map(cells));

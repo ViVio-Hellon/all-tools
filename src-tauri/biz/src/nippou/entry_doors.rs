@@ -27,12 +27,12 @@ use crate::user_settings;
 const ENTRY: &str = "nippou.app.routes.entry";
 const STAFF: &str = "nippou.app.routes.staff";
 /// 直の終わりのゆとり・終わりの知らせ(分)、自動保存の間(秒)
-const GRACE: i64 = 0;
+pub(super) const GRACE: i64 = 0;
 const AUTOSAVE: i64 = 60;
 const TEAMS: [&str; 6] = ["A", "B", "C", "D", "昼", "丸"];
 
 /// 画面の動かない中身(列・見出し・案内・打てる字)
-static TEXTS: LazyLock<J> = LazyLock::new(|| serde_json::from_str(include_str!("../texts/nippou_entry.json")).unwrap_or_default());
+pub(super) static TEXTS: LazyLock<J> = LazyLock::new(|| serde_json::from_str(include_str!("../texts/nippou_entry.json")).unwrap_or_default());
 
 pub(super) const WAYS: &[Way] = &[
     ("GET", "/", Nippou::entry_page),
@@ -108,7 +108,7 @@ impl Nippou {
         user_settings::terminal_value(key, &data).cloned().or_else(|| distribution::value(&self.conf.dist, key)).is_some_and(|v| on(&v))
     }
 
-    fn given(&self, payload: J) -> J {
+    pub(super) fn given(&self, payload: J) -> J {
         let work = held(&self.work).clone();
         let mut given = self.desk.entry_given(&work, &self.rights);
         let aside: Vec<J> = self.desk.written_aside().into_iter().map(|(key, at)| json!({"key": key, "at": at})).collect();

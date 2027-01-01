@@ -75,7 +75,7 @@ fn was_sent(r: &Row) -> bool {
 }
 
 /// (打ってある行の数, 中身が無いか)。1行目に前のページから写した時刻だけなら、中身は無い
-fn contents(conn: &Connection, key: &PageKey) -> Done<(usize, bool)> {
+pub(super) fn contents(conn: &Connection, key: &PageKey) -> Done<(usize, bool)> {
     let (mut filled, mut empty) = (0, true);
     for r in rows(conn, &format!("SELECT * FROM daily_detail WHERE {THE_PAGE}"), &key_params(key))? {
         let names: Vec<&str> = r.0.iter().filter(|(n, v)| !KEY_COLUMNS.contains(&n.as_str()) && !strip(&v.text_or_empty()).is_empty()).map(|(n, _)| n.as_str()).collect();

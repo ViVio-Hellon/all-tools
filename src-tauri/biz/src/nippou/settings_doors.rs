@@ -37,7 +37,7 @@ const DIST: &str = "nippou.distribution";
 const TARGETS: &str = "nippou.services.targets";
 const BOM: &str = "\u{feff}";
 /// (設定の鍵が要るか, 名前)
-const SPLITS: [(bool, &str, &str); 2] = [(false, "shift", "時間を割り振る"), (true, "lot", "LOTで時間を割り振る")];
+pub(super) const SPLITS: [(bool, &str, &str); 2] = [(false, "shift", "時間を割り振る"), (true, "lot", "LOTで時間を割り振る")];
 
 pub(super) const WAYS: &[Way] = &[
     ("GET", "/settings", Nippou::settings_page),
@@ -72,7 +72,7 @@ fn not_admin(what: &str) -> Answer {
     refuse(403, "not_admin", &format!("{what}は管理者モードでのみ可能です"))
 }
 /// 拡張子(`.` から)。無ければ空
-fn suffix(name: &str) -> String {
+pub(super) fn suffix(name: &str) -> String {
     name.rfind('.').filter(|i| *i > 0 && i + 1 < name.len()).map_or_else(String::new, |i| name[i..].into())
 }
 /// 拡張子を替えた名前
@@ -167,7 +167,7 @@ impl Nippou {
     }
 
     // ---------------------------------------------------------------- 画面
-    fn flow_now(&self, req: &Req, key: &super::store::Key, left: i64, recall: bool) -> Done<J> {
+    pub(super) fn flow_now(&self, req: &Req, key: &super::store::Key, left: i64, recall: bool) -> Done<J> {
         let store = req.store()?;
         let pages = store.page_numbers(key)?;
         let worker = store.page_workers(key)?.into_iter().next().unwrap_or_default();
@@ -243,7 +243,7 @@ impl Nippou {
     pub(super) fn csv_check(&self) -> J {
         let path = log_names::tool_dir(&self.conf.local.join("logs")).join(format!("nippou_集計CSVの照合_{}.jsonl", log_names::safe(&self.diary.terminal)));
         let raw = std::fs::read(&path).unwrap_or_default();
-        let all: Vec<J> = crate::event_log::split_lines(&String::from_utf8_lossy(&raw)).into_iter().filter_map(|l| crate::pyjson_read::loads(l).ok()).filter(|r| ["同じ", "違う", "比べていない"].iter().any(|k| r["result"] == *k)).collect();
+        let all: Vec<J> = crate::event_log::split_lines(&String::from_utf8_lossy(&raw)).filter_map(|l| crate::pyjson_read::loads(l).ok()).filter(|r| ["同じ", "違う", "比べていない"].iter().any(|k| r["result"] == *k)).collect();
         let (skips, mut done): (Vec<&J>, Vec<&J>) = all.iter().partition(|r| r["result"] == "比べていない");
         let core = done.last().map_or("", |r| text(r, "core"));
         done.retain(|r| text(r, "core") == core);

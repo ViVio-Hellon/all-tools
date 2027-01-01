@@ -25,8 +25,8 @@ use crate::pytime::iso_date;
 const NAME: &str = "nippou.presenters.lot_search";
 const ALL: &str = "*";
 pub(super) const LOT_LENGTH: usize = 7;
-const RECALL_LOCAL: &str = "/api/settings/recall";
-const RECALL_BACKUP: &str = "/api/records/backup/open";
+pub(super) const RECALL_LOCAL: &str = "/api/settings/recall";
+pub(super) const RECALL_BACKUP: &str = "/api/records/backup/open";
 
 /// 明細から読む欄(手元の列・共有の列)
 pub const DETAIL: [(&str, &str); 12] = [
@@ -108,7 +108,7 @@ impl Query {
 }
 
 /// 選べるライン
-fn known(own: &str) -> Vec<String> {
+pub(super) fn known(own: &str) -> Vec<String> {
     let mut lines: Vec<String> = DEFINITIONS.iter().map(|d| d.official.into()).collect();
     if !own.is_empty() && !lines.iter().any(|l| l == own) {
         lines.insert(0, own.into());
@@ -169,7 +169,7 @@ fn gather(given: &J, store: &Store, query: &Query, shared: &Shared, own: &str, e
             }
             Ok(None) => out.backup_missing.push(line_names::label(line, "")),
             Err(why) => {
-                log::error(NAME, &format!("{line} の控えを読めませんでした(ロットを探す): {why}"));
+                log::error(NAME, &format!("{line} の控えを読めませんでした(ロットを探す)\n{why}"));
                 out.backup_missing.push(line_names::label(line, ""));
             }
         }

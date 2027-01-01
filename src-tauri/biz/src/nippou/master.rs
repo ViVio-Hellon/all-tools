@@ -341,7 +341,7 @@ impl Master<'_> {
         })
     }
     /// VC計算マスタは、誰が何を直したかを残す
-    fn note(&self, file: &str, path: &Path, table: &str, what: &str, row: Option<i64>, before: Option<&Row>, after: &Cells) {
+    fn note(&self, (file, path, table): (&str, &Path, &str), what: &str, row: Option<i64>, before: Option<&Row>, after: &Cells) {
         if file != VC {
             return;
         }
@@ -384,7 +384,7 @@ impl Master<'_> {
             Ok(if changed == 0 { Err(gone()) } else { Ok(now) })
         })?;
         log::info(NAME, &format!("マスタを直しました: {file} / {table} rowid={} {}", py_str(key), names_of(&cells)));
-        self.note(file, &path, table, "更新", Some(row), before.as_ref(), &cells);
+        self.note((file, &path, table), "更新", Some(row), before.as_ref(), &cells);
         Ok(format!("{table} の1行を直しました。"))
     }
 
@@ -402,7 +402,7 @@ impl Master<'_> {
             Ok(Ok(src.query("SELECT last_insert_rowid() AS r", &[])?.first().map(|r| int_of(r.get("r")))))
         })?;
         log::info(NAME, &format!("マスタに足しました: {file} / {table} {}", names_of(&cells)));
-        self.note(file, &path, table, "追加", row, None, &cells);
+        self.note((file, &path, table), "追加", row, None, &cells);
         Ok(format!("{table} に1行足しました。"))
     }
 
@@ -414,7 +414,7 @@ impl Master<'_> {
             Ok(if src.delete(table, &[("rowid", row.into())])? == 0 { Err(No("no_row", "その行はもうありません。一覧を出し直してください。".into())) } else { Ok(before) })
         })?;
         log::info(NAME, &format!("マスタから消しました: {file} / {table} rowid={}", py_str(key)));
-        self.note(file, &path, table, "削除", Some(row), before.as_ref(), &Cells::new());
+        self.note((file, &path, table), "削除", Some(row), before.as_ref(), &Cells::new());
         Ok(format!("{table} の1行を消しました。"))
     }
 
@@ -447,7 +447,7 @@ impl Master<'_> {
                 return Ok(Err(no));
             }
             tx.execute(&format!("ALTER TABLE {quoted} ADD COLUMN {} {declared}", quote(name)), &[])?;
-            let filled = if value == Value::Null { 0 } else { tx.execute(&format!("UPDATE {quoted} SET {} = ?", quote(name)), &[value.clone()])? };
+            let filled = if value == Value::Null { 0 } else { tx.execute(&format!("UPDATE {quoted} SET {} = ?", quote(name)), std::slice::from_ref(&value))? };
             let cols = REGISTRY_COLUMNS.map(quote).join(", ");
             tx.execute(&format!("CREATE TABLE IF NOT EXISTS {registry} ({cols}, PRIMARY KEY (\"表\", \"列\"))"), &[])?;
             tx.execute(&format!("INSERT OR REPLACE INTO {registry} ({cols}) VALUES (?, ?, ?, ?, ?, ?)"),

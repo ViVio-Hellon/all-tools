@@ -375,7 +375,7 @@ impl Nippou {
 
     fn route(&self, req: &mut Req) -> Out {
         let (path, method) = (req.ask.path.as_str(), if req.ask.method == "HEAD" { "GET" } else { &req.ask.method });
-        let all = || [WAYS, super::small_doors::WAYS, super::entry_doors::WAYS, super::agg_doors::WAYS, super::graph_doors::WAYS, super::calc_doors::WAYS, super::master_doors::WAYS, super::removal::WAYS, super::settings_doors::WAYS].into_iter().flatten();
+        let all = || [WAYS, super::small_doors::WAYS, super::entry_doors::WAYS, super::agg_doors::WAYS, super::graph_doors::WAYS, super::calc_doors::WAYS, super::master_doors::WAYS, super::removal::WAYS, super::settings_doors::WAYS, super::work_doors::WAYS, super::push_doors::WAYS, super::import_doors::WAYS, super::records_doors::WAYS].into_iter().flatten();
         let found: Vec<(&Way, Vec<String>)> = all().filter_map(|w| Some((w, fits(w.1, path)?))).collect();
         // 替わるところの無い道が先
         let least = found.iter().map(|f| f.1.len()).min();

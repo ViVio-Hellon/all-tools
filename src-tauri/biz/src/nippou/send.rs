@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{NaiveDate, NaiveDateTime};
-use nippou_core::csv::Month;
+use chrono::NaiveDate;
 use serde_json::{json, Value as J};
 
 use super::desk::{Copies, Desk};
@@ -74,15 +73,14 @@ pub type Roll = (J, Option<Copies>);
 #[derive(Default)]
 pub struct After {
     pub second: Copies,
-    /// 標準作業時間の知らせ
-    pub standard: String,
+    pub standard: Flushed,
     pub paper: String,
     pub rolls: Vec<Roll>,
 }
 
 impl After {
     pub fn lines(&self) -> Vec<String> {
-        [self.second.text("送った日の集計CSV"), self.standard.clone(), self.paper.clone()].into_iter().filter(|t| !t.is_empty()).collect()
+        [self.second.text("送った日の集計CSV"), self.standard.message(), self.paper.clone()].into_iter().filter(|t| !t.is_empty()).collect()
     }
     pub fn roll_lines(&self) -> (Vec<String>, Copies) {
         roll_lines(&self.rolls)
@@ -339,7 +337,7 @@ impl Desk {
         at(2, "標準作業時間");
         done.standard = self.standard_after_push(shifts.iter().cloned().collect()).unwrap_or_else(|e| {
             log::error(FLOW, &format!("標準作業時間へ写せませんでした\n{e}"));
-            Flushed { error: e, ..Flushed::default() }.message()
+            Flushed { error: e, ..Flushed::default() }
         });
         at(3, "印刷用HTML");
         done.paper = self.paper_after_push(sent);
@@ -352,9 +350,9 @@ impl Desk {
     }
 
     // ---------------------------------------------------------------- 標準作業時間(standard_time)
-    fn standard_after_push(&self, keys: Vec<Key>) -> Done<String> {
+    fn standard_after_push(&self, keys: Vec<Key>) -> Done<Flushed> {
         self.hand("time_queue", json!({"keys": keys}))?;
-        Ok(self.standard_flush()?.message())
+        Ok(Flushed { path: self.conf.standard_db().display().to_string(), ..self.standard_flush()? })
     }
     /// 期間の直の集計を、共有の標準作業時間へ写す
     pub fn standard_backfill(&self, start: NaiveDate, end: NaiveDate, line: &str) -> Done<J> {
@@ -472,56 +470,52 @@ impl Desk {
         for (name, v) in more.as_object().into_iter().flatten() {
             given[name] = v.clone();
         }
-        let ready = month::plan(&given, now)?;
-        let (year, month) = (ready["decision"]["year"].as_i64().unwrap_or(0) as i32, ready["decision"]["month"].as_u64().unwrap_or(0) as u32);
-        // 見送る月は、集計も作らない
-        if ready["decision"]["due"] == true && !(given["hold"] == true && self.store()?.month_has_pending(Month { year: year as u32, month })?) {
-            let day = |plus: u32| {
-                chrono::NaiveDate::from_ymd_opt(year + (month + plus > 12) as i32, (month + plus - 1) % 12 + 1, 1)
-            };
-            if let (Some(start), Some(next)) = (day(0), day(1)) {
-                for line in ready["lines"].as_array().into_iter().flatten().filter_map(J::as_str) {
-                    self.fill_missing(start, next.pred_opt().unwrap_or(next), Some(line))?;
-                }
-            }
-        }
         let extras: Vec<String> = self.extra_dirs().iter().map(|p| p.display().to_string()).collect();
         (given["base"], given["extras"]) = (json!(self.conf.monthly_dir().display().to_string()), json!(extras));
-        let got = self.csv_turn(|| month::run_for(&given, now))?;
+        let got = self.csv_turn(|| month::run_for(&given, now, &|line, start, end| self.fill_missing(start, end, Some(line)).map(|_| ())))?;
         if let Some(e) = got["failed"].as_str() {
             return Err(e.into());
         }
         let second = got["second"].is_object().then(|| Copies::read(&got["second"]));
         Ok((got["result"].clone(), second, got["settled"] == true))
     }
+    /// 月が替わっているか
+    pub fn month_now(&self) -> Done<J> {
+        month::check_for(&self.month_given(), self.now().at)
+    }
+    /// 書き出す月が無かったときの答え
+    pub fn month_idle(&self) -> Done<J> {
+        month::idle(&self.month_given(), self.now().at)
+    }
     /// 書き出していない月を、古い月から。`hold`: 送っていない直がある月は見送る
-    pub fn catch_up_months(&self, hold: bool) -> Vec<Roll> {
+    pub fn months_left(&self, hold: bool) -> Done<Vec<Roll>> {
         let mut done = Vec::new();
-        let mut work = |now: NaiveDateTime| -> Done<()> {
-            if month::check_for(&self.month_given(), now)?["due"] != true {
-                return Ok(());
-            }
-            let _busy = self.running.begin(ROLLOVER_ACTION);
-            for _ in 0..MAX_MONTHS {
-                let (result, extra, settled) = self.roll(json!({"hold": hold}))?;
-                if result["decision"]["due"] != true {
-                    break;
-                }
-                done.push((result, extra));
-                if !settled {
-                    break;
-                }
-            }
-            Ok(())
-        };
-        if let Err(e) = work(self.now().at) {
-            log::error(FLOW, &format!("月替わりの後始末に失敗しました\n{e}"));
-            return Vec::new();
+        if self.month_now()?["due"] != true {
+            return Ok(done);
         }
-        done
+        let _busy = self.running.begin(ROLLOVER_ACTION);
+        for _ in 0..MAX_MONTHS {
+            let (result, extra, settled) = self.roll(json!({"hold": hold}))?;
+            if result["decision"]["due"] != true {
+                break;
+            }
+            done.push((result, extra));
+            if !settled {
+                break;
+            }
+        }
+        Ok(done)
+    }
+    /// `months_left` の、失敗しても止まらないほう
+    pub fn catch_up_months(&self, hold: bool) -> Vec<Roll> {
+        self.months_left(hold).unwrap_or_else(|e| {
+            log::error(FLOW, &format!("月替わりの後始末に失敗しました\n{e}"));
+            Vec::new()
+        })
     }
     /// 月を指定して書き出す
     pub fn redo_month(&self, month: [i64; 2]) -> Done<(J, Copies)> {
+        let _busy = self.running.begin(ROLLOVER_ACTION);
         self.roll(json!({"month": month})).map(|(result, extra, _)| (result, extra.unwrap_or_default()))
     }
 }
@@ -535,7 +529,7 @@ fn guarded(done: Done<Copies>) -> Copies {
 
 /// 標準作業時間へ写した結果
 #[derive(Default)]
-struct Flushed {
+pub struct Flushed {
     shifts: usize,
     rows: i64,
     standards: i64,
@@ -544,11 +538,15 @@ struct Flushed {
     lines: String,
     /// 班員名簿を読めなかったわけ
     problem: String,
+    path: String,
 }
 
 impl Flushed {
+    pub fn json(&self) -> J {
+        json!({"shifts": self.shifts, "rows": self.rows, "standards": self.standards, "pending": self.pending, "error": self.error, "path": self.path, "message": self.message()})
+    }
     fn message(&self) -> String {
-        let Self { shifts, rows, standards, pending, error, lines, problem } = self;
+        let Self { shifts, rows, standards, pending, error, lines, problem, .. } = self;
         if !error.is_empty() {
             return format!("標準作業時間に写せませんでした({error})── 直{pending}つぶんは次の「共有へ保存」で写します");
         }

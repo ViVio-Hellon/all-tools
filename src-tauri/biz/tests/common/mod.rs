@@ -295,7 +295,7 @@ pub fn files_if(root: &Path, tops: &[&str], wanted: impl Fn(&str) -> bool) -> st
                     continue;
                 }
                 let body = std::fs::read(&p).unwrap();
-                let shown = if full { String::from_utf8(body).unwrap() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };
+                let shown = if full { String::from_utf8_lossy(&body).into_owned() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };
                 out.insert(name, json!(shown));
             }
         }

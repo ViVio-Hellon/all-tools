@@ -32,7 +32,15 @@ mod operator;
 mod paper;
 pub mod push;
 pub mod progress;
+mod push_doors;
+mod accdb_copy;
+mod import_doors;
+mod line_rename;
+mod reshift;
+mod take;
 mod push_log;
+mod records_doors;
+mod reflection;
 mod removal;
 mod rest;
 pub mod rights;
@@ -57,6 +65,7 @@ pub mod test_mode;
 mod vc;
 mod view;
 pub mod work;
+mod work_doors;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -72,7 +81,7 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
     match what {
         "month_check" => month::check_for(given, now),
         "month_plan" => month::plan(given, now),
-        "month_run" => month::run_for(given, now),
+        "month_run" => month::run_for(given, now, &|_, _, _| Ok(())),
         "hand" => hand::answer(given, now),
         "backup_flush" => backup::flush(given, now),
         "backup_pull" => backup::pull(given, now),

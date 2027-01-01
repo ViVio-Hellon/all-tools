@@ -71,6 +71,21 @@ fn 設定の場所の道が全件同じ() {
     run("日8_画面_場所.json");
 }
 
+#[test]
+fn 設定の仕事の道が全件同じ() {
+    run("日8_画面_仕事.json");
+}
+
+#[test]
+fn 設定の取り込みの道が全件同じ() {
+    run("日8_画面_取り込み.json");
+}
+
+#[test]
+fn 記録を見る一覧の道が全件同じ() {
+    run("日8_画面_一覧.json");
+}
+
 fn mark(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes)[..8])
 }
@@ -91,7 +106,10 @@ fn hide(text: &str, me: &Nippou, root: &Path) -> J {
     // 写しの名前の印は、置き場所の道から作る
     static COPIED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(cache[/\\]+source[/\\]+[^/\\"<]*_)[0-9a-f]{8}\b"#).unwrap());
     let text = COPIED.replace_all(&text, "${1}道の印");
+    // 渡したファイルを置く所は、毎回ちがう
     // ファイルの大きさ。手元DB は、Python が表の定義に説明の文も残すので少し大きい。設定は、中の道の長さで変わる
+    static HANDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^[^"<]*nippou-import-[\w.-]+[\\/]+"#).unwrap());
+    let text = HANDED.replace(&text, "<渡した所>/");
     static LARGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+ K?B\b").unwrap());
     let text = LARGE.replace_all(&text, "n B");
     let text = WORD.replace_all(&text, "<撹拌した値>").replace(&repo().display().to_string(), "<一式>");
@@ -213,6 +231,16 @@ fn place_files(root: &Path, files: &J) {
         match text {
             J::Null => drop(if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }),
             J::Bool(_) => std::fs::create_dir_all(&path).unwrap(),
+            J::Object(made) => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let mut raw = vec![0; made["長さ"].as_u64().unwrap() as usize];
+                for part in list(&made["所"]) {
+                    let (at, bytes) = (part[0].as_u64().unwrap() as usize, STANDARD.decode(s(&part[1])).unwrap());
+                    raw[at..at + bytes.len()].copy_from_slice(&bytes);
+                }
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, raw).unwrap();
+            }
             text => {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, here(name, s(text), root)).unwrap();
@@ -235,14 +263,18 @@ fn form(parts: &J) -> Vec<u8> {
     out
 }
 
-fn drop_own_events(dir: &Path) {
+/// 自分で書いた出来事と動作の記録を消す。そのために出来たフォルダも(ほかの物があれば残る)
+fn drop_own_events(dir: &Path) -> bool {
+    let mut mine = false;
     for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
         if p.is_dir() {
-            drop_own_events(&p);
-        } else if p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.contains("_出来事_") && n.ends_with("_PC-1.jsonl") }) {
+            mine |= drop_own_events(&p);
+        } else if p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); (n.contains("_出来事_") && n.ends_with("_PC-1.jsonl")) || (n.contains("_動作記録_") && n.ends_with("PC-1.log")) }) {
             std::fs::remove_file(p).unwrap();
+            mine = true;
         }
     }
+    mine && std::fs::remove_dir(dir).is_ok()
 }
 
 fn went_on(l: &J) -> bool {
@@ -301,7 +333,7 @@ fn run(name: &str) {
             match s(&x["act"]) {
                 "SQL" => {
                     sql(&x["file"].as_str().map_or_else(|| places(root, &J::Null)["PC1"].clone(), |f| root.join(f)), &x["sql"]);
-                    want = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
+                    want = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
                     continue;
                 }
                 "権限" => {

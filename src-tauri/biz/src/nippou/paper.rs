@@ -12,6 +12,7 @@ use serde_json::{json, Value as J};
 use super::shared_reports::{Shared, Status};
 use super::store::{Done, Kept, Saved, Sheet, Store, Which};
 use super::summary::{first_file, rollup, rows, Reading, Stop};
+use super::entry_doors::button;
 use super::text;
 use crate::line_names;
 use crate::log;
@@ -188,7 +189,7 @@ fn save(base: &Path, pages: &[Sheet], x: &Extra, test: bool) -> Num<J> {
                 files.push(path.display().to_string());
             }
             Err(why) => {
-                log::error("nippou.services.paper_files", &format!("印刷用HTMLを残せませんでした {}/{}/{}/{}: {why}", s.report_date, s.line, s.shift, s.page));
+                log::error("nippou.services.paper_files", &format!("印刷用HTMLを残せませんでした {}/{}/{}/{}\n{why}", s.report_date, s.line, s.shift, s.page));
                 errors.push(format!("{}ページ: {why}", s.page));
             }
         }
@@ -244,7 +245,7 @@ impl<'a> Asked<'a> {
             match Store::look(backup).and_then(|s| s.sheets(self.date, self.line, self.shift)) {
                 Ok(pages) if !pages.is_empty() => return Ok(Found { pages, from: "backup", why: String::new() }),
                 Ok(_) => {}
-                Err(why) => log::error(NAME, &format!("控えを読めませんでした {}/{}/{}: {why}", self.date, self.line, self.shift)),
+                Err(why) => log::error(NAME, &format!("控えを読めませんでした {}/{}/{}\n{why}", self.date, self.line, self.shift)),
             }
         }
         let shared = Shared::of(&self.given["shared"]);
@@ -275,6 +276,11 @@ fn report(a: &Asked<'_>, local: &Store) -> Done<J> {
     let pages: Vec<Sheet> = found.pages.into_iter().filter(|s| page.is_none_or(|n| s.page == n)).collect();
     if pages.is_empty() {
         return Ok(json!({"missing": found.why}));
+    }
+    // 押した記録は、残すより先に
+    if a.given["press"] == true {
+        let what = page.map_or_else(|| format!("全{}ページ", pages.len()), |n| n.to_string());
+        button("print_report", a.line, &format!("{}/{}/{what}", a.date, a.shift));
     }
     let x = a.extra()?;
     let note = match text(a.given, "save") {

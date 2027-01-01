@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import hashlib
 import importlib
 import io
@@ -28,6 +29,19 @@ TOKEN = "合言葉".encode().hex()
 PC = "PC-1"
 DAYS = [f"2026年8月{d}日" for d in (4, 3, 2, 1)]
 SHIFTS = ["1直", "2直", "3直", "4直", "日勤"]
+
+
+def pack(data):
+    """字でない中身。0 の続く所(Access のすき間)は書かない。`{長さ, 所: [[始まり, 中身]…]}`"""
+    return {"長さ": len(data), "所": [[m.start(), base64.b64encode(m[0]).decode()] for m in re.finditer(rb"(?s)[^\0](?:.(?!\0{40}))*", data)]}
+
+
+def unpack(made):
+    out = bytearray(made["長さ"])
+    for at, text in made["所"]:
+        raw = base64.b64decode(text)
+        out[at:at + len(raw)] = raw
+    return bytes(out)
 
 
 class Scene:
@@ -157,8 +171,8 @@ class Scene:
         for name in self.watch:
             if (root / name).exists():
                 out[name] = g.hand_rows(root / name)
-        for p in sorted((root / "控え").rglob("*.sqlite3")) + sorted((root / "共有").glob("*.sqlite3")) + sorted((root / "PC1" / "消した日報").glob("*.sqlite3")):
-            out[p.relative_to(root).as_posix()] = g.send_rows(p) if p.parent.name == "共有" else g.hand_rows(p) if p.read_bytes()[:6] not in (b"", b"broken") else {}
+        for p in sorted((root / "控え").rglob("*.sqlite3")) + sorted((root / "共有").rglob("*.sqlite3")) + sorted((root / "PC1" / "消した日報").glob("*.sqlite3")):
+            out[p.relative_to(root).as_posix()] = g.send_rows(p) if "共有" in p.relative_to(root).parts else g.hand_rows(p) if p.read_bytes()[:6] not in (b"", b"broken") else {}
         return out
 
     def files(self):
@@ -175,6 +189,16 @@ class Scene:
                 conn.execute(st[0], st[1:])
         conn.close()
         self.steps.append({"act": "SQL", "sql": [[st[0], *map(self.g.enc, st[1:])] for st in statements]})
+        self.last = self.look()
+
+    def both(self, name, statements):
+        """ほかの DB を直に書きかえる(ほかの人が書いたデータ)。"""
+        conn = sqlite3.connect(self.root / name)
+        with conn:
+            for st in statements:
+                conn.execute(st[0], st[1:])
+        conn.close()
+        self.steps.append({"act": "SQL", "file": name, "sql": [[st[0], *map(self.g.enc, st[1:])] for st in statements]})
         self.last = self.look()
 
     def told(self, got):
@@ -217,6 +241,7 @@ class Scene:
         text = text.replace(conf["STATIC_STAMP"], "<印>").replace(label, "<版>").replace(conf["VERSION"], "<版>").replace(whole, "<全体の版>")
         for wild, calm in ((r"\b\d{16,}-\d+", "<日時の印>"), (r'("size": ?)\d+', r"\g<1>0"), (r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b", "<エラー番号>"), (r"pbkdf2\$200000\$[^$]+\$[\w+/=]+", "<撹拌した値>"), (r"(cache[/\\]+source[/\\]+[^/\\\"<]*_)[0-9a-f]{8}\b", r"\g<1>道の印"), (r"\b\d+ K?B\b", "n B")):
             text = re.sub(wild, calm, text)
+        text = re.sub(r'(?:^|(?<="))[^"<]*nippou-import-[\w.-]+[\\/]+', "<渡した所>/", text)
         text = re.sub(r"\b20\d\d([-/])\d\d\1\d\d \d\d:\d\d(:\d\d)?\b", lambda m: "<いま>" if abs(datetime.strptime(m[0][:16].replace("/", "-"), "%Y-%m-%d %H:%M") - datetime.now()) < timedelta(days=2) else m[0], text)          # 動かした時に書いたファイルの日時
         text = text.replace(str(self.g.ROOT), "<一式>")
         return self.g.no_place(text, self.root)
@@ -273,7 +298,7 @@ class Scene:
                 path.mkdir(parents=True, exist_ok=True)
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(self.here(name, text).encode())
+                path.write_bytes(unpack(text) if isinstance(text, dict) else self.here(name, text).encode())
         self.steps.append({"act": "置く", "put": files})
         self.last, self.placed = self.look(), self.files()
 
@@ -904,6 +929,557 @@ def settings_places(sc, count):
             sc.put(pick([{"家/NippouGwRef/停止内訳.csv": pick(STOPS)}, {"家/NippouGwRef/停止内訳.csv": ""}, {"家/NippouGwRef/ライン毎目標.csv": pick(GOALS)}, {"家/NippouGwRef/ライン毎目標.csv": None}, {"家/下": True, "無い": True}, {"家/NippouApp/sounds": None},
                          {"家/下/停止内訳.csv": STOPS[1], "家/下/ライン毎目標.csv": GOALS[1]}, {"配布設定/設定.json": json.dumps(given(rng, 0, items=8), ensure_ascii=False)}, {"配布設定": None}, {f"家/いっぱい/{i:03}.sqlite3": "x" for i in range(310)}, {"家/いっぱい/b/c.txt": "x", "家/いっぱい/A.db": "x", "家/いっぱい/x.ACCDB": "xy"},
                          {"PC1/logs/nippou/nippou_出来事_20260804_PC-9.jsonl": '{"id": "E1", "at": "2026-08-04T08:00:00", "kind": "error", "message": "x", "terminal": "PC-9"}\n'}]))
+
+# ---------------------------------------------------------------- 設定(送る・呼び出す・作り直す)
+CLEAN = {"1直": (7, 0, 15, 0), "2直": (15, 0, 22, 50), "3直": (22, 50, 7, 0), "日勤": (8, 0, 17, 0), "4直": (8, 30, 17, 15)}
+
+
+def settings_work_before(sc):
+    n, sheet = sc.n, sc.made["梱包資材マスタ.sqlite3"]
+    sc.conf["admin_password"] = hashed(KEY)
+    sc.envs = {"USERNAME": "使う人"}
+    if n % 5 == 3:
+        sc.conf["access_db_filename"] = "日報データ.accdb"
+        sc.plant["共有/日報データ.accdb"] = "x"
+    if n % 7 == 6:
+        sc.conf["access_dir"] = f"{sc.g.PLACE}/共有/無い所"
+    if n % 6 == 5:
+        sc.conf["monthly_dir"] = f"{sc.g.PLACE}/ふさがり/月"                                            # 書けない所
+        sc.plant["ふさがり"] = "x"
+    if n % 8 == 7:
+        sc.conf["local_backup_dir"] = f"{sc.g.PLACE}/無い/控え"
+    if n % 4 == 1:
+        sc.conf["terminal_line"] = sc.line
+        if not any("集計から除く" in st[0] for st in sheet):
+            sheet.append(['CREATE TABLE "集計から除く" ("作業者", "班", "理由", "有効")'])
+        sheet.append(['INSERT INTO "集計から除く" ("作業者", "班", "理由", "有効") VALUES (?,?,?,?)', "人2", "", "わけ", 1])
+    if n % 3 == 1:
+        sc.conf["standard_time_output_dir"] = f"{sc.g.PLACE}/出力1"
+    if n % 4 == 2:                                                                                        # 権限の表で直せる人になる PC
+        sc.made["伝送用ファイル.sqlite3"] = [*sc.made["伝送用ファイル.sqlite3"], ['CREATE TABLE "アクセス権限" ("ログインID" TEXT, "PC名" TEXT, "権限" TEXT, "有効")'], ['INSERT INTO "アクセス権限" VALUES (?,?,?,?)', None, PC, "Administrator", 1]]
+
+
+def clean_pages(sc, count, days):
+    """そのまま送れる紙(直の始まりから終わりまで。休憩60分)と、中身の無い紙。"""
+    rng, conn = sc.rng, sc.connection.connect(sc.hand)
+    repo = sc.repository.NippouRepository(conn)
+    keys = [(d, line, s, p) for d in days for line in (sc.line, sc.line, sc.line, "HVC") for s in CLEAN for p in (1, 1, 2)]
+    for key in rng.sample(keys, count):
+        head = sc.models.HeaderRecord(*key, worker=rng.choice(["人1", "人1・人3", "人2", "人2", ""]))
+        if rng.random() < 0.15:
+            repo.save(head, [sc.models.DetailRecord(*key, row_no=1, kz="07", kh="00")] if rng.random() < 0.5 else [sc.models.DetailRecord(*key, row_no=2)])
+            continue
+        kz, kh, sz, sh = (f"{v:02}" for v in CLEAN[key[2]])
+        half = {"wei": "100", "mai": "10", "tut": "1", "con": "10", "hit": "2", "siz": "1×2×3", "others1": rng.choice(["U1", "U2"]), "others4": "P1"}
+        short = rng.random() < 0.25                                                                       # 休憩が足りない(途中までの保存で通せる)
+        bad = rng.random() < 0.15                                                                         # 記号の無い停止(通せない)
+        rows = [sc.models.DetailRecord(*key, row_no=1, lot=f"D{rng.randint(1, 99):06}", kz=kz, kh=kh, sz=sz, sh=sh, s="" if short else "0", th="" if short else "60", ths="5" if bad else "", tim="400", **half)]
+        repo.save(head, rows)
+    conn.commit()
+    conn.close()
+    keep(sc)
+
+
+def settings_work(sc, count):
+    """管理者・呼び出し・後から作る・戻る・ページ・中身の無い紙・割り振りの設定・復旧・共有へ保存・月の書き出し・作り直し。"""
+    rng, pick, g = sc.rng, sc.rng.choice, sc.g
+    importlib.import_module("nippou.access_bridge.runner").run_with_retry = importlib.import_module("nippou.access_bridge.pusher").run_with_retry     # 台本を残すほうへ
+    past = ["2026年7月31日", "2026年7月30日", "2026年6月30日"]
+    days = DAYS + (past if sc.n % 2 else [])
+    if sc.n % 3 != 2:                                                                                     # 直すところのある前の直は、もう共有へ出してある
+        sc.sql([["UPDATE daily_header SET dirty=0"]])
+    clean_pages(sc, 9, days)
+    if sc.n % 5 != 3 and sc.n % 7 != 6 and sc.n % 3:
+        shared(sc)
+        sc.sql([["DELETE FROM daily_header WHERE page=1 AND shift=?", "2直"], ["DELETE FROM daily_detail WHERE page=1 AND shift=?", "2直"]])          # ほかの PC が送った直にする
+        clean_pages(sc, 4, days)
+    sc.rights() if sc.n % 4 in (1, 2) else None
+    sc.admin(sc.n % 3 != 2)
+    view = sc.send("GET", "/")
+    keys = lambda: [tuple(r) for r in sqlite3.connect(sc.hand).execute("SELECT report_date, line, shift, page FROM daily_header ORDER BY report_date, line, shift, page")]          # noqa: E731
+    one = lambda k: dict(zip(("report_date", "line", "shift", "page"), k))                                 # noqa: E731
+    span = lambda: pick([{"start": "2026-07-30", "end": "2026-08-04"}] * 4 + [{"start": "2026-08-01", "end": "2026-08-02"}, {"start": "2026-08-05", "end": "2026-08-04"}, {"start": "x", "end": "2026-08-04"}, {}])          # noqa: E731
+    ways = ["push"] * 12 + ["save"] * 6 + ["recall"] * 6 + ["back"] * 5 + ["make"] * 6 + ["page"] * 4 + ["entry"] * 3 + ["empty"] * 5 + ["plan"] * 3 + ["month"] * 4 + ["sum"] * 2 + ["all"] * 3 + ["restore"] * 3 + ["admin", "word", "split", "factor", "factor", "format", "maker", "check", "keys", "progress", "fix", "fix", "settings"]
+    for _ in range(count):
+        act, have = pick(ways), keys()
+        if act == "push":
+            body = pick([{}, {"scope": "current"}, {"scope": "current"}, {"scope": "previous"}, {"scope": "previous"}, {"scope": "all"}, {"scope": "recalled"}, {"scope": "recalled"}, {"scope": " ALL "}, {"scope": 3}])
+            sc.send("POST", "/api/settings/push", {**body, **pick([{}, {"skip": "設備移動のため保存"}, {"skip": "設備移動のため保存"}, {"skip": " 設備移動のため 保存"}, {"skip": True}]), **pick([{}, {"worker": "人3"}, {"worker": " 人1  人3 "}])})
+        elif act == "save":
+            view = sc.send("GET", "/")
+            got = sc.send("POST", "/api/entry/save", typed(sc, view))
+            view = got if isinstance((got or {}).get("rows"), (dict, list)) else view
+        elif act == "entry":
+            view = sc.send("GET", "/")
+        elif act == "recall" and have:
+            sc.send("POST", "/api/settings/recall", {**one(pick(have)), **pick([{}, {}, {}, {}, {"page": 9}, {"page": "x"}, {"shift": ""}])})
+            view = sc.send("GET", "/")
+        elif act == "back":
+            body = typed(sc, view)
+            sc.send("POST", "/api/settings/back", pick([body, body, body, {}, {**body, "rows": {}}, {**body, "opened": {**body["opened"], "page": 7}}]))
+        elif act == "make":
+            ask = {"report_date": pick([*days, "2026年8月5日", "へん"]), "line": pick([sc.line, sc.line, "HVC"]), "shift": pick([*SHIFTS[:3], "2直", "日勤", "4直", "無い"]), **pick([{}, {}, {"dry_run": True}, {"note": "  紙を  なくした " + "長" * 70}, {"line": ""}])}
+            sc.send("POST", "/api/settings/backfill", ask)
+        elif act == "page":
+            sc.send("GET", "/api/settings/page")
+            sc.send("POST", "/api/settings/page", {"page": pick([1, 1, 2, "1", 0, "x", None, 8])})
+        elif act == "empty":
+            got = sc.send("GET", "/api/settings/empty-pages")
+            rows = got.get("pages") or []
+            sc.send("POST", "/api/settings/empty-pages/delete", pick([pick(rows)] * 4 + [one(pick(have))] if rows and have else [one(pick(have)) if have else {}, {"report_date": DAYS[0], "line": sc.line, "shift": "1直", "page": 30}, {"page": "x"}, {}]))
+        elif act == "plan":
+            sc.send("GET", "/api/settings/push/plan", query=pick([{}, {"scope": "current"}, {"scope": "previous"}]))
+        elif act == "month":
+            sc.send("GET", "/api/settings/rollover")
+            sc.send("POST", "/api/settings/rollover", pick([{}, {}, {"month": "2026-07"}, {"month": "2026年6月"}, {"month": "2026.8"}, {"month": "2026-13"}, {"month": "x"}, {"month": "2026-01"}]))
+        elif act == "sum":
+            sc.send("POST", "/api/settings/rebuild-summary", span())
+        elif act == "all":
+            got = sc.send("POST", "/api/settings/rebuild-all", span())
+            if got.get("request") and rng.random() < 0.7 and sc.n % 8 != 7:
+                mark = {"id": pick([got["request"]["id"], got["request"]["id"], "1.000"]), "at": "2026-08-04 10:00:00", "shifts": 3, "error": pick(["", "わけ"])}
+                sc.put({f"控え/{sc.line}/集計の作り直し済み.json": pick([json.dumps(mark, ensure_ascii=False), json.dumps({"id": mark["id"]}), "{", "[1]"])})
+            sc.send("GET", "/api/settings/rebuild-all")
+        elif act == "restore":
+            sc.send("POST", "/api/settings/restore-shift", pick([{}, one(pick(have)) if have else {}, one(pick(have)) if have else {}, {"report_date": "2026年1月1日"}]))
+        elif act == "admin":
+            sc.admin(rng.random() < 0.7)
+        elif act == "word":
+            sc.send("POST", "/api/settings/admin", pick([{"enable": True, "password": KEY}, {"enable": True, "password": KEY}, {"enable": True, "password": "ちがう"}, {"enable": True}, {}]))
+        elif act == "split":
+            sc.send("POST", "/api/settings/time-split", {"enabled": pick([True, False, "x"]), **pick([{}, {"which": "shift"}, {"which": " lot "}, {"which": "無い"}])})
+        elif act == "factor":
+            sc.send("POST", "/api/settings/time-split-factors", {"ex": pick(["1.2", "１．３", 2, 1.005]), "setup": pick(["1.5", "5", "5.01", "1e0"]), "vc": pick(["1.50", 3, 4.999, "", None, "x", "nan", True])})
+        elif act == "format":
+            sc.send("POST", "/api/settings/gw-record-format", {"format": pick(["csv", " JSONL ", "both", "x", ""])})
+        elif act == "maker":
+            sc.send("POST", "/api/settings/csv-maker", {"maker": pick(["rust", "python", "x"])})
+        elif act == "check":
+            sc.send("POST", "/api/settings/csv-check", {"enabled": pick([True, False, 1])})
+        elif act == "keys":
+            sc.send("GET", "/api/settings/db-keys", query=pick([{}, {"all": "1"}]))
+        elif act == "progress":
+            sc.send("GET", pick(["/api/progress", "/api/settings/import/progress"]))
+            sc.send("POST", "/api/progress/stop", {})
+        elif act == "settings":
+            sc.send("GET", "/settings")
+        elif act == "fix":                                                                                # いまの直を、そのまま送れる紙にする
+            clock = {"1直": CLEAN["1直"], "2直": CLEAN["2直"], "3直": CLEAN["3直"], "日勤": CLEAN["日勤"], "4直": CLEAN["4直"]}.get((view or {}).get("shift"))
+            view = sc.send("GET", "/")
+            if clock:
+                body = typed(sc, view)
+                body["rows"] = {"1": {"LOT": "D000050", "MAI": "10", "TUT": "1", "CON": "10", "WEI": "100", "S": "0", "TH": "60", **dict(zip(("KZ", "KH", "SZ", "SH"), (f"{v:02}" for v in clock)))}}
+                body["header"]["worker"] = "人1"
+                sc.send("POST", "/api/entry/save", body)
+                sc.send("POST", "/api/settings/push", {"scope": pick(["current", "current", "all"])})
+    sc.admin(True)
+    sc.send("POST", "/api/settings/back", {})
+    for scope in ("previous", "current", "all"):
+        sc.send("POST", "/api/settings/push", {"scope": scope, "skip": "設備移動のため保存"})
+    sc.send("POST", "/api/settings/rollover", {"month": "2026-08"})
+    sc.send("POST", "/api/settings/rebuild-all", {"start": "2026-08-01", "end": "2026-08-04"})
+
+
+def settings_take_before(sc):
+    settings_work_before(sc)
+    if sc.n % 5 == 4:
+        del sc.conf["access_dir"]
+    if sc.n % 7 == 5:
+        sc.conf["report_output_dir"] = f"{sc.g.PLACE}/ふさがり/出力"                                     # CSV を書けない所
+        sc.plant["ふさがり"] = "x"
+
+
+#: 取り込む CSV の見出し。本名と、別の呼び名
+HEADS = {"日付": ["日付", "報告日", "年月日"], "ライン": ["ライン", "設備", "ライン名"], "直": ["直", "勤務", "直 別"], "ページ": ["ページ", "頁", "ページ番号"], "行": ["行", "行No", "行番号"]}
+
+
+def sheet_text(sc):
+    """取り込む CSV の中身。"""
+    rng, pick = sc.rng, sc.rng.choice
+    fields = importlib.import_module("nippou.reporting.csv_export").DETAIL_FIELDNAMES
+    names = [h for h in fields if h not in HEADS]
+    used = [*HEADS, *(h for h in names if rng.random() < 0.8), *pick([[], [], ["知らない列"], ["寸法", "調質", "LOT NO"]])]
+    if rng.random() < 0.12:
+        used.remove(pick(["日付", "ライン", "直"]))
+    if rng.random() < 0.2:
+        rng.shuffle(used)
+    lines, day = [[pick(HEADS[h]) if h in HEADS else pick([h, h, h.lower(), f" {h}　"]) for h in used]], pick([*DAYS, "2026年7月30日", "2026/8/2"])
+    shift, page, clock = pick(["1", "2直", "三直", "日勤", "昼", "２直"]), pick(["1", "1", "2", "", "1.0", "x"]), pick([420, 900, 1290, 1370])
+    for n in range(1, pick([1, 2, 4, 9, 14])):
+        span = pick([10, 30, 60])
+        cell = {"日付": day if rng.random() < 0.96 else pick(["", "きのう"]), "ライン": pick([sc.line] * 12 + ["L1", "HVC", ""]), "直": shift if rng.random() < 0.95 else pick(["", "4直", "9"]), "ページ": page, "行": pick([str(n)] * 9 + ["", "1"])}
+        for h in used:
+            if h in cell:
+                continue
+            cell[h] = ("" if rng.random() < 0.3 else {"ロット番号": f"E{n:06}", "作業者": pick(["人1", "人3", " 人2 "]), "作業コメント": pick(["", "1行目: 待ち / 2行目: わけ", "全体の理由"])}.get(h) or (
+                str(clock % 1440 // 60) if "開始" in h and "時" in h else f"{clock % 60:02}" if "開始" in h else str((clock + span) % 1440 // 60) if "終了" in h and "時" in h else f"{(clock + span) % 60:02}" if "終了" in h else pick(["1", "10", "2.5", "0", " 3 ", "字,\"1\""])))
+        clock += span
+        lines.append([cell[h] for h in used] if rng.random() < 0.93 else pick([[""] * len(used), [cell[h] for h in used][:6]]))
+    out = io.StringIO()
+    csv.writer(out, lineterminator=pick(["\r\n", "\n"])).writerows(lines)
+    return pick([out.getvalue()] * 15 + ["", "\r\n", "あ,い\n1,2\n"])
+
+
+def book(sc, name="日付"):
+    """取り込む印刷フォーマットの xlsx。"""
+    import zipfile
+    rng, pick, out = sc.rng, sc.rng.choice, io.BytesIO()
+    if rng.random() < 0.08:
+        return pick([b"", b"x", b"PK\3\4xxxx"])
+    day = pick([*DAYS] * 3 + ["2026年7月30日", "", "あした"])
+    cells = {"E1": day, "E2": pick([sc.line, sc.line, "L1", "コイルライン 1号", "HVC", "無い"]), "E3": "人1", "AA3": pick(["20", "0", "30"]), "AB3": pick(["2000", "0"]), "T4": "60"}
+    for start, last, first in ((420, 8, 8), (900, 56, 56), (1370, 104, 104)):
+        cells[f"AA{first}"] = pick(["人1", "人2 人3", ""])
+        clock, row = start, last
+        for n in range(pick([0, 1, 3, 13])):
+            span = pick([20, 60, 90])
+            cells |= {f"D{row}": pick([f"F{n:06}", f"F{n:06}", ""]), f"J{row}": str(clock % 1440 // 60), f"K{row}": str(clock % 60), f"L{row}": str((clock + span) % 1440 // 60), f"M{row}": str((clock + span) % 60),
+                      f"Y{row}": pick(["10", "5", "250.04313999999999"]), f"Z{row}": "100", f"AC{row}": str(span), f"AP{row}": pick(["", "わけ"]), f"AJ{row}": pick(["", "0"]), f"AK{row}": pick(["", "10"]), f"E{row}": "52S- O"}
+            clock, row = clock + span, row + pick([1, 1, 2])
+    if rng.random() < 0.4:                                                                                # 2直の区画に、3直の始まりより後の行
+        cells |= {"D98": "G000001", "J98": "22", "K98": "50", "L98": "23", "M98": "30", "Y98": "7", "AA98": "移る人"}
+    rows = {}
+    for ref, text in cells.items():
+        if text != "":
+            number = int("".join(c for c in ref if c.isdigit()))
+            rows.setdefault(number, []).append(f'<c r="{ref}"><v>{text}</v></c>' if text.replace(".", "").isdigit() else f'<c r="{ref}" t="inlineStr"><is><t>{text}</t></is></c>')
+    put = {"xl/workbook.xml": f'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="{name}" sheetId="1" r:id="rId1"/></sheets></workbook>',
+           "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="x"/></Relationships>',
+           "xl/worksheets/sheet1.xml": '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + "".join(f'<row r="{n}">{"".join(rows[n])}</row>' for n in sorted(rows)) + "</sheetData></worksheet>"}
+    if rng.random() < 0.05:
+        del put[pick(["xl/workbook.xml", "xl/worksheets/sheet1.xml"])]
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for part, text in put.items():
+            z.writestr(zipfile.ZipInfo(part), text)
+    return out.getvalue()
+
+
+OLD_LINES = {"L-1": "L1", "機側": "LS", "トット": "TOT", "バランサー": "BALA", "中板": "MARU"}
+
+
+def old_tables(sc):
+    """共有に、VBA の書いた前の名前の表と、このツールの表。"""
+    rng, pick = sc.rng, sc.rng.choice
+    back = importlib.import_module("nippou.access_bridge.sqlite_backend")
+    out = []
+    for new, old in OLD_LINES.items():
+        for name in [old] * (rng.random() < 0.7) + [new] * (rng.random() < 0.5):
+            page = pick(["頁", "頁", "ページ"])
+            for prefix, columns in (("T_日報ヘッダー_", back.HEADER_COLUMNS), ("T_日報明細_", back.DETAIL_COLUMNS)):
+                if name == old and rng.random() < 0.08:
+                    continue
+                cols = [page if c == "頁" else c for c in columns] + pick([[], [], ["メモ"]])
+                out += [[f'DROP TABLE IF EXISTS "{prefix}{name}"'], [f'CREATE TABLE "{prefix}{name}" ({",".join(chr(34) + c + chr(34) for c in cols)})']]
+                for at, day in enumerate(DAYS[:3]):
+                    for shift in ("1直", "2直"):
+                        for number in range(1, pick([1, 2, 4])):
+                            values = {"報告日": day, "ライン": pick([name] * 9 + ["HVC", None]), "直": shift, page: pick([1, 1, "1", 1.0, "２", 2]), "担当者": "人1", "保存日時": pick(["t1", "t1", "t2", None]), "行番号": pick([number, str(number), float(number)]), "LOT": f"K{number:06}", "MAI": pick(["08", "10", None]), "重量Kg": "1.50"}
+                            if prefix.startswith("T_日報ヘ") and number > 1:
+                                continue
+                            out.append([f'INSERT INTO "{prefix}{name}" VALUES ({",".join("?" * len(cols))})', *(values.get(c) for c in cols)])
+    return out + pick([[], [['CREATE TABLE IF NOT EXISTS "T_日報ヘッダー_予備" (a)']]])
+
+
+def access_book(sc):
+    """写す元の Access。"""
+    if str(sc.g.ROOT / "tools" / "nippou" / "tests") not in sys.path:
+        sys.path.insert(0, str(sc.g.ROOT / "tools" / "nippou" / "tests"))
+    made = importlib.import_module("_accdb")
+    rng, pick = sc.rng, sc.rng.choice
+    if rng.random() < 0.12:
+        return pick([b"", b"SQLite format 3\0" + b"x" * 90, b"PK\3\4" + b"x" * 90, b"\0" * 9000, b"abc" * 900, made.build([], version=made.VERSION_JET3), made.build([], db_key=7), made.build([])[:9000], made.build([])[:8192] + b"\1" + made.build([])[8193:]])
+    tables = []
+    for line in rng.sample(["HVC", "L-1", "L1", sc.line, "機側", "予備", "LS"], pick([1, 2, 3])):
+        if any(t.name.endswith("_" + line) for t in tables):
+            continue
+        pages = []
+        for _ in range(pick([1, 3, 5])):
+            pages.append(made.nippou_page(pick([line] * 8 + ["HVC"]), day=pick([*DAYS, "2026/8/4", "2026-08-04"]), shift=pick(["1直", "2直", "１直"]), page=pick([1, 1, 2, 3]), saved=pick([None, datetime(2026, 8, 4, 8, 0), datetime(2026, 8, 5, 9, 0, 0, 600000), datetime(2026, 7, 1)]),
+                                          worker=pick(["人1", "人2"]), lots=[f"H{i:06}" for i in range(1, pick([1, 2, 4]))], page_column="頁", extra=pick([{}, {}, {"MAI": "08"}])))
+        some = made.nippou_tables(line, pages, stops45=rng.random() < 0.3)
+        some[1].defined_rows = pick([None] * 9 + [99])
+        some[0].deleted = [pages[0][0]] if rng.random() < 0.3 else []
+        tables += some
+    tables += pick([[], [made.Table("T_ほか", (("a", made.TEXT),), [{"a": "x"}])]])
+    return made.build(tables)
+
+
+def settings_take(sc, count):
+    """過去の日報を取り込む(CSV・xlsx)・2直に入った3直の行を戻す・ライン名のコンバート・Access から写す。"""
+    rng, pick, place = sc.rng, sc.rng.choice, sc.g.PLACE
+    importlib.import_module("nippou.access_bridge.runner").run_with_retry = importlib.import_module("nippou.access_bridge.pusher").run_with_retry
+    if sc.n % 4 in (1, 2):
+        sc.rights()
+    sc.admin(sc.n % 5 != 2)
+    to_share = lambda statements: (sc.both("共有/日報データ.sqlite3", statements))                          # noqa: E731
+    if sc.n % 3 != 1 and sc.conf.get("access_dir") == f"{place}/共有":
+        shared(sc)
+    names = ["日報 2026.08.04.xlsx", "2026-08-03.xlsx", "一覧.xlsx", "2026_13_40.xlsm"]
+    line = lambda: pick(["", "", sc.line, "HVC", "L1", " "])                                              # noqa: E731
+    ways = ["up"] * 7 + ["path"] * 7 + ["shift"] * 5 + ["late"] * 3 + ["sample", "admin", "entry", "push"] + ["name"] * 4 + ["old"] * 3 + ["copy"] * 6 + ["access"] * 4
+    for _ in range(count):
+        act = pick(ways)
+        if act == "up":
+            files = []
+            for _ in range(pick([0, 1, 1, 2, 3])):
+                files.append(["files", *pick([[pick(names), book(sc)], [pick(names), book(sc)], [pick(["a.csv", "下/b.csv", "c.CSV"]), sheet_text(sc).encode(pick(["utf-8", "utf-8-sig", "cp932"]), "ignore")], ["へん.csv", b"\xff\xfe\x81"]])])
+            form = [["line", None, line().encode()]] * (rng.random() < 0.8) + [["dry_run", None, pick([b"1", b"true", b"0"])]] * (rng.random() < 0.6) + [["mark_synced", None, pick([b"1", b"0"])]] * (rng.random() < 0.5)
+            sizes = [len(f[2]) + (rng.random() < 0.1) for f in files]
+            form += [["sizes", None, pick([json.dumps(sizes), json.dumps(sizes), "x", "[1]"]).encode()]] * (rng.random() < 0.6)
+            sc.send("POST", "/api/settings/import/upload", parts=files + form)
+        elif act == "path":
+            name = pick([*names, "取り込み.csv", "取り込み.csv", "取り込み.csv"])
+            sc.put({f"入れる/{name}": pack(book(sc)) if name.endswith(("x", "m")) else pack(sheet_text(sc).encode(pick(["utf-8", "utf-8-sig", "cp932"]), "ignore"))})
+            ask = {"path": pick([f"{place}/入れる/{name}"] * 9 + [f"{place}/入れる/無い.csv", "", f"{place}/入れる"]), "line": line(), **pick([{}, {}, {"mark_synced": False}])}
+            sc.send("POST", "/api/settings/import/preview", ask)
+            if rng.random() < 0.7:
+                sc.send("POST", "/api/settings/import/apply", ask)
+        elif act == "late":                                                                               # 2直に、3直の行を入れておく
+            day, rows = pick(DAYS), [["日付", "ライン", "直", "ページ", "行", "lot", "開始時", "開始分", "終了時", "終了分", "実績枚数"]]
+            heads = importlib.import_module("nippou.layout")
+            title = {c.field: heads.csv_header(c) for c in heads.COLUMNS}
+            rows[0][6:] = [title[k] for k in ("kz", "kh", "sz", "sh", "con")]
+            for n, (kz, kh, sz, sh) in enumerate([("15", "0", "16", "0"), ("22", "0", "22", "50"), *pick([[("22", "50", "23", "30")], [("23", "0", "23", "30"), ("23", "30", "1", "0")], [("22", "30", "23", "10")]])], start=1):
+                rows.append([day, sc.line, "2直", "1", str(n), pick([f"M{n:06}", ""]), kz, kh, sz, sh, "5"])
+            if rng.random() < 0.5:
+                rows.append([day, sc.line, "3直", "1", "1", pick(["", "N000001"]), "23", "10", "23", "50", "4"])
+            sc.put({"入れる/戻す.csv": "\r\n".join(",".join(r) for r in rows)})
+            sc.send("POST", "/api/settings/import/apply", {"path": f"{place}/入れる/戻す.csv", **pick([{}, {"mark_synced": False}])})
+            sc.send("POST", "/api/settings/import/reshift", {})
+        elif act == "shift":
+            sc.send("POST", "/api/settings/import/reshift", pick([{}, {"apply": True}, {"apply": True}]))
+        elif act == "sample":
+            sc.send("POST", "/api/settings/import/template", {})
+        elif act == "admin":
+            sc.admin(rng.random() < 0.8)
+        elif act == "entry":
+            sc.send("GET", "/")
+        elif act == "push":
+            sc.send("POST", "/api/settings/push", {"scope": "all", "skip": "設備移動のため保存"})
+        elif act == "old" and (sc.root / "共有").is_dir():
+            to_share(old_tables(sc))
+        elif act == "name":
+            sc.send("GET", "/api/settings/line-rename")
+            sc.send("POST", "/api/settings/line-rename", {})
+        elif act == "access":
+            sc.put({pick(["共有/日報データ.accdb", "入れる/写す元.accdb"]): pack(access_book(sc))})
+        elif act == "copy":
+            source = pick(["", "", "", *[f"{place}/入れる/写す元.accdb"] * 4, f' "{place}/入れる/写す元.accdb" ', f"{place}/共有/日報データ.sqlite3", f"{place}/無い.accdb"])
+            if "写す元" in source and (rng.random() < 0.5 or not (sc.root / "入れる/写す元.accdb").is_file()):
+                sc.put({"入れる/写す元.accdb": pack(access_book(sc))})
+            sc.send("GET", "/api/settings/accdb-copy", query={"source": source})
+            sc.send("POST", "/api/settings/accdb-copy", {"source": source})
+    sc.admin(True)
+    sc.send("POST", "/api/settings/import/reshift", {"apply": True})
+    sc.send("POST", "/api/settings/line-rename", {})
+
+
+def records_before(sc):
+    """ほかのラインの控え・書けない所・Access の共有。"""
+    n, sheet = sc.n, sc.made["梱包資材マスタ.sqlite3"]
+    if n % 4 == 1:                                                                                        # 権限の表で直せる人になる PC
+        sc.made["伝送用ファイル.sqlite3"] = [*sc.made["伝送用ファイル.sqlite3"], ['CREATE TABLE "アクセス権限" ("ログインID" TEXT, "PC名" TEXT, "権限" TEXT, "有効")'], ['INSERT INTO "アクセス権限" VALUES (?,?,?,?)', None, PC, "Administrator", 1]]
+    if n % 7 == 3:
+        sc.conf["access_db_filename"] = "日報データ.accdb"
+        sc.plant["共有/日報データ.accdb"] = "x"
+    if n % 7 == 6:
+        sc.conf["access_dir"] = f"{sc.g.PLACE}/共有/無い所"
+    if n % 8 == 7:
+        sc.conf["local_backup_dir"] = f"{sc.g.PLACE}/無い/控え"
+    if n % 6 == 5:
+        sc.conf["report_output_dir"] = f"{sc.g.PLACE}/ふさがり/出力"                                       # 書けない所
+        sc.plant["ふさがり"] = "x"
+    if n % 5 == 2:
+        if not any("集計から除く" in st[0] for st in sheet):
+            sheet.append(['CREATE TABLE "集計から除く" ("作業者", "班", "理由", "有効")'])
+        sheet.append(['INSERT INTO "集計から除く" ("作業者", "班", "理由", "有効") VALUES (?,?,?,?)', "人2", "", "わけ", 1])
+
+
+def kept_aside(sc, line):
+    """ほかの PC が写した控え。手元に無いページ・中身の違うページ・テストの直。"""
+    rng = sc.rng
+    path = sc.root / "作りかけ.sqlite3"
+    conn = sc.connection.connect(path)
+    repo = sc.repository.NippouRepository(conn)
+    m = SimpleNamespace(models=sc.models)
+    with sc.app.test_request_context():
+        for key in rng.sample([(d, line, s, p) for d in [*DAYS, "へん"] for s in SHIFTS for p in (1, 2)], rng.randint(3, 9)):
+            head, details = sc.g.typed_page(rng, m, key, rng.random() < 0.8)
+            head.worker = rng.choice(["人1", "人1 人3", "人2・人3", ""])
+            repo.save(head, details, test=rng.random() < 0.15)
+        conn.execute("UPDATE daily_header SET dirty=0 WHERE page=1")
+        if rng.random() < 0.3:
+            conn.execute("UPDATE daily_header SET saved_at=? WHERE page=2", (rng.choice(["", "2026-08-09T10:11:12", "きのう"]),))
+    conn.commit()
+    conn.close()
+    conn = sqlite3.connect(path)
+    lines = [[text] for text in conn.iterdump() if text not in ("BEGIN TRANSACTION;", "COMMIT;") and "sqlite_sequence" not in text]
+    conn.close()
+    path.unlink()
+    lines.sort(key=lambda one: "daily_header" not in one[0])                                              # 明細は、見出しのあと
+    name = f"控え/LocalBackup/{line}/日報入力データ.sqlite3"
+    sc.put({name: None, f"控え/LocalBackup/{line}": True})
+    sc.both(name, lines)
+
+
+def day_files(sc):
+    """いま手元にある日の集計CSV が、出力先に置いてある。"""
+    path, made = sc.root / "作りかけ.sqlite3", importlib.import_module("nippou.reporting.csv_export")
+    there = sqlite3.connect(sc.hand)
+    there.execute("VACUUM INTO ?", (str(path),))
+    there.close()
+    conn = sc.connection.connect(path)
+    repo = sc.repository.NippouRepository(conn)
+    with mock.patch.object(importlib.import_module("nippou.services.flash_report"), "write_quietly", lambda *a: None):      # 仕込みで、速報は書かない
+        for day, line in sorted({(k[0], k[1]) for k in repo.list_keys()}):
+            if not repo.is_test_shift(day, line, "1直"):
+                made.write_daily_set(repo, day, line, sc.root / "作りかけ")
+    conn.close()
+    path.unlink()
+    files = {f"出力1/{p.relative_to(sc.root / '作りかけ').as_posix()}": pack(p.read_bytes()) for p in sorted((sc.root / "作りかけ").rglob("集計*.csv"))}
+    shutil.rmtree(sc.root / "作りかけ", ignore_errors=True)
+    sc.put(files)
+
+
+def records(sc, count):
+    """記録を見る。一覧・下見・印刷用HTML・控えから開く・集計CSV との見比べ・ロットを探す。"""
+    rng, pick, place = sc.rng, sc.rng.choice, sc.g.PLACE
+    for module in ("sqlite_backend", "pusher"):
+        importlib.import_module(f"nippou.access_bridge.{module}")
+    clean_pages(sc, 5, DAYS)
+    if sc.n % 3 != 2 and sc.n % 7 not in (3, 6):
+        shared(sc)
+        gone = pick(["1直", "2直"])                                                                        # 手元に無く、共有にだけある直
+        sc.sql([["DELETE FROM daily_header WHERE shift=? AND line='HVC'", gone], ["DELETE FROM daily_detail WHERE shift=? AND line='HVC'", gone]])
+        clean_pages(sc, 3, DAYS)
+    away = sc.conf["local_backup_dir"].endswith("無い/控え")
+    if not away:
+        kept_aside(sc, "HVC")
+    sc.rights() if sc.n % 4 in (1, 2) else None
+    sc.admin(sc.n % 3 != 2)
+    if sc.n % 6 != 5:
+        day_files(sc)
+        if sc.n % 2 and not away:                                                                         # 同じ PC で、ほかのラインの分も書いていた
+            sc.put({"控え/LocalBackup/HVC/集計CSVの出力先.json": json.dumps({"dir": f"{place}/出力1", "real": f"{place}/出力1", "pc": PC}, ensure_ascii=False)})
+    view = sc.send("GET", "/")
+    sc.send("GET", "/records")
+    keys = lambda: [tuple(r) for r in sqlite3.connect(sc.hand).execute("SELECT report_date, line, shift, page FROM daily_header ORDER BY report_date, line, shift, page")]          # noqa: E731
+    names = ("report_date", "line", "shift", "page")
+
+    def other():
+        """控えと共有にだけある紙。"""
+        out = []
+        for name, table, columns in (("控え/LocalBackup/HVC/日報入力データ.sqlite3", "daily_header", "report_date, line, shift, page"), ("共有/日報データ.sqlite3", '"T_日報ヘッダー_HVC"', "報告日, ライン, 直, 頁")):
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"file:{sc.root / name}?mode=ro", uri=True)) as conn:
+                out += conn.execute(f"SELECT {columns} FROM {table} ORDER BY 1, 2, 3, 4").fetchall()
+        return [k for k in map(tuple, out) if k not in keys()]
+
+    def one():
+        chance = rng.random()
+        found = dict(zip(names, pick(keys() if chance < 0.4 else other() or keys()))) if chance < 0.85 else {"report_date": pick([*DAYS, "へん"]), "line": pick([sc.line, "HVC", "HVC", "HVC", "AIM"]), "shift": pick(SHIFTS[:3]), "page": pick([1, 1, 2])}
+        return {**found, **pick([{}] * 9 + [{"page": "x"}, {"page": 9}, {"page": 0}, {"line": ""}, {"shift": " " + found["shift"] + " "}])}
+
+    every = lambda: sc.send("POST", "/api/records/csv-check", {"keys": [dict(zip(names, k)) for k in keys()]})          # noqa: E731
+
+    def asked():
+        ask = {"lot": pick(["D", "d", "D0", "Ｄ００", "E", "C", "B", "D000050", "Z9", " D ", "", "???", "-"] + sc.lots[:2]), "line": pick(["", sc.line, "HVC", "*", "*", "*", "AIM", "無い"]),
+               **pick([{"start": "2026-06-01", "end": "2026-08-04"}] * 7 + [{"start": "2026-08-01", "end": "2026-08-02"}, {"start": "2026-08-04", "end": "2026-08-01"}, {"start": "x", "end": "2026-08-04"}, {"start": "", "end": "2026-08-04"}, {"end": None}])}
+        return {k: v for k, v in ask.items() if rng.random() < 0.98}
+    ways = ["page"] * 7 + ["load"] * 7 + ["report"] * 10 + ["shelf"] * 5 + ["open"] * 6 + ["check"] * 9 + ["touch"] * 10 + ["lot"] * 9 + ["lots"] * 5 + ["save"] * 4 + ["keep"] * 3 + ["day"] * 2 + ["entry"] * 2 + ["admin"] * 3 + ["aside"] * 2 + ["bad", "push", "make", "line", "print", "where", "where"]
+    for _ in range(count):
+        act = pick(ways)
+        if act == "page":
+            sc.send("GET", "/records", query=pick([{}, {}, {"line": "HVC"}, {"line": "HVC"}, {"line": sc.line}, {"line": "無い"}]))
+        elif act == "load":
+            sc.send("POST", "/api/print/load", one())
+        elif act == "report":
+            sc.send("GET", "/report/nippou", query={k: str(v) for k, v in {**one(), **pick([{}, {"page": "all"}, {"page": "all"}, {"page": " ALL "}]), **pick([{}, {"save": "1"}, {"save": "1"}, {"save": "0"}])}.items()})
+        elif act == "shelf":
+            sc.send("GET", "/api/records/backup", query=pick([{"line": "HVC"}, {"line": "HVC"}, {"line": sc.line}, {"line": "AIM"}, {}]))
+        elif act == "open":
+            got = sc.send("GET", "/api/records/backup", query={"line": "HVC"})
+            rows = (got or {}).get("shifts") or []
+            ask = {k: v for k, v in pick(rows).items() if k in names} | {"page": pick([1, 1, 2, "x"])} if rows and rng.random() < 0.8 else one()
+            sc.send("POST", "/api/records/backup/open", ask)
+            view = sc.send("GET", "/")
+        elif act == "check":
+            want = [one() for _ in range(pick([0, 1, 2, 4]))] + pick([[], [], [3], ["x", {}]])
+            sc.send("POST", "/api/records/csv-check", pick([{"keys": want}, {"keys": want}, {"keys": [dict(zip(names, k)) for k in keys()]}, {"keys": [dict(zip(names, k)) for k in keys()]}]))
+        elif act == "touch":                                                                              # 集計CSV を、ほかの人が直した・消した・開けなくした
+            found = sorted(p for p in (sc.root / "出力1").rglob("集計*.csv"))
+            for path in rng.sample(found, min(len(found), pick([1, 2, 4]))):
+                name, text = path.relative_to(sc.root).as_posix(), path.read_bytes().decode("utf-8-sig", "replace")
+                rows = list(csv.reader(io.StringIO(text)))
+                made = pick(["cell", "cell", "cell", "drop", "drop", "more", "gone", "broken", "short", "wide", "head"])
+                if made == "cell" and len(rows) > 1:
+                    for _ in range(pick([1, 2, 9])):
+                        row = pick(rows[1:])
+                        if len(row) < 4:
+                            continue
+                        row[rng.randrange(3, len(row))] = pick(["", "1", "9", " 7 ", "字\n改行"])
+                elif made == "drop" and len(rows) > 1:
+                    rows.pop(rng.randrange(1, len(rows)))
+                elif made == "more" and len(rows) > 1:
+                    row = [*pick(rows[1:])]
+                    row[3:5] = pick([["8", "3"], ["x", ""], row[3:5]])
+                    rows.append(row)
+                elif made == "short":
+                    rows = [*rows[:1], *(r[:7] for r in rows[1:]), []]
+                elif made == "wide":
+                    rows = [*rows[:1], *([*r, "余り"] for r in rows[1:])]
+                elif made == "head" and rows and len(rows[0]) > 6:
+                    rows[0][pick([0, 5, 6])] = "ほかの名"
+                out = io.StringIO()
+                csv.writer(out).writerows(rows)
+                sc.put({name: None if made == "gone" else pack(b"\x82\xa0,\xff\n") if made == "broken" else pack(out.getvalue().encode(pick(["utf-8-sig", "utf-8"])))})
+            every()
+        elif act == "day" and sc.n % 6 != 5:
+            day_files(sc)
+        elif act == "where" and not away:                                                                 # ほかの PC の出力先
+            made = pick([*[{"dir": f"{place}/出力1", "real": f"{place}/出力1", "pc": PC}] * 4, {"dir": f"{place}/無い所", "pc": PC}, {"dir": "D:\\出力", "real": "D:\\出力", "pc": "PC9"}, {"dir": f"{place}/出力1", "real": "", "pc": ""}, {"dir": "Z:", "real": "\\\\127.0.0.1\\無い所", "pc": "PC9"}, {}])
+            sc.put({"控え/LocalBackup/HVC/集計CSVの出力先.json": pick([pack(json.dumps(made, ensure_ascii=False).encode()) if "\\" in str(made) else json.dumps(made, ensure_ascii=False)] * 4 + ["{", None])})      # `\\` のある文は、そのままの字で置く
+            every()
+        elif act in ("lot", "lots"):
+            sc.send("POST", "/api/records/lot-search" + ("/csv" if act == "lots" else ""), asked())
+        elif act == "save":
+            view = sc.send("GET", "/")
+            got = sc.send("POST", "/api/entry/save", typed(sc, view))
+            view = got if isinstance((got or {}).get("rows"), (dict, list)) else view
+        elif act == "keep":                                                                               # 保存できる紙(集計CSV を書く)
+            view = sc.send("GET", "/")
+            clock = CLEAN.get((view or {}).get("shift"))
+            if clock:
+                body = typed(sc, view)
+                body["rows"] = {"1": {"LOT": "D000050", "MAI": "10", "TUT": "1", "CON": pick(["10", "20"]), "WEI": "100", "S": "0", "TH": "60", **dict(zip(("KZ", "KH", "SZ", "SH"), (f"{v:02}" for v in clock)))}}
+                body["header"]["worker"] = "人1"
+                sc.send("POST", "/api/entry/save", body)
+        elif act == "entry":
+            view = sc.send("GET", "/")
+        elif act == "admin":
+            sc.admin(rng.random() < 0.7)
+        elif act == "aside" and not away:
+            kept_aside(sc, pick(["HVC", "HVC", "AIM"]))
+        elif act == "bad" and not away:                                                                   # 控えが壊れている
+            sc.put({"控え/LocalBackup/HVC/日報入力データ.sqlite3": "broken " * 90})
+            sc.send("GET", "/api/records/backup", query={"line": "HVC"})
+            sc.send("POST", "/api/records/backup/open", {"report_date": DAYS[0], "line": "HVC", "shift": "1直"})
+            sc.send("POST", "/api/print/load", {"report_date": DAYS[1], "line": "HVC", "shift": "3直", "page": 1})
+            sc.send("POST", "/api/records/lot-search", {"lot": "D", "line": "*", "start": "2026-06-01", "end": "2026-08-04"})
+            kept_aside(sc, "HVC")
+        elif act == "push":
+            sc.send("POST", "/api/settings/push", {"scope": "all", "skip": "設備移動のため保存"})
+        elif act == "make":
+            sc.send("POST", "/api/settings/backfill", {"report_date": pick(DAYS), "line": pick([sc.line, "HVC"]), "shift": pick(["1直", "3直"]), "note": "わけ"})
+            view = sc.send("GET", "/")
+        elif act == "line":
+            sc.send("POST", "/api/entry/line", {"line": pick([sc.line, "HVC"]), "maru_sub": "2"})
+            view = sc.send("GET", "/")
+        elif act == "print":
+            sc.send("GET", "/print")
+    sc.admin(True)
+    sc.send("GET", "/records")
+    every()
+    sc.send("POST", "/api/records/lot-search", {"lot": "D", "line": "*", "start": "2026-06-01", "end": "2026-08-04"})
 
 
 LINES = ["機側", "L-1", "AIM", "機側", "HVC", "中板", "トット"]

@@ -140,38 +140,50 @@ pub fn read_head(sheet: &Sheet) -> Head {
     }
 }
 
-/// 時・分の欄 → 0時からの分。時が数でなければ `None`、分が空なら 0分
-fn clock(row: &Row, hour: &str, minute: &str) -> Option<i64> {
+/// 時・分の字 → 0時からの分。時が数でなければ `None`、分が空なら 0分
+pub fn minutes(hour: &str, minute: &str) -> Option<i64> {
     let whole = |text: &str| float(text).filter(|n| n.is_finite()).map(|n| n as i64);
-    let minute = match at(row, minute) {
+    let minute = match minute {
         "" => 0,
         text => whole(text)?,
     };
-    whole(at(row, hour))?.checked_mul(60)?.checked_add(minute)
+    whole(hour)?.checked_mul(60)?.checked_add(minute)
 }
 
 fn start_of(row: &Row) -> Option<i64> {
-    clock(row, "J", "K")
+    minutes(at(row, "J"), at(row, "K"))
 }
 
-/// 区画の行のうち、**次の直のもの**の番号
+fn end_of(row: &Row) -> Option<i64> {
+    minutes(at(row, "L"), at(row, "M"))
+}
+
+/// 区画の行のうち、**次の直のもの**の番号。`rows` は (始まり, 終わり)、`next` は次の直の1行目の (始まり, ロット)
 ///
 /// 1. 次の直の始まり以降に始まる行
 /// 2. 最後の行が次の直の始まりをまたぎ、次の直の1行目がその終わりから始まる続きの行(ロットが空)なら、
 ///    その最後の行。日報の1行目が続きの行になることは無いため
-fn tail_for_next(rows: &[Row], next: Option<&Row>, own: i64, boundary: i64) -> Vec<usize> {
-    let late = |row: &Row| start_of(row).is_some_and(|start| start >= own && start >= boundary);
-    let picked: Vec<usize> = (0..rows.len()).filter(|i| late(&rows[*i])).collect();
+pub fn tail_for_next(
+    rows: &[(Option<i64>, Option<i64>)],
+    next: Option<(Option<i64>, &str)>,
+    own: i64,
+    boundary: i64,
+) -> Vec<usize> {
+    if boundary <= own {
+        return Vec::new();
+    }
+    let late = |start: Option<i64>| start.is_some_and(|start| start >= boundary);
+    let picked: Vec<usize> = (0..rows.len()).filter(|i| late(rows[*i].0)).collect();
     if !picked.is_empty() {
         return picked;
     }
     let crossed = || {
         let (last, next) = (rows.last()?, next?);
-        let (start, mut end, first) = (start_of(last)?, clock(last, "L", "M")?, start_of(next)?);
+        let (start, mut end, first) = (last.0?, last.1?, next.0?);
         if end < start {
             end += 24 * 60;
         }
-        let continues = at(next, "D").is_empty() && end.rem_euclid(24 * 60) == first;
+        let continues = strip(next.1).is_empty() && end.rem_euclid(24 * 60) == first;
         (continues && start < boundary && boundary < end).then(|| rows.len() - 1)
     };
     crossed().into_iter().collect()
@@ -227,15 +239,14 @@ pub fn parse(sheet: &Sheet, line: &str, starts: &ShiftStarts) -> Parsed {
 
     for index in 0..bands.len() - 1 {
         let (own, boundary) = (i64::from(starts.0[index]), i64::from(starts.0[index + 1]));
-        if boundary <= own {
-            continue;
-        }
-        let picked = tail_for_next(
-            &bands[index].rows,
-            bands[index + 1].rows.first(),
-            own,
-            boundary,
-        );
+        let clocks: Vec<_> = bands[index]
+            .rows
+            .iter()
+            .map(|row| (start_of(row), end_of(row)))
+            .collect();
+        let next = bands[index + 1].rows.first();
+        let next = next.map(|row| (start_of(row), at(row, "D")));
+        let picked = tail_for_next(&clocks, next, own, boundary);
         if picked.is_empty() {
             continue;
         }

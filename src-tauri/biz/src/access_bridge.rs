@@ -442,7 +442,8 @@ pub(crate) fn dict_rows(text: &str) -> Vec<TextRow> {
     }).collect()
 }
 
-fn csv_rows(text: &str) -> Vec<Vec<String>> {
+/// CSV の字を、行と欄に
+pub(crate) fn csv_rows(text: &str) -> Vec<Vec<String>> {
     let (mut rows, mut row, mut cell) = (Vec::new(), Vec::new(), String::new());
     // quoted: 引用符の中 / started: この行に欄が始まっている
     let (mut quoted, mut fresh, mut started) = (false, true, false);

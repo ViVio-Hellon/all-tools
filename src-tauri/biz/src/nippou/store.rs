@@ -473,6 +473,22 @@ impl Store {
         Ok(used.into_iter().take(7).map(|u| u.0).collect())
     }
 
+    /// 保存の新しい順に200枚。`line` が無ければ、どのラインも
+    pub fn saved_keys(&self, line: Option<&str>) -> Done<Vec<serde_json::Value>> {
+        let filter = if line.is_some() { " WHERE line=?" } else { "" };
+        self.all(&format!("SELECT report_date, line, shift, page, saved_at, dirty FROM daily_header{filter} ORDER BY saved_at DESC LIMIT 200"), rusqlite::params_from_iter(line), |r| {
+            Ok(serde_json::json!({"report_date": text(r, "report_date")?, "line": text(r, "line")?, "shift": text(r, "shift")?, "page": r.get::<_, i64>("page")?, "saved_at": r.get::<_, Option<String>>("saved_at")?, "synced": number(r, "dirty")? == 0.0}))
+        })
+    }
+
+    /// ページぜんぶの (鍵, 作業者, 保存した時刻, 共有へ渡したことがあるか)
+    pub fn all_heads(&self) -> Done<Vec<(PageKey, String, String, bool)>> {
+        self.all("SELECT report_date, line, shift, page, worker, saved_at, synced_at, synced_hash FROM daily_header", [], |r| {
+            let sent = !text(r, "synced_at")?.is_empty() || !text(r, "synced_hash")?.is_empty();
+            Ok(((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?), text(r, "worker")?, text(r, "saved_at")?, sent))
+        })
+    }
+
     pub fn has_shift(&self, date: &str, line: &str, shift: &str) -> Done<bool> {
         self.conn.query_row("SELECT EXISTS(SELECT 1 FROM daily_header WHERE report_date=? AND line=? AND shift=?)", [date, line, shift], |r| r.get(0)).map_err(why)
     }

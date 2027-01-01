@@ -131,7 +131,7 @@ pub fn combine(by_row: impl Iterator<Item = (i64, String)>) -> String {
 }
 
 /// まとめた理由を、行ごとに戻す。0 は行の決まらない分
-fn split_reasons(text: &str) -> BTreeMap<i64, String> {
+pub(crate) fn split_reasons(text: &str) -> BTreeMap<i64, String> {
     let (mut out, mut plain) = (BTreeMap::new(), Vec::new());
     for piece in text.split(TEST_SPLIT).map(strip).filter(|p| !p.is_empty()) {
         let found = piece.split_once(':').and_then(|(head, tail)| Some((py_int(strip(head).strip_suffix("行目")?)?, strip(tail).to_string())));

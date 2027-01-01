@@ -952,7 +952,7 @@ impl<'a> Screen<'a> {
             "distribute-lot" => self.distribute(true),
             "lot" => fill::lookup(&mut self),
             "all-stop" => fill::all_stop(&mut self),
-            "frequent" => Ok(Out::Go(json!(self.store.frequent_stops(&self.ctx.line, &names(&self.given["texts"]))?))),
+            "frequent" => Ok(Out::Go(json!(self.store.frequent_stops(&self.current_key().1, &names(&self.given["texts"]))?))),
             "auto" => spread::auto(&self).map(Out::Go),
             "ribbon" => {
                 let key = self.current_key();

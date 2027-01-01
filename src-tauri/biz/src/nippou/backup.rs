@@ -89,7 +89,7 @@ impl<'a> Place<'a> {
     }
 }
 
-fn stamp(conn: &Connection, key: &PageKey) -> Sql<Option<Stamp>> {
+pub(super) fn stamp(conn: &Connection, key: &PageKey) -> Sql<Option<Stamp>> {
     conn.prepare_cached(&format!("SELECT COALESCE(saved_at, ''), COALESCE(content_hash, '') FROM daily_header WHERE {THE_PAGE}"))?.query_row(params_from_iter(key_params(key)), |r| Ok((r.get(0)?, r.get(1)?))).optional()
 }
 

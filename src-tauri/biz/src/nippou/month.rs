@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use nippou_core::csv::{self, Month};
 use nippou_core::date::Date;
 use nippou_core::day::DaySummary;
@@ -17,6 +17,7 @@ use serde_json::{json, Value as J};
 
 use super::shared_reports::{is_sqlite, table_name};
 use super::store::{Done, Store};
+use super::summary::to_chrono;
 use super::{daily, refused, text};
 use crate::connection::{self, OpenError};
 use crate::line_names::label;
@@ -327,15 +328,21 @@ fn write(store: &Store, month: Month, line: &str, base: &Path) -> Done<Export> {
     Ok(Export { line: line.into(), folder, files: [paths.aggregate, paths.stops, paths.detail], shifts: reports.len(), rows })
 }
 
+/// 1ラインの月を書く前に、足りない集計を作る。(ライン, 月の初めの日, 終わりの日)
+pub type Fill<'a> = &'a dyn Fn(&str, NaiveDate, NaiveDate) -> Done<()>;
+
 /// その月を `base` へ書き出す。**手元は消さない**
-fn run(store: &Store, scene: &Scene, base: &Path, decision: Decision) -> Done<Outcome> {
+fn run(store: &Store, scene: &Scene, base: &Path, decision: Decision, fill: Fill) -> Done<Outcome> {
     let mut out = Outcome::new(decision);
     let (true, Some(month)) = (out.decision.due, out.decision.month) else {
         return Ok(out);
     };
     let lines = sort_out(store, scene, month)?;
     (out.skipped, out.unverified) = (lines.skipped, lines.unverified);
+    let first = to_chrono(range(month).0);
+    let last = first + chrono::Months::new(1) - chrono::Days::new(1);
     for line in &lines.ready {
+        fill(line, first, last)?;
         out.exports.push(write(store, month, line, base)?);
     }
     if out.exports.is_empty() {
@@ -363,7 +370,7 @@ fn second(store: &Store, scene: &Scene, extras: &[PathBuf], first: &Outcome) -> 
     let mut ok = true;
     let copies: Vec<J> = extras.iter().map(|base| {
         let monthly = base.join(MONTHLY_FOLDER);
-        let done = run(store, scene, &monthly, named(month)).and_then(|r| if r.failed { Err("書き出しが途中で終わりました".to_string()) } else { Ok(r) });
+        let done = run(store, scene, &monthly, named(month), &|_, _, _| Ok(())).and_then(|r| if r.failed { Err("書き出しが途中で終わりました".to_string()) } else { Ok(r) });
         let (place, error) = match done {
             Ok(r) => (r.exports.first().map_or(monthly.as_path(), |e| parent(&e.folder)).display().to_string(), String::new()),
             Err(why) => {
@@ -419,6 +426,11 @@ pub fn check_for(given: &J, now: NaiveDateTime) -> Done<J> {
     Ok(check(&store_of(given)?, now)?.json())
 }
 
+/// 書き出す月が無かったときの答え
+pub fn idle(given: &J, now: NaiveDateTime) -> Done<J> {
+    Ok(Outcome::new(check(&store_of(given)?, now)?).json())
+}
+
 /// これから書き出す月と、この端末で書き出すライン(その前に、日報が足りない集計を作る)
 pub fn plan(given: &J, now: NaiveDateTime) -> Done<J> {
     let store = store_of(given)?;
@@ -432,7 +444,7 @@ pub fn plan(given: &J, now: NaiveDateTime) -> Done<J> {
 }
 
 /// 1か月ぶん書き出す。答えは `{result, second, settled}`。書けなければ `{failed: わけ}`
-pub fn run_for(given: &J, now: NaiveDateTime) -> Done<J> {
+pub fn run_for(given: &J, now: NaiveDateTime, fill: Fill) -> Done<J> {
     let store = store_of(given)?;
     let scene = Scene::read(given);
     let extras: Vec<PathBuf> = given["extras"].as_array().into_iter().flatten().filter_map(J::as_str).map(PathBuf::from).collect();
@@ -445,7 +457,7 @@ pub fn run_for(given: &J, now: NaiveDateTime) -> Done<J> {
                 return Ok(json!({"result": held.json(), "second": J::Null, "settled": false}));
             }
         }
-        let out = run(&store, &scene, Path::new(text(given, "base")), decision)?;
+        let out = run(&store, &scene, Path::new(text(given, "base")), decision, fill)?;
         let other = second(&store, &scene, &extras, &out)?;
         let settled = settle(&store, &out, other["ok"] == true, now)?;
         Ok(json!({"result": out.json(), "second": other, "settled": settled}))
