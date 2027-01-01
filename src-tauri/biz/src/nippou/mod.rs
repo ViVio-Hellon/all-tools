@@ -3,6 +3,7 @@
 //! 手元DB に書くのは、ここだけ(`hand.rs` `month.rs`)。表を用意するのと、読むのは、まだ日報(Python)もする
 
 mod agg;
+mod agg_doors;
 mod backup;
 pub mod close;
 mod code99;
@@ -16,6 +17,7 @@ pub mod entry;
 mod entry_doors;
 mod formula;
 pub mod front;
+mod graph_doors;
 mod gw;
 mod hand;
 pub mod line_view;

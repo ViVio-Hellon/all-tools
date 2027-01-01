@@ -33,6 +33,7 @@ class Scene:
         self.now = {"at": datetime(2026, 8, 4, 9, 0, n % 60, 120), "mono": 1000.0}
         self.says = ["OK:3"]
         self.scripts = []
+        self.plant = {}                                                                                 # 前からあるファイル
         ref = self.root / "家" / "NippouGwRef"
         ref.mkdir(parents=True)
         (self.root / "控え").mkdir()
@@ -70,7 +71,7 @@ class Scene:
         g, root = self.g, self.root
         for name, statements in self.made.items():
             g.make_db(root / "家" / "NippouGwRef" / name, statements)
-        g.plant(root, {"PC1/runtime/user_config.json": json.dumps(self.conf, ensure_ascii=False).replace(g.PLACE, str(root))})
+        g.plant(root, {"PC1/runtime/user_config.json": json.dumps(self.conf, ensure_ascii=False).replace(g.PLACE, str(root)), **self.plant})
         envs = {"HOME": str(root / "家"), "USERPROFILE": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1"), "NIPPOU_DIST_DIR": str(root / "配布設定"), "ALLTOOLS_LOCAL_DIR": str(root / "複合"), "COMPUTERNAME": PC}
         now = self.now
         stopped = type("stop", (type,), {"__instancecheck__": lambda cls, x: isinstance(x, datetime)})("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"] if tz is None else now["at"].replace(tzinfo=timezone.utc))})
@@ -202,9 +203,14 @@ class Scene:
         importlib.import_module("nippou.work_context").get_context().admin = on
         self.steps.append({"act": "管理者", "on": on})
 
+    def rights(self):
+        """起動のときに、アクセス権限を読む。"""
+        importlib.import_module("nippou.services.access_rights").apply()
+        self.steps.append({"act": "権限"})
+
     def result(self):
         g = self.g
-        return {"masters": {name: [[sql, *map(g.enc, values)] for sql, *values in one] for name, one in self.made.items()}, "conf": self.conf, "steps": json.loads(json.dumps(g.no_place(self.steps, self.root)))}
+        return {"masters": {name: [[sql, *map(g.enc, values)] for sql, *values in one] for name, one in self.made.items()}, "conf": self.conf, **({"plant": self.plant} if self.plant else {}), "steps": json.loads(json.dumps(g.no_place(self.steps, self.root)))}
 
 
 # ---------------------------------------------------------------- 前からあるデータ
@@ -229,7 +235,12 @@ def seed(sc):
             conn.execute("UPDATE daily_header SET dirty=0 WHERE report_date=? AND line=? AND shift=? AND page=?", key)
         conn.commit()
     conn.close()
-    dump = []
+    keep(sc)
+
+
+def keep(sc):
+    """いまの手元DB を、そのまま前からあったデータにする。"""
+    g, dump = sc.g, []
     conn = sqlite3.connect(sc.hand)
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name<>'sqlite_sequence'").fetchall():
         cur = conn.execute(f'SELECT * FROM "{table}"')
@@ -327,6 +338,132 @@ def entry(sc, count):
     page()
 
 
+# ---------------------------------------------------------------- 集計・標準作業時間・グラフ
+def pressed(sc, now):
+    """「共有へ保存」を押した記録。自動で送った・止めた・手で送った。"""
+    rng = sc.rng
+    conn = sc.connection.connect(sc.hand)
+    repo = sc.repository.NippouRepository(conn)
+    keys = sorted({k[:3] for k in repo.list_keys()} | {(DAYS[0], sc.line, s) for s in SHIFTS[:3]})
+    conn.close()
+    names, rows = list(repo.PUSH_HISTORY_COLUMNS), []
+    for n in range(rng.randrange(2, 7)):
+        key, auto = (now[0], sc.line, now[1]) if rng.random() < 0.6 else rng.choice(keys), rng.random() < 0.6
+        rows.append({"id": f"h{sc.now['mono']}-{n}", "pressed_at": f"2026-08-04T{rng.randrange(0, 9):02}:00:00", "report_date": key[0], "line": key[1], "shift": key[2], "pages": rng.choice([0, 1, 2]), "worker": "人1", "result": rng.choice(["送れた", "送れた", "関門で止めた", "送れなかった", "一部送れなかった", "送るもの無し", "直せないまま引き継いだ"]),
+                     "failed_pages": 0, "detail": rng.choice(["", "わけ"]), "pressed_key": f"{key[0]} {key[2]}", "pressed_by": "(自動確定)" if auto else "人1", "via": "残り5分の自動確定" if auto else "", "terminal": PC})
+    sc.sql([[f"INSERT OR IGNORE INTO push_history ({','.join(names)}) VALUES ({','.join('?' * len(names))})", *(row.get(c, "") for c in names)] for row in rows])
+
+
+def timed_pages(sc):
+    """標準作業時間に数える仕事(用途・包装仕様・人数がそろった行)のページ。"""
+    rng, conn = sc.rng, sc.connection.connect(sc.hand)
+    repo = sc.repository.NippouRepository(conn)
+    keys = [(d, line, s, 5) for d in DAYS for line in (sc.line, sc.line, "HVC") for s in SHIFTS[:3]]
+    for key in rng.sample(keys, 10):
+        head, rows, clock = sc.models.HeaderRecord(*key, worker=rng.choice(["人1", "人2", "人1・人3", "ほか"])), [], {"2直": 900, "3直": 1370}.get(key[2], 420)
+        for n in range(1, rng.randint(2, 9)):
+            span = rng.choice([10, 20, 30, 120])
+            cells = dict(zip(("kz", "kh", "sz", "sh"), (f"{v:02}" for v in (clock % 1440 // 60, clock % 60, (clock + span) % 1440 // 60, (clock + span) % 60))))
+            rows.append(sc.models.DetailRecord(*key, row_no=n, lot=f"D{n:06}", siz=rng.choice(["1×2×3", "1×2×4", "8×1528×3053", ""]), hit=rng.choice(["2", "3", "1", ""]), mai="10", tut=rng.choice(["1", "2"]), con=rng.choice(["10", "25"]), wei="100", tim=str(span), others1=rng.choice(["U1", "U1", "U2", ""]),
+                                               others2="名", others4=rng.choice(["P1", "P1", "P2"]), **cells))
+            clock += span
+        repo.save(head, rows)
+    if sc.n % 3:                                                                                          # 前の直は、もう共有へ出してある
+        conn.execute("UPDATE daily_header SET dirty=0")
+    conn.commit()
+    conn.close()
+    keep(sc)
+
+
+def agg_before(sc):
+    """音のフォルダと、オペレーターの区分。"""
+    sc.made["梱包資材マスタ.sqlite3"] = [[st[0].replace('"読み")', '"読み", "オペレーター")'), *st[1:]] if "CREATE" in st[0] and "班員名簿" in st[0] else [st[0].replace("(?,?,?)", "(?,?,?,?)"), *st[1:], {"人1": "AOP", "人2": "BOP"}.get(st[1], "")] if "班員名簿" in st[0] else st
+                                      for st in sc.made["梱包資材マスタ.sqlite3"]]
+    if sc.n % 3 == 1:                                                                                     # ほかのラインも見られる PC
+        sc.made["伝送用ファイル.sqlite3"] = [*sc.made["伝送用ファイル.sqlite3"], ['CREATE TABLE "アクセス権限" ("ログインID" TEXT, "PC名" TEXT, "権限" TEXT, "有効")'], ['INSERT INTO "アクセス権限" VALUES (?,?,?,?)', None, PC, "Administrator", 1]]
+    if sc.n % 2:
+        sc.conf["sound_dir"] = f"{sc.g.PLACE}/音"
+        sc.plant = {"音/鳴る.wav": "RIFF"}
+        sc.conf["sound_file_daily_result"] = "鳴る.wav"
+
+
+def agg(sc, count):
+    """集計管理・標準作業時間・グラフ・直の終わりの確認。"""
+    rng, pick = sc.rng, sc.rng.choice
+    timed_pages(sc)
+    sc.rights()
+    sc.send("POST", "/api/agg/tables", {"start": "2026-07-31", "end": "2026-08-04"})
+    sc.send("POST", "/api/standard-time/backfill", {"start": "2026-07-31", "end": "2026-08-04"})
+    view = sc.send("GET", "/")
+    body = typed(sc, view)
+    body["rows"], body["header"]["worker"] = straight(rng, body["opened"]["shift"], 4), "人1"
+    got = sc.send("POST", "/api/entry/save", body)
+    view = got if "rows" in got else view
+    pages, seen = ["/agg", "/standard-time", "/graph"], [(DAYS[0], "1直")]
+    apis = ["/api/agg/tables"] * 3 + ["/api/agg/csv"] * 2 + ["/api/agg/push-log"] * 2 + ["/api/agg/push-log/csv"] + ["/api/agg/code99"] * 3 + ["/api/agg/code99/csv", "/api/graph/dashboard", "/api/graph/dashboard", "/api/graph/history"] + ["/api/graph/csv"] * 3 + ["/api/standard-time/backfill"]
+    timed = ["standards", "standards", "works", "works", "power", "power", "standards/csv", "works/csv", "power/csv"]
+    ways = ["page"] * 3 + ["api"] * 9 + ["timed"] * 5 + ["review"] * 4 + ["review-page"] * 3 + ["notice", "closing", "closing", "ack", "ack", "save", "save", "admin", "admin", "admin", "pressed", "pressed", "line"]
+
+    def span():
+        days = ["2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04"]
+        a, b = sorted([pick(days), pick(days)])
+        if rng.random() < 0.15:
+            a, b = pick([(b, a), ("2026-08-04", "2026-08-01"), ("x", b), (a, ""), (None, b), ("20260801", b), (a, 5)])
+        return {k: v for k, v in (("start", a), ("end", b)) if rng.random() < 0.97}
+    for _ in range(count):
+        act = pick(ways)
+        after = timedelta(hours=pick([1, 5, 8]), minutes=pick([0, 50])) if rng.random() < 0.06 else None
+        if rng.random() < 0.15:                                                                                 # 直の終わりの近く
+            at = sc.now["at"]
+            end = next(d for d in (at.replace(hour=h, minute=m, second=0, microsecond=0) + timedelta(days=k) for k in (0, 1) for h, m in ((6, 50), (14, 52), (15, 0), (22, 41), (22, 50))) if d > at)
+            after = end - at
+        if act == "page":
+            sc.send("GET", pick(pages), after=after)
+        elif act == "api":
+            body = {**span(), **pick([{}, {}, {"line": pick([sc.line, "HVC", "HVC", "AIM", "", "無い"])}, {"scope": "all"}]), **pick([{}, {"mode": "period"}, {"with_target": False}, {"report_date": pick(DAYS)}])}
+            sc.send("POST", pick(apis), body, after=after)
+        elif act == "timed":
+            body = pick([{}, {"scope": "all"}]) | {k: pick(v) for k, v in (("group", ["team", "worker", "operator", "shift", "date", "line", "x"]), ("team", ["A", "B", "全班", "", " A "]), ("formulas", [True, "1", False]), ("packages", [3, "2", "x"]), ("workers", [2, "1.5"])) if rng.random() < 0.4}
+            what = pick(timed)
+            if what.startswith("works"):
+                body |= pick([{}, {"size": "1"}, {"purpose_code": "U1"}, {"purpose_code": "U1・U2 U3"}, {"purpose_code": "U1", "packing_spec_no": "P1", "join": "or"}, {"size": "1×2", "only_overrun": True}]) | pick([{}, {"include_excluded": True}]) | pick([{}, {"line": pick(["", sc.line, "HVC", "機側", "無い"])}])
+            elif rng.random() < 0.3:
+                body |= {"purpose_code": "U"}
+            if rng.random() < 0.5:
+                body |= span()
+            sc.send("POST", f"/api/standard-time/{what}", body, after=after)
+        elif act == "review":
+            told = sc.send("GET", "/api/graph/review", after=after)
+            seen.append((told["report_date"], told["shift"]))
+        elif act == "review-page":
+            date_, shift = pick(seen)
+            sc.send("GET", "/graph/review", query=pick([{}, {}, {"after": "push", "report_date": date_, "shift": shift}, {"after": "push"}]), after=after)
+        elif act == "notice":
+            date_, shift = pick(seen)
+            sc.send("POST", "/api/graph/review/notice/ack", pick([{"stage": "warn", "report_date": date_, "shift": shift}, {"stage": "autofail", "report_date": date_, "shift": shift}, {"stage": "end", "report_date": date_, "shift": shift}, {}]), after=after)
+        elif act == "closing":
+            sc.send("GET", "/api/graph/review/closing", query=pick([{}, {"pushed": "1"}]), after=after)
+        elif act == "ack":
+            date_, shift = pick(seen)
+            sc.send("POST", "/api/graph/review/ack", pick([{}, {"stage": "end"}, {"stage": "auto"}, {"stage": "x"}, {"after": "push", "report_date": date_, "shift": shift}]), after=after)
+        elif act == "save":
+            body = typed(sc, view)
+            body["rows"] = straight(rng, body["opened"]["shift"], rng.randint(1, 8))
+            for row in body["rows"].values():
+                row |= {"others1": pick(["U1", "U2"]), "others4": "P1", "SIZ": pick(["1×2×3", "1×2×4"])}
+            got = sc.send("POST", "/api/entry/save", body, after=after)
+            view = got if isinstance(got, dict) and isinstance(got.get("rows"), (dict, list)) else sc.send("GET", "/")
+        elif act == "line":
+            sc.send("POST", "/api/entry/line", {"line": pick([sc.line, "HVC"]), "maru_sub": "2"}, after=after)
+            view = sc.send("GET", "/")
+        elif act == "pressed":
+            told = sc.send("GET", "/api/graph/review", after=after)
+            pressed(sc, (told["report_date"], told["shift"]))
+            sc.send("GET", "/api/graph/review")
+        else:
+            sc.admin(rng.random() < 0.7)
+
+
 LINES = ["機側", "L-1", "AIM", "機側", "HVC", "中板", "トット"]
 
 
@@ -334,6 +471,7 @@ def make(g, rng, many, name, steps, lines=None):
     out = []
     for n in range(120 if many else 9):
         sc = Scene(g, rng, n, name, lines or LINES)
+        globals().get(f"{steps.__name__}_before", lambda sc: None)(sc)
         with sc.running():
             seed(sc)
             steps(sc, rng.randrange(25, 50) if many else 28)

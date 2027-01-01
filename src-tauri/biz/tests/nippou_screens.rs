@@ -31,6 +31,11 @@ fn 入力画面の道が全件同じ() {
     run("日8_画面_入力.json");
 }
 
+#[test]
+fn 集計の画面の道が全件同じ() {
+    run("日8_画面_集計.json");
+}
+
 fn mark(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes)[..8])
 }
@@ -112,6 +117,11 @@ fn run(name: &str) {
             make_db(&refs.join(file), statements);
         }
         std::fs::write(root.join("PC1/runtime/user_config.json"), scene["conf"].to_string().replace("<場所>", &root.display().to_string().replace('\\', "\\\\"))).unwrap();
+        for (file, body) in scene["plant"].as_object().into_iter().flatten() {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, s(body)).unwrap();
+        }
         for (key, value) in [("HOME", &home), ("USERPROFILE", &home), ("NIPPOU_LOCAL_DIR", &root.join("PC1")), ("NIPPOU_DIST_DIR", &root.join("配布設定")), ("ALLTOOLS_LOCAL_DIR", &root.join("複合"))] {
             std::env::set_var(key, value);
         }
@@ -135,6 +145,10 @@ fn run(name: &str) {
                 "SQL" => {
                     sql(&places(root)["PC1"], &x["sql"]);
                     want = places(root).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
+                    continue;
+                }
+                "権限" => {
+                    me.read_rights();
                     continue;
                 }
                 "管理者" => {

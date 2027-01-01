@@ -682,6 +682,11 @@ pub fn power_meaning(power: Option<f64>) -> String {
     }
 }
 
+/// 「大きく超過」の決まり
+pub fn overrun_rule() -> String {
+    format!("標準作業時間の{OVERRUN_RATIO}倍以上、かつ{OVERRUN_MIN_MINUTES}分以上長い作業(標準が「仮」= {MIN_SAMPLES}件未満の条件は除く)")
+}
+
 /// 日か直でまとめるか(並びが時間の順になる)
 pub fn is_timeline(group: &str) -> bool {
     matches!(group, "shift" | "date")

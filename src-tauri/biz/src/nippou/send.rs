@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use nippou_core::csv::Month;
 use serde_json::{json, Value as J};
 
@@ -13,7 +13,8 @@ use super::lots::day_of;
 use super::progress::Step;
 use super::push::{answer_with, page_keys};
 use super::shared_reports::{is_sqlite, table_name};
-use super::store::{page_text, shift_key, Done, Key, PageKey, Store};
+use super::store::{page_text, shift_key, Done, Kept, Key, PageKey, Store};
+use super::summary::from_chrono;
 use super::{month, paper, rest, text};
 use crate::access_bridge::{check_concurrent_access, Runner};
 use crate::log;
@@ -338,7 +339,7 @@ impl Desk {
         at(2, "標準作業時間");
         done.standard = self.standard_after_push(shifts.iter().cloned().collect()).unwrap_or_else(|e| {
             log::error(FLOW, &format!("標準作業時間へ写せませんでした\n{e}"));
-            standard_failed(&e, 0)
+            Flushed { error: e, ..Flushed::default() }.message()
         });
         at(3, "印刷用HTML");
         done.paper = self.paper_after_push(sent);
@@ -353,14 +354,21 @@ impl Desk {
     // ---------------------------------------------------------------- 標準作業時間(standard_time)
     fn standard_after_push(&self, keys: Vec<Key>) -> Done<String> {
         self.hand("time_queue", json!({"keys": keys}))?;
-        self.standard_flush()
+        Ok(self.standard_flush()?.message())
     }
-    /// 待っている直を、共有の標準作業時間へ写す。知らせの文
-    pub fn standard_flush(&self) -> Done<String> {
+    /// 期間の直の集計を、共有の標準作業時間へ写す
+    pub fn standard_backfill(&self, start: NaiveDate, end: NaiveDate, line: &str) -> Done<J> {
+        let keys: Vec<Key> = self.store()?.kept_between(from_chrono(start), from_chrono(end), line)?.iter().map(Kept::key).collect();
+        self.hand("time_queue", json!({"keys": keys}))?;
+        let got = self.standard_flush()?;
+        Ok(json!({"shifts": got.shifts, "rows": got.rows, "standards": got.standards, "pending": got.pending, "error": got.error, "path": self.conf.standard_db().display().to_string(), "message": got.message()}))
+    }
+    /// 待っている直を、共有の標準作業時間へ写す
+    fn standard_flush(&self) -> Done<Flushed> {
         let store = self.store()?;
         let waiting = store.time_waiting()?;
         if waiting.is_empty() {
-            return Ok(String::new());
+            return Ok(Flushed::default());
         }
         let (members, problem) = self.masters.staff(&self.conf, &self.copier);
         if !problem.is_empty() {
@@ -375,15 +383,11 @@ impl Desk {
         drop(store);
         let got = self.share("standard", json!({"standard": [self.conf.standard_db().display().to_string()], "keys": waiting, "roster": roster, "roster_unread": !problem.is_empty(), "windows": windows, "terminal": self.pc}))?;
         if !text(&got, "error").is_empty() {
-            return Ok(standard_failed(text(&got, "error"), waiting.len()));
+            return Ok(Flushed { pending: waiting.len(), error: text(&got, "error").into(), ..Flushed::default() });
         }
         self.hand("time_unqueue", json!({"keys": waiting}))?;
         let lines: Vec<&str> = got["lines"].as_array().into_iter().flatten().filter_map(J::as_str).collect();
-        let mut told = format!("標準作業時間: 直{}つぶん({}行)を蓄積し、{} の標準 {}件を出し直しました", waiting.len(), got["rows"], lines.join("・"), got["standards"]);
-        if !problem.is_empty() {
-            told += &format!("(班員名簿を読めなかったので、班は共有にあった班のまま・無い直は「不明」で入れました。名簿が読めるようになったら「標準作業時間に過去ぶんを入れる」で付け直せます: {problem})");
-        }
-        Ok(told)
+        Ok(Flushed { shifts: waiting.len(), rows: got["rows"].as_i64().unwrap_or(0), standards: got["standards"].as_i64().unwrap_or(0), lines: lines.join("・"), problem, ..Flushed::default() })
     }
 
     // ---------------------------------------------------------------- 印刷用HTML(paper_files)
@@ -520,8 +524,31 @@ fn guarded(done: Done<Copies>) -> Copies {
     })
 }
 
-fn standard_failed(error: &str, waiting: usize) -> String {
-    format!("標準作業時間に写せませんでした({error})── 直{waiting}つぶんは次の「共有へ保存」で写します")
+/// 標準作業時間へ写した結果
+#[derive(Default)]
+struct Flushed {
+    shifts: usize,
+    rows: i64,
+    standards: i64,
+    pending: usize,
+    error: String,
+    lines: String,
+    /// 班員名簿を読めなかったわけ
+    problem: String,
+}
+
+impl Flushed {
+    fn message(&self) -> String {
+        let Self { shifts, rows, standards, pending, error, lines, problem } = self;
+        if !error.is_empty() {
+            return format!("標準作業時間に写せませんでした({error})── 直{pending}つぶんは次の「共有へ保存」で写します");
+        }
+        if *shifts == 0 {
+            return String::new();
+        }
+        let told = format!("標準作業時間: 直{shifts}つぶん({rows}行)を蓄積し、{lines} の標準 {standards}件を出し直しました");
+        if problem.is_empty() { told } else { format!("{told}(班員名簿を読めなかったので、班は共有にあった班のまま・無い直は「不明」で入れました。名簿が読めるようになったら「標準作業時間に過去ぶんを入れる」で付け直せます: {problem})") }
+    }
 }
 
 /// 断りの文(種類と番号の付いたもの, わけだけ)

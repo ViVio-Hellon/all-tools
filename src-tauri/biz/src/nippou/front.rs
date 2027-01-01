@@ -74,6 +74,8 @@ pub struct Nippou {
     pub(super) tabs: Mutex<Tabs>,
     pub(super) awake: Arc<Awake>,
     pub(super) cues: Gate,
+    /// 直の終わりの確かめを済ませた直
+    pub(super) reviewed: super::graph_doors::Reviewed,
     pub(super) shifts: ShiftWatch,
     /// 前の直のお知らせを、もう見せた直
     pub(super) told: Mutex<BTreeSet<Key>>,
@@ -115,6 +117,11 @@ impl Nippou {
     pub fn set_admin(&self, on: bool) {
         held(&self.work).admin = on;
     }
+    /// 試験のため: 起動のときと同じに、アクセス権限を読む
+    #[doc(hidden)]
+    pub fn read_rights(&self) {
+        self.rights.apply(&self.conf, &self.copier, &self.me, &mut held(&self.work));
+    }
     /// 部品の印・版の書き方・版
     #[doc(hidden)]
     pub fn names(&self) -> (String, String, String) {
@@ -153,6 +160,7 @@ impl Nippou {
             tabs: Mutex::default(),
             awake,
             cues: Gate::default(),
+            reviewed: Default::default(),
             shifts: ShiftWatch::default(),
             told: Mutex::default(),
             writing: Mutex::new(()),

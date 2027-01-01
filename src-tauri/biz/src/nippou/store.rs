@@ -429,7 +429,7 @@ impl Store {
     /// 「共有へ保存」を押した記録(古い順)
     pub fn pressed(&self, (date, line, shift): &Key) -> Done<Vec<around::Pressed>> {
         self.all("SELECT * FROM push_history WHERE line=? AND report_date=? AND shift=? ORDER BY pressed_at, rowid", [line, date, shift], |r| {
-            Ok(around::Pressed { at: text(r, "pressed_at")?, result: text(r, "result")?, by: text(r, "pressed_by")?, worker: text(r, "worker")? })
+            Ok(around::Pressed { at: text(r, "pressed_at")?, result: text(r, "result")?, by: text(r, "pressed_by")?, worker: text(r, "worker")?, via: text(r, "via")? })
         })
     }
 

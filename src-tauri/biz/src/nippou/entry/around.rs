@@ -259,6 +259,7 @@ pub struct Pressed {
     pub result: String,
     pub by: String,
     pub worker: String,
+    pub via: String,
 }
 
 /// 今日なら時刻だけ、ほかの日なら「8/1 08:05」

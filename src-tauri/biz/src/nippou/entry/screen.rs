@@ -954,6 +954,11 @@ impl<'a> Screen<'a> {
             "all-stop" => fill::all_stop(&mut self),
             "frequent" => Ok(Out::Go(json!(self.store.frequent_stops(&self.ctx.line, &names(&self.given["texts"]))?))),
             "auto" => spread::auto(&self).map(Out::Go),
+            "ribbon" => {
+                let key = self.current_key();
+                let page = if self.ctx.recall.active { self.ctx.recall.page } else { self.latest(&key)?.max(1) };
+                Ok(Out::Go(self.ribbon(page, &key)))
+            }
             other => Err(format!("知らない画面の仕事です: {other}")),
         }?;
         let mut answer = match out {

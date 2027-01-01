@@ -37,15 +37,21 @@ fn put(base: &Path, mut day: DaySummary) -> Done<J> {
         write(path, &body)?;
         files.insert(kind.into(), json!([path.display().to_string(), records(&body)]));
     }
+    let placed = place(day.date, &paths.legend, &paths.guide)?;
+    let show = |p: PathBuf| p.display().to_string();
+    Ok(json!({"files": files, "folder": show(paths.aggregate.with_file_name("")).trim_end_matches(['/', '\\']), "legend": show(paths.legend), "guide": show(paths.guide), "placed": placed}))
+}
+
+/// 年月のフォルダの説明2つを、無いか中身が違うときだけ置く。置いたもの
+pub fn place(month: Date, legend: &Path, guide: &Path) -> Done<Vec<String>> {
     let mut placed = Vec::new();
-    for (path, body) in [(&paths.legend, csv::legend(day.date)), (&paths.guide, csv::guide())] {
+    for (path, body) in [(legend, csv::legend(month)), (guide, csv::guide())] {
         if !same(path, &body) {
             write(path, &body)?;
             placed.push(path.display().to_string());
         }
     }
-    let show = |p: PathBuf| p.display().to_string();
-    Ok(json!({"files": files, "folder": show(paths.aggregate.with_file_name("")).trim_end_matches(['/', '\\']), "legend": show(paths.legend), "guide": show(paths.guide), "placed": placed}))
+    Ok(placed)
 }
 
 fn write(path: &Path, body: &[u8]) -> Done<()> {
