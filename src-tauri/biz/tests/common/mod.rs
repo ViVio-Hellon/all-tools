@@ -1,6 +1,8 @@
 //! 見本(`scripts/rust_golden.py` が Python で作る)を読む・比べる
 #![allow(dead_code)]
 
+pub mod kanban;
+
 use std::path::{Path, PathBuf};
 
 use alltools_biz::pynum::{repr, Num, Value};
@@ -76,6 +78,19 @@ pub fn or_err<T>(r: Num<T>, show: impl Fn(T) -> J) -> J {
     r.map_or_else(|_| json!({"err": true}), show)
 }
 
+/// 最初に違う項目まで降りる
+fn first<'a>(a: &'a J, b: &'a J) -> (String, &'a J, &'a J) {
+    let below = match (a, b) {
+        (J::Object(x), J::Object(y)) if x.len() == y.len() && x.keys().all(|k| y.contains_key(k)) => x.iter().find(|(k, v)| y[*k] != **v).map(|(k, v)| (format!(".{k}"), v, &y[k])),
+        (J::Array(x), J::Array(y)) if x.len() == y.len() => x.iter().zip(y).enumerate().find(|(_, (v, w))| v != w).map(|(i, (v, w))| (format!("[{i}]"), v, w)),
+        _ => None,
+    };
+    below.map_or((String::new(), a, b), |(at, v, w)| {
+        let (rest, v, w) = first(v, w);
+        (at + &rest, v, w)
+    })
+}
+
 /// 違いを集めて、最後にまとめて出す
 #[derive(Default)]
 pub struct Diff {
@@ -88,10 +103,11 @@ impl Diff {
         self.checked += 1;
         if python != rust {
             // 長いものは、違いはじめる所だけを出す
+            let (at, python, rust) = first(python, rust);
             let (a, b) = (python.to_string(), rust.to_string());
             let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count().saturating_sub(60);
             let part = |t: &str| t.chars().skip(same).take(600).collect::<String>();
-            self.bad.push(format!("{}\n    Python {}\n    Rust   {}", what(), part(&a), part(&b)));
+            self.bad.push(format!("{} {at}\n    Python {}\n    Rust   {}", what(), part(&a), part(&b)));
         }
     }
 

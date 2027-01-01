@@ -18,7 +18,8 @@ use crate::pyjson::py_str;
 pub fn ask(what: &str, given: &J, base: &SharedDb, unsent: impl Fn(&str, &str) -> Result<bool, String>) -> Result<J, String> {
     let db = SharedDb { path: text(given, "path"), copies: Default::default(), ..base.clone() };
     let me = Identity { login: text(given, "login"), pc: text(given, "pc") };
-    let place = Place { db: &db, access: given["access"] == true, configured: given["configured"] != false, me: &me };
+    // 表を開くときだけは、接続先を決めていないことを言わない(いまの Python のまま)
+    let place = Place { db: &db, access: given["access"] == true, configured: what == "open" || given["configured"] != false, me: &me };
     let (table, file) = (text(given, "table"), text(given, "file"));
     let row = &given["row_key"];
     let edit = match what {

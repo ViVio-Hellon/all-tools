@@ -97,13 +97,41 @@ def _cfg() -> config.Config:
     return config.load_config(current_app.config.get("CONFIG_PATH") or None)
 
 
+#: exe に頼まず、ここで答えるもの(画面の枠・集計と CSV・届いたファイルを置く・配布用フォルダを作る)
+_HERE = {"page", "stats_view", "stats_csv", "stats_csv_save", "table_refresh_upload", "distribution_build"}
+
+
+@bp.before_request
+def _ask_exe():
+    """設定・権限・配布設定の持ち主が exe なら、管理者パスワードの確かめから先を頼む(``kanban/desk.py``)。
+
+    受け持っていなければ何もしない(この下の Python の処理で答える)。
+    """
+    desk, route = current_app.config.get("DESK"), request.endpoint.rpartition(".")[2]
+    if desk is None or route in _HERE:
+        return None
+    status, body = ask_exe(desk, route, request.args.to_dict(), request.get_json(silent=True))
+    return jsonify(body), status
+
+
+def ask_exe(desk, route: str, args: dict, body) -> tuple[int, dict]:
+    """設定画面の仕事を1つ exe に頼み、担当ラインと併用が変わっていれば、こちらにも写す。"""
+    from kanban import trace
+
+    status, answer, scene = desk.settings(route, args, body, f"{request.method} {request.path}")
+    conf = current_app.config
+    if (conf["LINE"] or "", bool(conf["VIEW_SITE"])) != (scene["line"], scene["view_site"]):
+        conf["LINE"], conf["VIEW_SITE"] = scene["line"], scene["view_site"]
+        trace.set_context(line=scene["line"])
+    return status, answer
+
+
 @bp.get("/settings")
 def page():
-    store = get_store()
-    cfg = _cfg()
+    desk = current_app.config.get("DESK")
     return render_template(
         "settings.html",
-        state=_state(cfg, store),
+        state=_state(_cfg(), get_store()) if desk is None else ask_exe(desk, "state", {}, None)[1],
         **shell_context("settings"),
     )
 
@@ -355,14 +383,6 @@ def stats_csv():
 # (看板履歴・看板コメント・看板の状態)が消える。両方にある表の中身だけを入れ替える。
 # どれも管理者パスワードが要る(この PC のファイルを読む・共有DBを書き換える)。
 
-def _table_plan(path: str) -> dict:
-    """選んだファイルの中を見た結果。"""
-    from kanban import table_refresh
-
-    got = _panel("plan", file=path)
-    return table_refresh.plan_dict(table_refresh.plan(path, _shared_db()[0])) if got is None else got
-
-
 def _refresh_work_dir():
     return app_config.local_dir("work") / "中身を入れ替える"
 
@@ -402,17 +422,23 @@ def table_refresh_upload():
                                            expected=int(size) if str(size).isdigit() else None)
     if saved is None:
         return jsonify(_err("bad_file", why)), 400
-    return jsonify({"path": str(saved), "plan": _table_plan(str(saved))})
+    desk = current_app.config.get("DESK")
+    plan = (table_refresh.plan_dict(table_refresh.plan(str(saved), _shared_db()[0])) if desk is None
+            else ask_exe(desk, "plan", {}, {"path": str(saved)})[1])
+    return jsonify({"path": str(saved), "plan": plan})
 
 
 @bp.post("/api/table-refresh/plan")
 def table_refresh_plan():
     """選んだファイルの中を見る(書かない)。両方にある表と、入れ替えられるか。"""
+    from kanban import table_refresh
+
     body = request.get_json(silent=True) or {}
     ok, problem = _check_admin(body)
     if not ok:
         return problem
-    return jsonify({"plan": _table_plan(str(body.get("path", "")))})
+    shared, _configured = _shared_db()
+    return jsonify({"plan": table_refresh.plan_dict(table_refresh.plan(str(body.get("path", "")), shared))})
 
 
 def _refresh_plan_mismatch(body: dict, path: str) -> str:
@@ -462,13 +488,7 @@ def table_refresh_run():
     stale = _refresh_plan_mismatch(body, path)
     if stale:
         return jsonify(_err("plan_mismatch", stale)), 409
-    wanted, backup = [str(t) for t in tables], app_config.local_dir("backup")
-    got = _panel("refresh", file=path, tables=wanted, backup=str(backup))
-    if got is None:
-        result = table_refresh.refresh(path, shared, wanted, backup)
-    else:
-        rows = [(t["name"], t["before"], t["after"]) for t in got["refreshed"]]
-        result = table_refresh.RefreshResult(**{**got, "refreshed": rows})
+    result = table_refresh.refresh(path, shared, [str(t) for t in tables], app_config.local_dir("backup"))
 
     # この端末は、いま取り込み直す(看板・マスタ管理にすぐ出す)。ほかの端末は次の取り込みで
     reimported = ""
@@ -493,7 +513,7 @@ def table_refresh_run():
         "refreshed": [{"name": n, "before": b, "after": a} for n, b, a in result.refreshed],
         "backup": result.backup,
         "written": result.written, "written_at": result.written_at, "verified": result.verified,
-        "plan": _table_plan(path),
+        "plan": table_refresh.plan_dict(table_refresh.plan(path, shared)),
     }
     if result.ok:
         return jsonify(payload)
@@ -767,10 +787,10 @@ def _share_traffic(cfg: config.Config) -> dict:
     except OSError:
         size = 0
 
-    gateway, desk = current_app.config.get("GATEWAY"), current_app.config.get("DESK")
+    gateway = current_app.config.get("GATEWAY")
     return {
         "shared_db_size": size,
-        "shared_db_copies": int(getattr(gateway, "copies_made", 0) or 0) + (desk.copies() if desk else 0),
+        "shared_db_copies": int(getattr(gateway, "copies_made", 0) or 0),
         "started_at": current_app.config.get("STARTED_AT", 0),
     }
 
@@ -787,6 +807,10 @@ def _check_admin(body: dict) -> tuple[bool, object]:
     ``config.verify_admin_password``)。以前は既定の値が無く、最初に鍵を開けようと
     した人がその場で新しいパスワードを決められた。
     """
+    desk = current_app.config.get("DESK")
+    if desk is not None:            # 鍵を持つのは1か所だけ
+        status, answer = ask_exe(desk, "check", {}, body)
+        return status == 200, (jsonify(answer), status)
     cfg = _cfg()
     supplied = str(body.get("password", ""))
 
@@ -1244,7 +1268,7 @@ def set_access_db_path():
     if bad:
         message += f" ただし、いまは使えません: {bad}"
     else:
-        created_ok, created = _panel("table", DB_ACCESS) or access_control.ensure_table(access_control.open_db(cfg))
+        created_ok, created = access_control.ensure_table(access_control.open_db(cfg))
         if created:
             message += f" {created}。" if created_ok else f" ただし: {created}"
     grant = access_control.grant_for(cfg, get_store())
@@ -1841,18 +1865,6 @@ def _master_db(which: str = ""):
     return access_control.open_db(cfg), bool(cfg.access_db_path.strip() or cfg.shared_db_path.strip())
 
 
-def _panel(do: str, which: str = "", **given):
-    """マスタ管理・アクセス権限の表・表の入れ替えを exe(Rust)に頼む。exe が受け持っていなければ None。
-
-    共有DB に書くのを1か所にするため(``kanban/desk.py``)。頼めなければ例外 ── Python は代わりをしない。
-    """
-    desk = current_app.config.get("DESK")
-    if desk is None:
-        return None
-    db, configured = _master_db(which)
-    return desk.panel(do, db.path, access=which == DB_ACCESS, configured=configured, **given)
-
-
 def _access_entry() -> dict:
     """マスタ管理の一覧に足す「アクセス権限(梱包資材マスタ)」。
 
@@ -1861,9 +1873,6 @@ def _access_entry() -> dict:
     """
     from kanban import access_control
 
-    got = _panel("entry", DB_ACCESS)
-    if got is not None:
-        return got
     db = access_control.open_db(_cfg())
     entry = {"db": DB_ACCESS, "name": access_control.TABLE,
              "label": f"{access_control.TABLE}(梱包資材マスタ)", "path": db.path,
@@ -1886,10 +1895,8 @@ def master_frame():
     """
     from kanban.presenters import master
 
-    data = _panel("frame")
-    if data is None:
-        shared, configured = _shared_db()
-        data = master.to_dict(master.frame(shared, configured=configured))
+    shared, configured = _shared_db()
+    data = master.to_dict(master.frame(shared, configured=configured))
     try:
         data["extra"] = [_access_entry()]
     except Exception as exc:  # noqa: BLE001 - 共有DBの表は出す
@@ -1908,25 +1915,16 @@ def master_table():
         page = int(request.args.get("page", "0"))
     except ValueError:
         page = 0
-    which, table = request.args.get("db", ""), request.args.get("table", "")
-    sort, direction = request.args.get("sort", ""), request.args.get("dir", "asc")
-    got = _panel("open", which, table=table, page=page, sort=sort, dir=direction)
-    if got is not None:
-        return jsonify(got)
-    shared, _configured = _master_db(which)
+    shared, _configured = _master_db(request.args.get("db", ""))
     # **開くたびに写し直す。** 写しは共有DBの「大きさと更新時刻」が同じなら使い回すが、
     # Windows の共有フォルダはそれを数秒覚えて返す ── ほかの PC がマスタを直した直後に
     # 開くと、**直す前の中身**が出た(直したのに前の値のまま見える。直そうとすると
     # 「開き直してください」と断られ、開き直しても同じ)。マスタ管理を開くのは人が
     # 頼んだときだけなので、そのつど写す(:meth:`kanban.db.shared.SharedDb.forget_copy`)
     shared.forget_copy()
-    view = master.open_table(shared, table, page, sort=sort, sort_dir=direction)
+    view = master.open_table(shared, request.args.get("table", ""), page,
+                             sort=request.args.get("sort", ""), sort_dir=request.args.get("dir", "asc"))
     return jsonify(master.to_dict(view))
-
-
-def _seen(body: dict) -> dict:
-    """画面が見ていた番号と値。**送って来なかったものは、無いまま渡す**(空だったのとは違う)。"""
-    return {k: body[k] for k in ("key", "before") if k in body}
 
 
 @bp.post("/api/master/update")
@@ -1950,10 +1948,6 @@ def master_update():
     if not ok:
         return problem
 
-    got = _panel("update", body.get("db", ""), table=table, column=column, row_key=body.get("row_key"),
-                 value=body.get("value"), **_seen(body))
-    if got is not None:
-        return _master_result(master.EditResult(**got), table, "update", db=body.get("db", ""))
     shared, configured = _master_db(body.get("db", ""))
     result = master.update_cell(
         shared, table, body.get("row_key"), column, body.get("value"),
@@ -1983,13 +1977,11 @@ def master_insert():
     if not ok:
         return problem
 
-    got = _panel("insert", body.get("db", ""), table=table, values=values)
-    if got is None:
-        shared, configured = _master_db(body.get("db", ""))
-        result = master.insert_row(shared, table, values, configured=configured)
-    else:
-        result = master.EditResult(**got)
-    return _master_result(result, table, "insert", db=body.get("db", ""))
+    shared, configured = _master_db(body.get("db", ""))
+    return _master_result(
+        master.insert_row(shared, table, values, configured=configured), table, "insert",
+        db=body.get("db", ""),
+    )
 
 
 @bp.post("/api/master/delete")
@@ -2010,16 +2002,14 @@ def master_delete():
     if not ok:
         return problem
 
-    got = _panel("delete", body.get("db", ""), table=table, row_key=body.get("row_key"), **_seen(body))
     shared, configured = _master_db(body.get("db", ""))
     unsent = None
     if body.get("db", "") != DB_ACCESS and table.startswith(config.KANBAN_TABLE_PREFIX):
         # この端末がまだ送っていない発注のある看板は消さない(送り先が無くなる)
         line = table[len(config.KANBAN_TABLE_PREFIX):]
         unsent = lambda key: get_store().has_unsent(line, key)  # noqa: E731
-    result = master.EditResult(**got) if got is not None else master.delete_row(
-        shared, table, body.get("row_key"), configured=configured,
-        expect_key=body.get("key", master.NO_KEY), unsent=unsent)
+    result = master.delete_row(shared, table, body.get("row_key"), configured=configured,
+                               expect_key=body.get("key", master.NO_KEY), unsent=unsent)
     if body.get("db", "") == DB_ACCESS:
         return _master_result(result, table, "delete", db=DB_ACCESS)
     if result.ok and result.key and table.startswith(config.KANBAN_TABLE_PREFIX):

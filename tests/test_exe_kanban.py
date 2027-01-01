@@ -196,8 +196,10 @@ class KanbanTests(_exe.ExeCase):
         text = re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d", lambda m: m[0] if m[0] <= self.now.strftime(STAMP) else "<いま>", text)
         text = re.sub(r"\b\d\d?/\d\d? \d\d?:\d\d\b(?!:)", "<いま>", text)
         text = re.sub(r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>", text)
+        text = re.sub(r"DebugLog_\d{8}_\d{6}", "DebugLog_<時刻>", text)
+        text = re.sub(r"[0-9a-f]{32}\$[0-9a-f]{64}", "<撹拌>", text)
         text = re.sub(r"\b[0-9a-f]{32}\b", "<ID>", text)
-        text = re.sub(r'"(import_age_sec|quiet_sec|csrf|uptime_sec)": ?[\d.]+', r'"\1":0', text)
+        text = re.sub(r'"(import_age_sec|quiet_sec|csrf|uptime_sec|started_at|shared_db_copies|admin_unlock_remaining_sec)": ?[\d.]+', r'"\1":0', text)
         # 押した直後の「まだ届いていない数」は、書き戻しが先に済んだかで変わる(届いたことは共有DBの中身で確かめる)
         text = re.sub(r'"(pending|undelivered|undelivered_comments|undelivered_events)": ?\d+', r'"\1":0', text)
         text = re.sub(r'"(undelivered_since|undelivered_why)": ?"[^"]*"', r'"\1":""', text)
@@ -276,6 +278,7 @@ class KanbanTests(_exe.ExeCase):
             hidden.rename(shared)
             self.sent()
             self.master()
+            self.panel()
             found = self.do("/api/master/insert", {"table": "看板_LVC", "values": {"管理番号": "77", "資材": "足した", "サイズ": "1 : 2本"}, "password": PASSWORD})
             self.assertTrue(found.get("ok"), found)
             self.do("/api/board?line=LVC")
@@ -312,6 +315,56 @@ class KanbanTests(_exe.ExeCase):
             return self.steps, sorted(set(re.sub(r"\s+\[記録 .*", "", line.split(" | ", 3)[-1]) for line in logs.splitlines() if "コメント: " in line or "一括" in line or "名乗り" in line))
         finally:
             self._end(self.run_)
+
+    def panel(self) -> None:
+        """設定・配布設定・権限・管理者パスワードの鍵(看4b)。"""
+        place, pw = str(self.place), {"password": PASSWORD}
+        config, shared = self.place / "config.json", f"{place}/共有/看板マスタ.sqlite3".replace("/", os.sep)
+
+        def kept() -> None:
+            files = [config, self.place / "無い配布設定" / "設定.json", self.place / "無い配布設定" / "はじめに読む.txt"]
+            self.steps.append(["ファイル", *[json.loads(self.steady(json.dumps(p.read_text(encoding="utf-8"), ensure_ascii=False))) if p.is_file() else None for p in files]])
+
+        self.do("/api/admin/lock", {})
+        for path, body in (("/api/behavior", {"values": {}}), ("/api/line", {"line": "LS"}), ("/api/log-dir", {"path": ""}), ("/api/distribution/export", {"items": ["line"]})):
+            self.assertIn("error", self.do(path, body), path)                 # 鍵が閉まっている
+        self.do("/api/admin/unlock", {"password": "ちがう"})
+        self.assertTrue(self.do("/api/admin/unlock", pw).get("admin_unlocked"))
+        for path in ("/api/settings", "/api/admin/state", "/api/shared-db-status", "/api/file-places", "/api/history-db-status", "/api/access", "/api/log-dir"):
+            self.do(path)
+        page = self.get("/settings")
+        self.steps.append(["/settings", page[0], re.sub(re.escape(self.token), "<札>", re.sub(r"\d+ 回", "<回>", self.steady(page[2]))).splitlines()])
+        out = self.place / "書き出し2"
+        out.mkdir(exist_ok=True)
+        for path, body in (("/api/behavior", {"values": {"import_interval_sec": "20", "export_interval_sec": 45, "auto_print": True}}), ("/api/behavior", {"values": {"import_interval_sec": "x"}}),
+                           ("/api/stats/mistake-minutes", {"minutes": "7"}), ("/api/csv-dir", {"path": str(out)}), ("/api/csv-dir", {"path": str(self.place / "無い")}), ("/api/csv-dir", {"path": str(self.out)}),
+                           ("/api/access-db-path", {"path": str(self.place / "共有" / "梱包資材マスタ.sqlite3")}), ("/api/access-db-path", {"path": ""}), ("/api/shared-db-path", {"path": shared}),
+                           ("/api/shared-db-path", {"path": shared + "x"}), ("/api/history-db-path", {"path": str(self.place / "看板履歴2.sqlite3")}), ("/api/history-db-path", {"path": ""}), ("/api/log-dir", {"path": str(self.place / "無い")}),
+                           ("/api/log-dir", {"path": str(self.logs)}), ("/api/fs/list", {"path": str(self.place / "共有")}), ("/api/mode", {"mode": "warehouse"}), ("/api/mode", {"mode": "site"}), ("/api/view-site", {"line": "LS"}),
+                           ("/api/line", {"line": "LS"}), ("/api/line", {"line": "LVC"}), ("/api/sync/retry-failed", {}), ("/api/sync/discard-failed", {}), ("/api/reimport", {}),
+                           ("/api/distribution/export", {"items": ["shared_db_path", "import_interval_sec", "auto_print", "log_dir", "line"]})):
+            self.do(path, body)
+            kept()
+        self.assertTrue(self.do("/api/stats").get("empty") is not True)
+        # 配布設定を読み込み直す(この端末の値を、配布設定に揃える)
+        self.do("/api/behavior", {"values": {"import_interval_sec": 99, "export_interval_sec": 45, "auto_print": False}})
+        self.assertTrue(self.do("/api/distribution/reapply", {}).get("ok"))
+        kept()
+        # 管理者パスワードを変える → 前のものでは開かない → 配布設定に入れる
+        self.assertTrue(self.do("/api/admin/password", {"current_password": PASSWORD, "new_password": "atarashii", "new_password_confirm": "atarashii"}).get("ok"))
+        self.do("/api/admin/lock", {})
+        self.assertIn("error", self.do("/api/admin/verify", pw))
+        self.assertTrue(self.do("/api/distribution/export", {"items": ["admin_password_hash", "access_db_path"], "password": "atarashii"}).get("ok"))
+        kept()
+        self.assertTrue(self.do("/api/admin/password", {"current_password": "atarashii", "new_password": PASSWORD, "new_password_confirm": PASSWORD}).get("ok"))
+        self.do("/api/distribution/remove", {})
+        # 設定ファイルが壊れた → 保存したら、よけてから書く
+        text = config.read_bytes()
+        config.write_text("{", encoding="utf-8")
+        self.do("/api/settings")
+        config.write_bytes(text)
+        self.do("/api/settings")
+        self.sent()
 
     def master(self) -> None:
         """マスタ管理・アクセス権限・表の入れ替え(看4a)。"""

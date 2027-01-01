@@ -7,7 +7,7 @@ members = ["core", "biz"]
 
 [package]
 name = "all-tools-desktop"
-version = "1.15.0"
+version = "1.16.0"
 edition = "2021"
 publish = false
 
@@ -36,6 +36,10 @@ serde_json = "1"
 # 試験で、パスワードの撹拌(同じ計算を何万回も繰り返す)が遅すぎるため。答えは変わらない
 [profile.dev.package.alltools-biz]
 opt-level = 1
+
+# 使う部品(合言葉のかき混ぜ・SQLite)は、試験のときも速くする
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = "s"

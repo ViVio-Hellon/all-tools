@@ -189,7 +189,7 @@ fn num(row: &Row, name: &str) -> i64 {
         other => py_int(&other.py_str()).unwrap_or(0),
     }
 }
-fn as_json(row: &Row) -> J {
+pub(super) fn as_json(row: &Row) -> J {
     J::Object(row.0.iter().map(|(k, v)| (k.clone(), match v {
         Value::Int(i) => (*i).into(),
         Value::Float(f) => (*f).into(),

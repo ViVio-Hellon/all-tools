@@ -56,7 +56,7 @@ pub struct Ask<'a> {
     body: J,
 }
 
-fn err(code: &str, message: &str, field: &str) -> J {
+pub(super) fn err(code: &str, message: &str, field: &str) -> J {
     let mut body = json!({"code": code, "message": message});
     if !field.is_empty() {
         body["field"] = field.into();
@@ -72,7 +72,7 @@ fn join(mut a: J, b: J) -> J {
     }
     a
 }
-fn truthy(v: &J) -> bool {
+pub(super) fn truthy(v: &J) -> bool {
     match v {
         J::Null => false,
         J::Bool(b) => *b,

@@ -2299,7 +2299,7 @@ def desk_row(rng, k, code, columns, number):
 class DeskPc:
     """看板を開いている1台。``start_app._serve`` をそのまま通す。"""
 
-    def __init__(self, m, root, name, mode, line, view_site, shared, no_import):
+    def __init__(self, m, root, name, mode, line, view_site, shared, no_import, more=None):
         self.m, self.name, self.mode, self.beat = m, name, mode, None
         self.home = root / name
         self.home.mkdir()
@@ -2307,6 +2307,8 @@ class DeskPc:
         self.db = self.home / "kanban.sqlite3"
         self.save(shared_db_path=str(shared), history_db_path=str(root / "看板履歴.sqlite3"), sqlite_path=str(self.db), line=line, host_name=name,
                   access_db_path=str(root / "無い.sqlite3"), import_interval_sec=30, export_interval_sec=60, busy_timeout_ms=200, max_retry=0)
+        if more is not None:
+            self.save(**more)
         self.store = m.store.Store(str(self.db), host_name=name, busy_timeout_ms=200, max_retry=0)
         self.store.ensure_schema()
         self.app, self.kept, start = None, {}, m.start_app
@@ -2320,7 +2322,9 @@ class DeskPc:
         shut = lambda store, importer, exporter: self.kept.update(importer=importer, exporter=exporter)                     # noqa: E731
         with self.on(), mock.patch.multiple(start, _shutdown=shut, _leave_remote_stop=lambda: None, _watch_remote_stop=lambda *a: None, _blocked_by_remote_stop=lambda srv: False):
             args = SimpleNamespace(config=str(self.conf), shared_db="", sqlite="", line="", no_import=no_import)
-            start._serve(args, start._load_config(args), self.store, mode, line, root, srv, NoThread(), watch_idle=False)
+            cfg = start._load_config(args)
+            grant = None if more is None else m.access_control.grant_for(cfg, self.store)
+            start._serve(args, cfg, self.store, mode, line, root, srv, NoThread(), grant=grant, watch_idle=False)
 
     def save(self, **more):
         old = json.loads(self.conf.read_text(encoding="utf-8")) if self.conf.exists() else {}
@@ -2609,22 +2613,23 @@ def heard_kanban():
         logging.disable(off)
 
 
-def kanban_desk(rng, many):
+@contextlib.contextmanager
+def kanban_stage(extra=()):
+    """看板の起動から画面までを、決めた時計で、裏の仕事を立てずに動かす。"""
     kanban_parts()
     with tool_modules("kanban"):
         names = {n.split(".")[-1]: importlib.import_module(n) for n in (
-            "kanban.config", "kanban.presence", "kanban.db.store", "kanban.db.sync", "kanban.db.shared", "kanban.domain.models", "app.routes.board", "app.routes.health")}
+            "kanban.config", "kanban.presence", "kanban.db.store", "kanban.db.sync", "kanban.db.shared", "kanban.domain.models", "app.routes.board", "app.routes.health", *(f"kanban.{n}" for n in extra))}
         with mock.patch.dict(sys.modules):
-            m = SimpleNamespace(**names, web=importlib.import_module("app"), start_app=importlib.import_module("start_app"), clock=SimpleNamespace(at=None))
-            count = itertools.count(1)
+            m = SimpleNamespace(**names, web=importlib.import_module("app"), start_app=importlib.import_module("start_app"), clock=SimpleNamespace(at=None), count=itertools.count(1))
 
             class Clock(datetime):
                 @classmethod
                 def now(cls, tz=None):
                     return m.clock.at
-            uids = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"u{next(count):05d}"))
+            m.Clock = Clock
+            uids = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"u{next(m.count):05d}"))
             still = SimpleNamespace(**{**{n: getattr(threading, n) for n in ("Event", "Lock", "RLock", "local", "current_thread")}, "Thread": NoThread})
-            out = []
             with contextlib.ExitStack() as stack:
                 for module in (m.store, m.sync, m.presence, m.models):
                     stack.enter_context(mock.patch.object(module, "datetime", Clock))
@@ -2635,11 +2640,17 @@ def kanban_desk(rng, many):
                 stack.enter_context(mock.patch.dict(m.sync.PeriodicTask.__init__.__globals__, threading=still))
                 stack.enter_context(mock.patch.object(m.board.closed_day, "notice", lambda *a: ""))
                 stack.enter_context(mock.patch.object(m.health, "set_busy_check", lambda f: None))
-                for _ in range(150 if many else 6):
-                    count = itertools.count(1)
-                    m.clock.at = datetime(2026, 7, 14, 9, 5, 3)
-                    with tempfile.TemporaryDirectory(dir=WORK) as folder:
-                        out.append(desk_scene(rng, m, Path(folder).resolve(), 120 if many else 60))
+                yield m
+
+
+def kanban_desk(rng, many):
+    out = []
+    with kanban_stage() as m:
+        for _ in range(150 if many else 6):
+            m.count = itertools.count(1)
+            m.clock.at = datetime(2026, 7, 14, 9, 5, 3)
+            with tempfile.TemporaryDirectory(dir=WORK) as folder:
+                out.append(desk_scene(rng, m, Path(folder).resolve(), 120 if many else 60))
     return {"scenes": out}
 
 
@@ -2882,10 +2893,324 @@ def _master_scene(rng, m, length):
         return {"made": {n: [[sql, *map(enc, v)] for sql, *v in st] for n, st in made.items()}, "share": place["share"], "moved": len(steps) - 5, "steps": steps}
 
 
+# ==================================================================
+# 看4 看板: 設定画面(設定ファイル・管理者パスワード・権限・モード・接続先・配布設定)
+# ==================================================================
+PANEL_ROUTES = {
+    "state": ("GET", "/api/settings"), "shared_db_status": ("GET", "/api/shared-db-status"), "file_places": ("GET", "/api/file-places"), "history_db_status": ("GET", "/api/history-db-status"),
+    "access_state": ("GET", "/api/access"), "admin_state": ("GET", "/api/admin/state"), "master_frame": ("GET", "/api/master"), "master_table": ("GET", "/api/master/table"),
+    **{name: ("POST", f"/api/{path}") for name, path in {
+        "set_mistake_minutes": "stats/mistake-minutes", "table_refresh_plan": "table-refresh/plan", "table_refresh_run": "table-refresh/run", "distribution_export": "distribution/export",
+        "distribution_reapply": "distribution/reapply", "distribution_remove": "distribution/remove", "save_behavior": "behavior", "admin_unlock": "admin/unlock", "admin_lock_now": "admin/lock",
+        "verify": "admin/verify", "change_password": "admin/password", "set_mode": "mode", "set_view_site": "view-site", "set_access_db_path": "access-db-path",
+        "set_history_db_path": "history-db-path", "set_csv_dir": "csv-dir", "set_line": "line", "set_shared_db_path": "shared-db-path", "discard_failed": "sync/discard-failed",
+        "retry_failed": "sync/retry-failed", "reimport": "reimport", "fs_list": "fs/list", "master_update": "master/update", "master_insert": "master/insert", "master_delete": "master/delete"}.items()}}
+#: 試験用の合言葉。1つ目を「既定の値」とする
+PANEL_WORDS = ["kitei-1", "atarashii-2", "betsu-3"]
+PANEL_NAMES = {"settings", "config", "distribution", "fs_browse"}
+MASKS = [(re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}"), "<撹拌>"), (re.compile(r"\[(Errno|WinError) \d+\][^\"]*?'.*?'"), "<失敗>"), (re.compile(r"入れ替える前_\d{8}_\d{6}"), "入れ替える前_<時刻>"),
+         (re.compile(r"[A-Z][^()\"]*: line \d+ column \d+ \(char \d+\)"), "<形の誤り>")]
+
+
+def panel_hash(word, salt="00112233445566778899aabbccddeeff"):
+    return salt + "$" + hashlib.pbkdf2_hmac("sha256", word.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def panel_mask(text):
+    for pattern, to in MASKS:
+        text = pattern.sub(to, text)
+    return text
+
+
+def panel_plain(text, root):
+    """JSON でない字の中の場所を伏せる。"""
+    return panel_mask(text.replace(str(root), PLACE).replace(PLACE + "\\", PLACE + "/"))
+
+
+def panel_json(value, root):
+    return json.loads(panel_mask(desk_steady(value, root)))
+
+
+def panel_file(path, root):
+    """設定ファイル1つ。JSON なら中身と、書き方(字下げ2)が同じか。"""
+    if not path.exists():
+        return None
+    if path.is_dir():
+        return "フォルダ"
+    text = path.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
+    try:
+        data = json.loads(text.lstrip("\ufeff"))
+    except ValueError:
+        return {"text": panel_plain(text, root)}
+    return {"json": panel_json(data, root), "indent": text == json.dumps(data, ensure_ascii=False, indent=2)}
+
+
+def panel_bundle(rng, root, whole):
+    """置いてある配布設定(まとめたものは `tools` の中)。"""
+    at = str(root)
+    pick = {"shared_db_path": [f"{at}/看板マスタ.sqlite3", f"{at}/看板マスタ2.sqlite3", "", None], "access_db_path": [f"{at}/梱包資材マスタ.sqlite3", ""], "history_db_path": [f"{at}/看板履歴.sqlite3", ""],
+            "import_interval_sec": [45, "45", "x", True, 30], "export_interval_sec": [90, 0, 60.0], "auto_print": [True, "する", "false", "?"], "mistake_minutes": [7, 5],
+            "admin_password_hash": [panel_hash(PANEL_WORDS[2])], "line": ["HVC", "LS", ""], "csv_dir": [f"{at}/出力", ""], "log_dir": [f"{at}/記録"], "知らない": [1]}
+    settings = {key: rng.choice(of) for key, of in pick.items() if rng.random() < .55}
+    entry = {"format": rng.choice([1] * 9 + [2, "1"]), "created_at": rng.choice(["2026/07/01 08:00:00", "2026-07-10T08:00", "2026/07/20 08:00:00", "", "x"]), "created_on": rng.choice(["PC-9", ""]), "settings": settings}
+    return {"tools": rng.choice([{"kanban": entry}] * 9 + [{}, [], None])} if whole else entry
+
+
+def panel_write(rng, pc, root):
+    """ファイルを1つ、外から書き換える。`[名前, 中身]`。中身が `null` なら消す・`{"dir": true}` ならフォルダにする(読めない)。"""
+    at, name = str(root), pc.name
+    conf = f"{name}/config.json"
+    dice = rng.random()
+    full = {**pc.m.config.Config().to_dict(), "shared_db_path": f"{at}/看板マスタ.sqlite3", "line": rng.choice(["LVC", "", "HVC"])}
+    if dice < .5:
+        now = pc.conf.read_text(encoding="utf-8") if pc.conf.is_file() else "{}"
+        try:
+            now = json.loads(now)
+        except ValueError:
+            now = {}
+        now = now if isinstance(now, dict) else {}
+        odd = {"import_interval_sec": rng.choice(["60", 60.0, "x", True, -1, None, " 15 "]), "auto_print": rng.choice(["false", "する", 1, 0, "x", None]), "line": rng.choice([5, "", "  ", ["a"], "L1"]),
+               "mistake_minutes": rng.choice([3, "4.0", 2.5]), "知らない": "x", "_付記": {"a": [1]}, "csv_dir": rng.choice([f"{at}/出力", "", f"{at}/無い"]), "max_retry": 0, "busy_timeout_ms": 200}
+        return [conf, rng.choice([{"json": {**now, **{k: v for k, v in odd.items() if rng.random() < .4}}}, {"bom": True, "json": now}, {"json": full}, {"text": "{"}, {"text": "[]"}, {"dir": True}, None])]
+    if dice < .6:
+        return [f"{name}/古い/config.json", rng.choice([{"json": {"line": "HVC", "csv_dir": f"{at}/出力", "mistake_minutes": "8", "log_dir": "", "mode": "view"}}, {"text": "{"}, None])]
+    if dice < .8:
+        return ["配布設定/設定.json", rng.choice([{"json": panel_bundle(rng, root, False)}] * 5 + [{"text": "{"}, {"text": "[]"}, None])]
+    if dice < .87:
+        return ["配布設定/config.json", {"json": {**panel_bundle(rng, root, False)["settings"], "_保存日時": "2026/07/02 08:00:00", "_保存した端末": "PC-8"}}]
+    return ["一式/日報複合ツール.json", rng.choice([{"json": panel_bundle(rng, root, True)}] * 6 + [{"text": "{"}, {"json": {"tools": {"kanban": 5}}}, None])]
+
+
+def panel_put(root, name, what):
+    path = root / name
+    if path.is_dir():
+        path.rmdir()
+    if what is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if what.get("dir"):
+        path.unlink(missing_ok=True)
+        path.mkdir()
+        return
+    text = what["text"] if "text" in what else json.dumps(what["json"], ensure_ascii=False, indent=2)
+    path.write_bytes((("\ufeff" if what.get("bom") else "") + text).encode("utf-8"))
+
+
+def panel_press(rng, pc, root, seen):
+    """設定画面の要求を1つ決める。"""
+    k, at = pc.m.config, str(root)
+    shared = [f"{at}/看板マスタ.sqlite3", f"{at}/看板マスタ2.sqlite3"]
+    bad = [f"{at}/無い.sqlite3", at, f"{at}/字.sqlite3", "", "  "]
+    rights = f"{at}/梱包資材マスタ.sqlite3"
+    route = rng.choice(["state"] * 6 + ["access_state"] * 5 + ["set_view_site"] * 6 + ["set_mode"] * 4 + ["set_line"] * 4 + ["change_password"] * 4 + ["distribution_export"] * 5 + ["distribution_reapply"] * 5
+                       + ["save_behavior"] * 3 + ["set_mistake_minutes"] * 2 + ["set_shared_db_path"] * 4 + ["set_access_db_path"] * 3 + ["set_history_db_path"] * 3 + ["set_csv_dir"] * 3 + ["admin_unlock"] * 3
+                       + ["admin_lock_now"] * 2 + ["master_update"] * 4 + ["master_insert"] * 4 + ["master_delete"] * 4 + ["discard_failed"] * 2 + ["table_refresh_run"] * 2 + list(PANEL_ROUTES))
+    lines = ["LVC", "HVC", "LS", "NS1", "コイル", "", "無い", None, 5, " AIM "]
+    args, body = {}, {}
+    if PANEL_ROUTES[route][0] == "POST":
+        body["password"] = rng.choice([seen["word"]] * 12 + PANEL_WORDS + [None, 5])
+        if rng.random() < .35:
+            del body["password"]
+    if route == "set_mistake_minutes":
+        body["minutes"] = rng.choice([3, "10", " 0 ", "x", -1, 1441, None, "５", 2.5])
+    elif route == "save_behavior":
+        body["values"] = rng.choice([{"import_interval_sec": rng.choice([30, "45", "", "x", 90000]), "export_interval_sec": rng.choice([60, " 90 ", 0, None]), "auto_print": rng.choice([True, False, "x", 0])}] * 8 + [None, {}])
+    elif route in ("table_refresh_plan", "table_refresh_run"):
+        body["path"] = rng.choice([f"{at}/新しい.sqlite3"] * 5 + [*bad, shared[0]])
+        if route.endswith("run"):
+            body["tables"] = rng.choice([["看板_LVC"], ["看板_LVC", "看板_HVC"], ["無い"], [], None, "x"])
+            if rng.random() < .3:
+                body["plan"] = {"source": rng.choice([body["path"], "違う"])}
+    elif route == "distribution_export":
+        keys = [key for key, _label, _on in pc.m.distribution.ITEMS]
+        body["items"] = rng.choice([[key for key in keys if key == "admin_password_hash" or rng.random() < .6]] * 6 + [[], None, ["知らない"], ["log_dir"], [5]])
+    elif route == "change_password":
+        new = rng.choice(PANEL_WORDS + ["", " "])
+        body.update(current_password=rng.choice([seen["word"]] * 6 + [PANEL_WORDS[1], ""]), new_password=new, new_password_confirm=rng.choice([new] * 7 + ["違う"]))
+    elif route == "set_mode":
+        body["mode"] = rng.choice(["site", "warehouse", "view", "view", "x", None, " site "])
+    elif route == "set_view_site":
+        body.update(rng.choice([{"line": rng.choice(lines)}] * 5 + [{"on": rng.choice([True, False, "1", "TRUE", "x", None])}] * 2))
+    elif route == "set_line":
+        body["line"] = rng.choice(lines)
+    elif route == "set_shared_db_path":
+        body["path"] = rng.choice(shared * 4 + [f"{at}/看板マスタ.SQLITE3", rights, *bad])
+    elif route == "set_access_db_path":
+        body["path"] = rng.choice([rights] * 4 + ["", shared[0], f"{at}/空.sqlite3", *bad])
+    elif route == "set_history_db_path":
+        body["path"] = rng.choice([f"{at}/看板履歴.sqlite3", f"{at}/看板履歴2.sqlite3", "", shared[0], rights, f"{at}/無い/x.sqlite3", at])
+    elif route == "set_csv_dir":
+        body["path"] = rng.choice([f"{at}/出力", "", f"{at}/無い", f"{at}/字.sqlite3"])
+    elif route == "fs_list":
+        body["path"] = rng.choice([at, f"{at}/配布設定", f"{at}/並び", f"{at}/並び/", shared[0], "", f"{at}/無い", None, f" {at}/並び "])
+    elif route.startswith("master_"):
+        access = rng.random() < .35
+        table = "アクセス権限" if access else rng.choice(["看板_LVC"] * 3 + ["看板_HVC", "無い表", ""])
+        body.update(table=table, **({"db": "access"} if access else {}))
+        rows = panel_rows(root / ("梱包資材マスタ.sqlite3" if access else "看板マスタ.sqlite3"), table)
+        row = rng.choice(rows) if rows else {"__行": 1}
+        if route == "master_table":
+            args, body = {**body, "page": rng.choice(["0", "1", "x", ""]), "sort": rng.choice(["", "管理番号"]), "dir": rng.choice(["asc", "desc"])}, {}
+        elif route == "master_frame":
+            body = {}
+        elif route == "master_insert":
+            body["values"] = rng.choice([{"ログインID": rng.choice(["User1", ""]), "PC名": rng.choice([pc.name, ""]), "権限": rng.choice(RIGHT_WORDS), "有効": "1"} if access
+                                         else {"管理番号": str(rng.randint(1, 30)), "資材": rng.choice(["紙", ""]), "サイズ": "大"}] * 8 + [None, []])
+        else:
+            body["row_key"] = rng.choice([row["__行"]] * 9 + [99, None])
+            if rng.random() < .6:
+                body["key"] = row.get("管理番号")
+            if route == "master_update":
+                column = rng.choice(["権限", "権限", "有効", "備考"] if access else ["資材", "サイズ", "常設品", ""])
+                body.update(column=column, value=rng.choice(RIGHT_WORDS if column == "権限" else ["1", "0", "紙", "木", "", None]))
+    if PANEL_ROUTES[route][0] == "GET":
+        body = None
+    elif rng.random() < .02:
+        body = rng.choice([[], {}, None])
+    return route, args, body
+
+
+def panel_rows(path, table):
+    if not path.is_file() or not table:
+        return []
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in db.execute(f"SELECT rowid AS [__行], * FROM [{table}]")]
+        except sqlite3.Error:
+            return []
+
+
+def panel_hush(got):
+    """版・時計・大きさで変わる値を、形だけにする。"""
+    if not isinstance(got, dict):
+        return got
+    got = dict(got)
+    for key in ("admin_unlock_remaining_sec", "shared_db_size", "started_at", "written_at"):
+        if key in got:
+            got[key] = bool(got[key])
+    if "shared_db_copies" in got:                           # 写した回数は、目安
+        got["shared_db_copies"] = None
+    if "roots" in got:                                      # この PC のドライブ・ホーム
+        got["roots"] = bool(got["roots"])
+    (got.get("error") or {}).pop("ref", None)
+    if isinstance(got.get("plan"), dict):
+        got["plan"] = {**got["plan"], "source_facts": None, "dest_facts": None}
+    return got
+
+
+def panel_scene(rng, m, root, length):
+    clock, shared, other, past = m.clock, root / "看板マスタ.sqlite3", root / "看板マスタ2.sqlite3", root / "看板履歴.sqlite3"
+    rights, fresh = root / "梱包資材マスタ.sqlite3", root / "新しい.sqlite3"
+    made = {shared.name: desk_shared(rng, m.config), other.name: desk_shared(rng, m.config), rights.name: master_rights(rng, m.access_control, rng.randint(1, 7)), fresh.name: desk_shared(rng, m.config), "空.sqlite3": [["CREATE TABLE [ほか] ([a])"]]}
+    made[fresh.name] = [st for st in made[fresh.name] if "看板_" in st[0]]
+    for name, statements in made.items():
+        make_db(root / name, statements)
+    (root / "字.sqlite3").write_bytes("名前だけ変えたファイル".encode() * 100)
+    for name in ("並び/b", "並び/A", "並び/深い/所"):
+        (root / name).mkdir(parents=True)
+    for name in ("並び/x.sqlite3", "並び/Y.DB", "並び/z.txt", "並び/古い.accdb"):
+        (root / name).write_bytes(b"1")
+    (root / "出力").mkdir()
+    name, steps = "PC-1", []
+    mode, line, view = rng.choice([("site", "LVC", False), ("site", "", False), ("warehouse", "", False), ("view", "", False), ("view", "", False), ("view", "LVC", True)])
+    env = {"KANBAN_CONFIG": root / name / "config.json", "KANBAN_LOCAL_DIR": root / name / "手元", "KANBAN_SETTINGS_DIR": root / name / "古い", "KANBAN_DISTRIBUTION_DIR": root / "配布設定", "ALLTOOLS_DISTRIBUTION_DIR": root / "一式",
+           "KANBAN_LOGIN_ID": "User1", "KANBAN_PC_NAME": "PC-1"}
+    sqls = [f"SELECT * FROM {t} ORDER BY rowid" for t in DESK_TABLES]
+    sha = lambda text: text if os.environ.get("GOLDEN_FULL") else hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]    # noqa: E731
+    seen = {"word": PANEL_WORDS[0]}
+    with mock.patch.dict(os.environ, {key: str(v) for key, v in env.items()}):
+        m.admin_lock.reset()
+        more = {"access_db_path": rng.choice([str(rights), "", str(rights)]), "line": line, "host_name": name}
+        pc = DeskPc(m, root, name, mode, line, view, shared, False, more)
+        pc.app.config["CONFIG_PATH"] = ""
+        first = json.loads(desk_steady(json.loads(pc.conf.read_text(encoding="utf-8")), root))
+        grant = pc.app.config["ACCESS_GRANT"]
+        facts = {**panel_json(m.desk.facts(pc.app.config), root), "started_at": 1.5, "admin_hash": m.config.DEFAULT_ADMIN_PASSWORD_HASH}
+        rights_at = panel_json(grant.path, root)
+        given = {"path": f"{PLACE}/{name}/kanban.sqlite3", "host": name, "pc": f"{name}-本体", "mode": mode, "line": line, "view_site": view, "shared": f"{PLACE}/{shared.name}", "history": f"{PLACE}/{past.name}",
+                 "busy_ms": 200, "max_retry": 0, "import_every": 30, "export_every": 60, "still": True}
+        said_so = [["store", {"name": "set_meta", "args": ["device_view_site", "1"]}]] if view else []
+        opening = [["open", given], *said_so, ["facts", facts],
+                   *([["panel", {"do": "table", "path": rights_at, "access": True}]] if mode != "view" or view else []), ["begin", {"import_now": True}], ["presence", {"name": m.presence.registered_line(mode, line, view)}]]
+
+        def record(ask, got, logs):
+            logs = [[n, lv, t.partition("\n")[0]] for n, lv, t in logs if n in PANEL_LOGS and lv != "DEBUG" and not t.startswith("起動時の取り込み: ")]
+            local = dump_db(pc.db, sqls)
+            for row in local[0]:
+                if row[0] == "last_import_problem":
+                    row[1] = panel_plain(row[1], root)[:60]
+            files = {n: panel_file(root / n, root) for n in [f"{name}/config.json", "配布設定/設定.json", "配布設定/はじめに読む.txt", "配布設定/config.json"]}
+            kept = sorted({re.sub(r"\d{14}", "<時刻>", p.name) for p in pc.home.iterdir() if p.name.startswith("config.json.")})   # 同じ秒のものは重なる
+            full = lambda v: panel_mask(desk_steady(v, root))                                                     # noqa: E731
+            steps.append([f"{clock.at:%Y-%m-%dT%H:%M:%S}", ask, got, panel_json(logs, root), [pc.app.config["LINE"] or "", bool(pc.app.config["VIEW_SITE"])], files, kept, sha(full(local)),
+                          sha(full([desk_tables(p) for p in (shared, other, past, rights, root / "看板履歴2.sqlite3")]))])
+
+        record(["opening", opening], None, [])
+        hidden = None
+        for _ in range(length):
+            clock.at += timedelta(seconds=rng.choice([1, 5, 60]))
+            dice = rng.random()
+            with pc.on(), heard_kanban() as logs:
+                if dice < .8:
+                    route, args, body = panel_press(rng, pc, root, seen)
+                    steady = panel_json({"route": route, "args": args, "body": body}, root) if body is None or "plan" not in body else json.loads(desk_steady({"route": route, "args": args, "body": body}, root))
+                    status, got = pc.call(*PANEL_ROUTES[route], args, body)
+                    got = {"err": 500} if status == 500 and (got.get("error") or {}).get("code") not in ("failed", "verify_failed", "not_writable") else {"status": status, "body": panel_json(panel_hush(got), root)}
+                    if route == "fs_list" and got["body"].get("parent") and not got["body"]["parent"].startswith(PLACE):
+                        got["body"]["parent"] = "<上>"
+                    if route == "change_password" and got.get("status") == 200:
+                        seen["word"] = body["new_password"]
+                    ask = ["settings", {**steady, "at": " ".join(PANEL_ROUTES[route])}]
+                elif dice < .88:
+                    what = panel_write(rng, pc, root)
+                    panel_put(root, *what)
+                    ask, got = ["write", json.loads(desk_steady(what, root))], None
+                elif dice < .93:
+                    route, args, body = desk_press(rng, pc, m.config)
+                    if route == "page":
+                        continue
+                    pc.call(*ROUTES[route], args, body)
+                    ask, got = ["board", {"route": route, "args": args, "body": body}], None
+                elif dice < .96:
+                    pc.kept["exporter"].run_once()
+                    ask, got = ["send", {}], None
+                else:
+                    if hidden:
+                        hidden.rename(shared)
+                        hidden = None
+                    else:
+                        hidden = shared.rename(root / "よけた")
+                    ask, got = ["hide", bool(hidden)], None
+            record(ask, got, logs)
+    return {"made": {n: [[st[0], *map(enc, st[1:])] for st in x] for n, x in made.items()}, "first": first, "steps": steps}
+
+
+PANEL_LOGS = {"kanban.app.routes.settings", "kanban.config", "kanban.distribution", "kanban", "kanban.fs_browse", "kanban.launcher", "kanban.app"}
+
+
+def kanban_panel(rng, many):
+    with kanban_stage(extra=("admin_lock", "access_control", "distribution", "desk", "app_config")) as m, mock.patch.object(m.distribution, "datetime", m.Clock), mock.patch.object(m.access_control, "datetime", m.Clock), \
+            mock.patch.object(m.distribution.socket, "gethostname", lambda: "この端末"), mock.patch.object(m.app_config, "version", lambda: "9.9.9"), mock.patch.object(m.app_config, "CONFIG_PATH", Path("アプリ設定")), \
+            mock.patch.object(m.config, "DEFAULT_ADMIN_PASSWORD_HASH", panel_hash(PANEL_WORDS[0])), mock.patch.object(m.config.time, "sleep", lambda s: None):
+        out = []
+        for _ in range(100 if many else 8):
+            m.count = itertools.count(1)
+            m.clock.at = datetime(2026, 7, 14, 9, 5, 3)
+            salts = itertools.count(1)
+            with tempfile.TemporaryDirectory(dir=WORK) as folder, mock.patch.object(m.config.os, "urandom", lambda n, salts=salts: next(salts).to_bytes(n, "big")):
+                out.append(panel_scene(rng, m, Path(folder).resolve(), 90 if many else 45))
+        inside = str(m.config.Config().resolved_shared_db_path())
+        inside = json.dumps(inside[:inside.index("AIM")], ensure_ascii=False)[1:-1]
+        out = json.loads(json.dumps(out, ensure_ascii=False).replace(inside, r"\\\\共有\\部署\\"))          # 社内の共有の場所は、見本に写さない
+        return {"scenes": out}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel}
 
 
 def text_of(data) -> str:

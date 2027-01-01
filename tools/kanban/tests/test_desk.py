@@ -110,45 +110,66 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(follower.receive("/api/inner/x", "aikotoba", {}), 404)
 
 
-class PanelTests(unittest.TestCase):
-    """マスタ管理・アクセス権限の表・表の入れ替えは、受け渡したあと、ぜんぶ exe に頼む。"""
+class SettingsTests(unittest.TestCase):
+    """設定画面の仕事は、受け渡したあと、管理者パスワードの確かめからぜんぶ exe に頼む。"""
 
-    def test_共有DBに書くのはexeだけ(self) -> None:
+    def setUp(self) -> None:
         from app import create_app
         from kanban import config
-        from kanban.db.shared import SharedDb
 
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        store = Store(str(Path(folder.name) / "kanban.sqlite3"), host_name="PC-1")
+        self.folder = Path(folder.name)
+        store = Store(str(self.folder / "kanban.sqlite3"), host_name="PC-1")
         store.ensure_schema()
         self.addCleanup(store.close)
-        asked: list = []
-        edit = {"ok": True, "message": "した", "reason": "", "key": ""}
-        plan = {"source": "a", "tables": []}
-        answers = {"frame": {}, "entry": {"name": "表"}, "open": {"table": "看板_LVC"}, "table": [True, ""], "plan": plan, "update": edit, "insert": edit, "delete": edit,
-                   "refresh": {"ok": True, "message": "", "reason": "", "refreshed": [], "notes": [], "backup": "", "written": "", "written_at": "", "verified": ""}}
+        self.asked: list = []
+        self.answer = {"status": 200, "body": {"ok": True}, "scene": {"line": "LVC", "view_site": False, "shared": "x"}}
 
         class Exe(desk.Desk):
-            def order(self, what, **given):
-                asked.append((given.get("do", what), given))
-                return answers.get(given.get("do"), 0)
+            def order(me, what, **given):
+                self.asked.append((what, given))
+                return self.answer
 
-        with mock.patch.dict(os.environ, {config.ADMIN_PASSWORD_ENV: "shiken-yo"}):
-            app = create_app(config.MODE_SITE, token="t", port=8741, store=store, line="LVC")
-            app.config.update(CONFIG_PATH=str(Path(folder.name) / "config.json"), DESK=Exe(lambda: ("LVC", False)))
-            client, head = app.test_client(), {"X-Tool-Token": "t"}
-            row = {"table": "看板_LVC", "row_key": 1, "column": "資材", "value": "x", "values": {}, "path": "a", "tables": ["看板_LVC"], "password": "shiken-yo"}
-            with mock.patch.object(SharedDb, "execute", side_effect=AssertionError("Python が書いた")), mock.patch.object(SharedDb, "table_names", side_effect=AssertionError("Python が読んだ")):
-                for path in ("/api/master", "/api/master/table?table=看板_LVC"):
-                    self.assertEqual(client.get(path, headers=head).status_code, 200, path)
-                for path in ("/api/master/update", "/api/master/insert", "/api/master/delete", "/api/table-refresh/plan", "/api/table-refresh/run"):
-                    before = len(asked)
-                    self.assertEqual(client.post(path, headers=head, json={**row, "password": "ちがう"}).status_code, 401, path)
-                    self.assertEqual(len(asked), before, "パスワードが違えば、exe にも頼まない")
-                    self.assertEqual(client.post(path, headers=head, json=row).status_code, 200, path)
-        self.assertEqual([do for do, _ in asked], ["frame", "entry", "open", "update", "insert", "delete", "plan", "refresh", "plan"])
-        self.assertNotIn("key", asked[3][1], "画面が送らなかった番号は、空にせず、無いまま渡す")
+        self.app = create_app(config.MODE_WAREHOUSE_VIEW, token="t", port=8741, store=store, line="LVC")
+        self.app.config.update(CONFIG_PATH=str(self.folder / "config.json"), DESK=Exe(lambda: ("LVC", False)))
+        self.client, self.head = self.app.test_client(), {"X-Tool-Token": "t"}
+
+    def test_Pythonは読みも書きもしない(self) -> None:
+        from app.routes import settings
+        from kanban import admin_lock, config, distribution
+        from kanban.db.shared import SharedDb
+
+        here = {"settings." + name for name in settings._HERE}
+        refuse = lambda what: mock.Mock(side_effect=AssertionError(f"Python が{what}"))    # noqa: E731
+        with mock.patch.object(SharedDb, "execute", refuse("共有に書いた")), mock.patch.object(SharedDb, "select", refuse("共有を読んだ")), mock.patch.object(config, "save_config", refuse("設定を書いた")), \
+                mock.patch.object(config, "load_config", refuse("設定を読んだ")), mock.patch.object(distribution, "export", refuse("配布設定を書いた")), mock.patch.object(admin_lock, "get", refuse("鍵を見た")):
+            n = 0
+            for rule in self.app.url_map.iter_rules():
+                if not rule.endpoint.startswith("settings.") or rule.endpoint in here:
+                    continue
+                for method in rule.methods & {"GET", "POST"}:
+                    self.asked.clear()
+                    got = self.client.open(rule.rule + "?a=1", method=method, headers=self.head, json={"b": 2} if method == "POST" else None)
+                    self.assertEqual((got.status_code, got.get_json()), (200, {"ok": True}), rule.rule)
+                    (what, given), = self.asked
+                    self.assertEqual((what, given["route"], given["args"], given["body"], given["at"]),
+                                     ("settings", rule.endpoint.partition(".")[2], {"a": "1"}, {"b": 2} if method == "POST" else None, f"{method} {rule.rule}"))
+                    n += 1
+        self.assertGreater(n, 30)
+
+    def test_断りはそのまま_担当ラインは写す(self) -> None:
+        self.answer = {"status": 403, "body": {"error": {"code": "x"}}, "scene": {"line": "LS", "view_site": True, "shared": "x"}}
+        got = self.client.post("/api/view-site", headers=self.head, json={"line": "LS"})
+        self.assertEqual((got.status_code, got.get_json()["error"]["code"]), (403, "x"))
+        self.assertEqual((self.app.config["LINE"], self.app.config["VIEW_SITE"]), ("LS", True))
+
+    def test_Pythonに残る仕事も_鍵はexeに聞く(self) -> None:
+        self.answer = {"status": 401, "body": {"error": {"code": "locked"}}, "scene": {"line": "LVC", "view_site": False, "shared": "x"}}
+        for path in ("/api/distribution/build", "/api/table-refresh/upload?name=a.sqlite3&size=1", "/api/log-dir"):
+            self.asked.clear()
+            self.assertEqual(self.client.post(path, headers=self.head, json={"path": ""}).status_code, 401, path)
+            self.assertEqual([given["route"] for _, given in self.asked], ["set_log_dir" if "log-dir" in path else "check"], path)
 
 
 if __name__ == "__main__":

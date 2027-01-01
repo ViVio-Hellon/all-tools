@@ -729,9 +729,6 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
             f"ログを確認してください: {applog.log_path()}"
         )
 
-    # 盤と共有DB を exe(Rust)に渡したときの頼み口(渡していなければ None)
-    remote = getattr(store, "desk", None)
-
     # --- 本体を差し込む ------------------------------------------------
     def _manual_refresh():
         """画面の「更新」・マスタの修正・担当ラインの変更から呼ばれる。今すぐ取り込む。
@@ -758,13 +755,6 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         (スレッドを作り直さない)。
         """
         from kanban.db.shared import SharedDb
-
-        if remote is not None and importer is not None:
-            # 前の接続先へ送り切る・名乗りを移す・表を用意する・取り込むまで、exe がする
-            fresh = SharedDb(new_path, busy_timeout_ms=cfg.busy_timeout_ms, max_retry=cfg.max_retry)
-            importer.gateway = exporter.gateway = srv.app.config["GATEWAY"] = fresh
-            return remote.imported("reconnect", shared=new_path,
-                                   history=_load_config(args).resolved_history_db_path())
 
         # **変える前に、前の接続先宛ての未送信を前の接続先へ送っておく。** 変えたあとは
         # 新しい接続先へは送らない(:meth:`kanban.db.store.Store.adopt_source`。送れずに
@@ -801,16 +791,12 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         fresh = HistoryDb(path, busy_timeout_ms=cfg.busy_timeout_ms, max_retry=cfg.max_retry)
         if exporter is not None:
             exporter.history_gateway = fresh
-        if remote is not None:
-            return fresh
         log.info("看板履歴の置き場所: %s", path)
         return fresh
 
     def _change_history(path: str):
         history = _set_history(path)
-        if remote is not None:
-            remote.order("history", history=path)
-        elif gateway is not None:
+        if gateway is not None:
             _prepare_history(gateway, mode, history)
         return history
 
@@ -851,15 +837,6 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         """
         app = srv.app
         current = app.config.get("GATEWAY") or gateway
-        if remote is not None:
-            # 書き戻し・記録の表・名乗り・取り込みは exe
-            remote.order("view_site", line=app.config.get("LINE") or "", view_site=on)
-            if on:
-                _prepare_access(cfg, config.MODE_SITE, remote)
-            remote.order("presence", name=presence.registered_line(mode, app.config.get("LINE") or "", on))
-            if importer is not None:
-                _manual_refresh()
-            return
         if on:
             if exporter is not None:
                 exporter.start()
@@ -1119,6 +1096,9 @@ def _give_to_exe(args, cfg, store, mode: str, line: str, srv, view_site: bool, g
                       max_retry=cfg.max_retry, import_every=cfg.import_interval_sec,
                       export_every=cfg.export_interval_sec):
         return None
+    # ここから、設定ファイル・配布設定・端末の選択に書くのも、管理者パスワードの鍵を持つのも exe
+    # (取り込みより先。取り込めないときも、設定画面で接続先を直せるように)
+    desk.order("facts", **remote.facts({"CONFIG_PATH": args.config or "", "STARTED_AT": time.time()}))
     presence.use(lambda name, moved: desk.order("presence", name=name, moved=moved))
     now = bool(cfg.import_on_startup and not args.no_import)
     if now:

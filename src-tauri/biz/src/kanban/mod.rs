@@ -2,8 +2,10 @@
 
 pub mod access;
 pub mod board;
+pub mod browse;
 pub mod closed_day;
 pub mod comments;
+pub mod conf;
 pub mod desk;
 pub mod events;
 pub mod keys;
@@ -15,7 +17,9 @@ pub mod panel;
 pub mod presence;
 pub mod refresh;
 pub mod report;
+pub mod settings;
 pub mod shared;
+pub mod site;
 pub mod state;
 pub mod stats;
 pub mod store;

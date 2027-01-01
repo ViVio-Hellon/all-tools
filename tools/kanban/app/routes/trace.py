@@ -207,9 +207,13 @@ def set_log_dir():
     その場で書き先を切り替える(開き直さなくてよい)。共有フォルダを指せば、全端末の記録を
     1 か所で見られる(記録のファイルは PC ごとに分かれる)。
     """
-    from .settings import _check_admin
+    from .settings import _check_admin, ask_exe
 
     body = request.get_json(silent=True) or {}
+    desk = current_app.config.get("DESK")
+    if desk is not None:            # 設定ファイルに書くのは exe。書き先の切り替えは、記録を書いているここ
+        status, answer = ask_exe(desk, "set_log_dir", {}, body)
+        return (jsonify(answer), status) if status != 200 else _switch_log_dir(answer["before"], answer["path"])
     path = str(body.get("path", "")).strip()
     ok, problem = _check_admin(body)
     if not ok:
@@ -231,6 +235,12 @@ def set_log_dir():
         config.save_config(cfg)
     except OSError as exc:
         return jsonify(_err("not_writable", f"設定を書けませんでした: {exc}")), 500
+    return _switch_log_dir(before, path)
+
+
+def _switch_log_dir(before: str, path: str):
+    """書いた設定のとおりに、記録の書き先を切り替える。"""
+    cfg = _cfg()
     target = cfg.resolved_log_dir()
     written = applog.reinitialize(target)
     log.info("記録の置き場所を変えました: %s → %s", before, target)

@@ -36,8 +36,13 @@ class Desk:
         done = self.order("board", route=route, args=args, body=body)
         return done["status"], done["body"]
 
+    def settings(self, route: str, args: dict, body: Any, at: str) -> tuple[int, dict, dict]:
+        """設定画面の要求(``app/routes/settings.py``)の、答えの番号・中身と、いまの担当ライン・併用。"""
+        done = self.order("settings", route=route, args=args, body=body, at=at)
+        return done["status"], done["body"], done["scene"]
+
     def panel(self, do: str, path: str, **given: Any) -> Any:
-        """マスタ管理・アクセス権限の表・表の入れ替え(``app/routes/settings.py``)。``path`` は、見る・直すファイル。"""
+        """起動したときに、アクセス権限の表を用意する。``path`` は、そのファイル。"""
         from . import access_control
 
         me = access_control.current_identity()
@@ -46,12 +51,30 @@ class Desk:
     def imported(self, what: str, **given: Any) -> ImportResult:
         return _import_result(self.order(what, **given))
 
-    def copies(self) -> int:
-        """共有DB を手元へ写した回数(設定 → 状態)。"""
-        try:
-            return int(self.order("copies"))
-        except follower.ExeFailed:
-            return 0
+
+def facts(conf: Any) -> dict:
+    """設定画面の答えに要る、この PC の事情(置き場所・版・名前・既定の値)。``conf`` は ``app.config``。"""
+    import os
+    import socket
+
+    from . import access_control, config, distribution
+
+    me, whole = access_control.current_identity(), distribution.integrated_path()
+    return {
+        "config": str(conf.get("CONFIG_PATH") or ""), "settings": str(config.settings_path()),
+        "legacy": str(config.legacy_app_settings_path()), "builtin": config.Config().to_dict(),
+        "shared": config.Config().resolved_shared_db_path(),
+        "admin_env": os.environ.get(config.ADMIN_PASSWORD_ENV, ""), "admin_hash": config.DEFAULT_ADMIN_PASSWORD_HASH,
+        "dist": str(distribution.directory()), "dist_whole": str(whole) if whole else None,
+        "local": str(app_config.local_root()), "login": me.login_id, "pc": me.pc_name, "host": socket.gethostname(),
+        "started_at": conf.get("STARTED_AT", 0),
+        "app": {
+            "app_id": app_config.app_id(), "version": app_config.version(), "version_label": app_config.version_label(),
+            "version_problem": app_config.version_problem(), "path": str(app_config.CONFIG_PATH),
+            "error": app_config.load_error(), "level": app_config.monitor_level(),
+            "ports": {mode: app_config.port(mode) for mode in config.ALL_MODES},
+        },
+    }
 
 
 def _import_result(got: dict) -> ImportResult:

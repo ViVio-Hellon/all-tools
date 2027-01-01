@@ -61,7 +61,7 @@ fn comma(n: usize) -> String {
 fn some_of(names: &[String], n: usize) -> String {
     names[..names.len().min(n)].join("、") + if names.len() > n { " …" } else { "" }
 }
-fn file_time(at: SystemTime) -> String {
+pub(super) fn file_time(at: SystemTime) -> String {
     DateTime::<Local>::from(at).format("%Y/%m/%d %H:%M:%S").to_string()
 }
 

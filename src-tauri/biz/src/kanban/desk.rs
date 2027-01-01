@@ -15,6 +15,7 @@ use super::board::{item_json, Ask};
 use super::lines::warehouse_codes;
 use super::panel;
 use super::presence::{Beat, CLOSED, OPEN};
+use super::settings::{self, Office};
 use super::shared::SharedDb;
 use super::store::{source_key, Source, Store};
 use super::sync::{self, Exported, Imported};
@@ -78,6 +79,10 @@ pub struct Desk {
     sync: Mutex<()>,
     /// 表を用意し終えた場所(コメント・看板履歴)
     ready: Mutex<(String, String)>,
+    /// 起動したときの接続先
+    first: Arc<SharedDb>,
+    /// 設定画面の受け持ち。渡されたあとは、担当ラインと併用もここが持つ
+    office: Mutex<Option<Arc<Office>>>,
     last_import: Mutex<Option<Imported>>,
     last_export: Mutex<Option<Exported>>,
     last_run: Mutex<Option<Instant>>,
@@ -102,10 +107,11 @@ impl Desk {
         let ms = |key: &str| Duration::from_millis(given[key].as_u64().unwrap_or(8000));
         let retry = given["max_retry"].as_u64().unwrap_or(3) as u32;
         let store = Store::open(&text(given, "path"), &text(given, "host"), ms("busy_ms"), retry, source)?;
-        let db = |key: &str| Mutex::new(Arc::new(SharedDb { path: text(given, key), cache: Path::new(&text(given, "cache")).into(), busy: ms("busy_ms"), max_retry: retry, copies: Default::default() }));
+        let db = |key: &str| Arc::new(SharedDb { path: text(given, key), cache: Path::new(&text(given, "cache")).into(), busy: ms("busy_ms"), max_retry: retry, copies: Default::default() });
+        let first = db("shared");
         Ok(Arc::new(Self {
             store, mode: text(given, "mode"), pc: text(given, "pc"), still: given["still"] == true, import_every: given["import_every"].as_u64().unwrap_or(0), export_every: given["export_every"].as_u64().unwrap_or(0),
-            shared: db("shared"), history: db("history"), scene: Mutex::new((text(given, "line"), given["view_site"] == true)), sync: Mutex::default(), ready: Mutex::default(),
+            shared: Mutex::new(first.clone()), first, history: Mutex::new(db("history")), scene: Mutex::new((text(given, "line"), given["view_site"] == true)), sync: Mutex::default(), ready: Mutex::default(), office: Mutex::default(),
             last_import: Mutex::default(), last_export: Mutex::default(), last_run: Mutex::default(), beat: Mutex::default(), import_bell: Bell::default(), export_bell: Bell::default(),
             stop: Bell::default(), closing: Mutex::default(), sink: log::here(), exporting: AtomicBool::new(false), hands: Mutex::default(),
         }))
@@ -120,6 +126,9 @@ impl Desk {
     pub fn scene(&self) -> (String, bool) {
         lock(&self.scene).clone()
     }
+    pub(super) fn set_scene(&self, line: &str, view_site: bool) {
+        *lock(&self.scene) = (line.into(), view_site);
+    }
     /// 送る物ができた。待たずに送る
     pub fn changed(&self) {
         self.export_bell.ring();
@@ -128,12 +137,18 @@ impl Desk {
     // ---------------------------------------------------------------- 頼まれた仕事
     /// Python からの頼み。`given` の `line` `view_site` は、いまの設定
     pub fn ask(self: &Arc<Self>, what: &str, given: &J) -> Result<J, String> {
-        if let Some(line) = given["line"].as_str() {
-            *lock(&self.scene) = (line.into(), given["view_site"] == true);
+        let office = lock(&self.office).clone();
+        if let Some(line) = given["line"].as_str().filter(|_| office.is_none()) {
+            self.set_scene(line, given["view_site"] == true);
         }
         match what {
             "board" => Ask::new(self, given).answer(given["route"].as_str().unwrap_or("")),
             "panel" => panel::ask(given["do"].as_str().unwrap_or(""), given, &self.shared(), |line, number| Ok(self.store.has_unsent(line, number)?)),
+            "facts" => {
+                *lock(&self.office) = Some(Arc::new(Office::new(given, self)));
+                Ok(J::Null)
+            }
+            "settings" => settings::answer(self, office.as_deref().ok_or("設定画面の用意がまだです")?, given),
             "store" => self.store_work(given["name"].as_str().unwrap_or(""), &given["args"]),
             "begin" => self.begin(given["import_now"] == true).map(|()| J::Null),
             "refresh" => Ok(self.refresh().json()),
@@ -145,14 +160,12 @@ impl Desk {
             }
             "reconnect" => Ok(self.reconnect(&text(given, "shared"), &text(given, "history")).json()),
             "history" => {
-                self.set_history(&text(given, "history"));
-                self.prepare_records(&self.mode);
+                self.change_history(&text(given, "history"));
                 Ok(J::Null)
             }
             "view_site" => {
                 if given["view_site"] == true {
-                    self.start_export();
-                    self.prepare_records(SITE);
+                    self.help_site();
                 }
                 Ok(J::Null)
             }
@@ -162,7 +175,6 @@ impl Desk {
                 Ok(J::Null)
             }
             "writing" => Ok(matches!(self.sync.try_lock(), Err(TryLockError::WouldBlock)).into()),
-            "copies" => Ok(self.shared().copies.load(Ordering::Relaxed).into()),
             "last" => {
                 let import = lock(&self.last_import).as_ref().map_or(J::Null, Imported::json);
                 Ok(json!({"import": import, "export": lock(&self.last_export).as_ref().map(exported)}))
@@ -206,7 +218,7 @@ impl Desk {
             *lock(&self.last_import) = Some(done);
             log::info(START, "起動時の取り込み: sqlite");
         }
-        self.prepare_records(if view_site { SITE } else { &self.mode });
+        self.prepare_records(if view_site { SITE } else { &self.mode }, &self.shared());
         if self.mode != VIEW || view_site || self.store.unsent().is_ok_and(|u| u.to_shared() || u.to_history()) {
             self.start_export();
         }
@@ -275,18 +287,18 @@ impl Desk {
         self.export_once();
     }
 
-    fn prepare_records(&self, mode: &str) {
+    fn prepare_records(&self, mode: &str, shared: &SharedDb) {
         if mode == VIEW {
             return;
         }
-        let (shared, history) = (self.shared(), self.history());
-        for done in [sync::ensure_history(&history), sync::ensure_comments(&shared)] {
+        let history = self.history();
+        for done in [sync::ensure_history(&history), sync::ensure_comments(shared)] {
             if let Err(why) = done {
                 log::warn(START, &why);
             }
         }
         if history.exists() {
-            if let Err(why) = sync::copy_history(&shared, &history) {
+            if let Err(why) = sync::copy_history(shared, &history) {
                 log::error(START, &format!("看板マスタの看板履歴を看板履歴.sqlite3 へ写せませんでした\n{why}"));
             }
         }
@@ -298,8 +310,20 @@ impl Desk {
         log::info(START, &format!("看板履歴の置き場所: {path}"));
     }
 
+    /// 看板履歴の送り先を変える
+    pub(super) fn change_history(&self, path: &str) {
+        self.set_history(path);
+        // 用意するのは、**起動したときの**接続先(いまの Python のまま。台帳に「疑い」として書いた)
+        self.prepare_records(&self.mode, &self.first);
+    }
+    /// 倉庫参照で、現場の操作も受けはじめる(書き戻しを回し、記録の表を用意する)
+    pub(super) fn help_site(self: &Arc<Self>) {
+        self.start_export();
+        self.prepare_records(SITE, &self.shared());
+    }
+
     /// 接続先を変える。送っていないものは、前の接続先へ送ってから
-    fn reconnect(&self, path: &str, history: &str) -> Imported {
+    pub(super) fn reconnect(&self, path: &str, history: &str) -> Imported {
         let old = self.shared();
         if source_key(&old.path) != source_key(path) && self.store.unsent().is_ok_and(|u| u.to_shared()) {
             self.export_once();
@@ -307,12 +331,12 @@ impl Desk {
         *lock(&self.shared) = Arc::new(SharedDb { path: path.into(), copies: Default::default(), ..(*old).clone() });
         log::info(START, &format!("接続先を差し替えました: {path}"));
         self.set_history(history);
-        self.prepare_records(&self.mode);
+        self.prepare_records(&self.mode, &self.shared());
         self.import_once()
     }
 
     /// 名乗る名前を決める・変える。空なら名乗らない
-    fn name_as(&self, name: &str, moved: bool) {
+    pub(super) fn name_as(&self, name: &str, moved: bool) {
         let mut beat = lock(&self.beat);
         let old = beat.as_ref().map(|b| b.line.clone());
         if old.as_deref() == Some(name) || (old.is_none() && (moved || name.is_empty())) {
