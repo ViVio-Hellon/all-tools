@@ -10,7 +10,7 @@ use super::checks::{Page, Row};
 use super::number;
 use crate::log;
 use crate::nippou::hand::{self, HEAD};
-use crate::nippou::store::{Done, Key, PageKey, Store};
+use crate::nippou::store::{shift_text, Done, Key, PageKey, Store};
 use crate::nippou::lots::day_of;
 use crate::nippou::summary::first_file;
 use crate::pynum::strip;
@@ -195,9 +195,9 @@ pub fn answer(store: &Store, key: &Key, given: &J, now: NaiveDateTime) -> Done<J
     if given["act"] == "following" {
         let mut changed = Vec::new();
         for next in if applies(&key.1) { following(store, key)? } else { Vec::new() } {
-            let Some(done) = logged(recalculate(store, &next, given, now), &format!("あとの直の係数を数え直せませんでした {} {} {}", next.0, next.1, next.2)) else { continue };
+            let Some(done) = logged(recalculate(store, &next, given, now), &format!("あとの直の係数を数え直せませんでした {}", shift_text(&next))) else { continue };
             if done.written > 0 {
-                log::info(LOG, &format!("直した直のあとの直の係数を数え直しました {} {} {} → {} {} {}({}ページ)", key.0, key.1, key.2, next.0, next.1, next.2, done.written));
+                log::info(LOG, &format!("直した直のあとの直の係数を数え直しました {} → {}({}ページ)", shift_text(key), shift_text(&next), done.written));
                 changed.push(next);
             }
         }

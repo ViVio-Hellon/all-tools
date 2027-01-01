@@ -260,7 +260,8 @@ fn insert_rows(conn: &Connection, how: &str, table: &str, columns: &[&str], rows
 }
 
 const REMOVAL: [&str; 17] = ["id", "report_date", "line", "shift", "page", "removed_at", "terminal", "login", "reason", "rows", "content_hash", "test_mark", "was_sent", "kept_file", "shared", "shared_at", "shared_detail"];
-const OWED: &str = "CREATE TABLE IF NOT EXISTS csv_owed ( report_date TEXT NOT NULL, line TEXT NOT NULL, at TEXT, error TEXT, PRIMARY KEY (report_date, line))";
+/// 集計CSV を書けていない日
+pub const OWED: &str = "CREATE TABLE IF NOT EXISTS csv_owed ( report_date TEXT NOT NULL, line TEXT NOT NULL, at TEXT, error TEXT, PRIMARY KEY (report_date, line))";
 
 pub fn answer(given: &J, now: NaiveDateTime) -> Result<J, String> {
     let store = Store::open(first_file(&given["places"]))?;

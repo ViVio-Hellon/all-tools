@@ -5752,13 +5752,191 @@ def tabs(rng, many):
     return {"タブ": out, "時計": clocks}
 
 
+# マスタを読んだ記録は、読む回数しだいなので比べない
+FLOW_QUIET = ("nippou.access_bridge.importer", "nippou.services.agg_exclude")
+
+
+def flow_files(root):
+    """出力先・速報・控えに置いた控え書き。中身は印だけ(`GOLDEN_FULL` で中身そのもの)。"""
+    full = bool(os.environ.get("GOLDEN_FULL"))
+    found = [p for top in ("出力1", "出力2", "速報") for p in sorted((root / top).rglob("*")) if p.is_file()] + sorted((root / "控え").rglob("*.json"))
+    return {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full or p.suffix == ".json" else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
+
+
+def flow_scene(rng, n, many):
+    """保存のあとの流れ。控え・負荷係数・集計・集計CSV・ライン速報・2つ目の出力先・書けなかった日・ほかの端末の知らせ。"""
+    from nippou import app_config, awake_clock, distribution as dist, source_db
+    from nippou.access_bridge import stop_master
+    from nippou.services import agg_exclude, csv_check, day_csv, load_factor, local_backup, other_terminal, page_writer
+    m = nippou_parts()
+    pick = rng.choice
+    lines = ["機側", "機側", "機側", "HVC", "AIM"]
+    root = fresh("流れ")
+    ref = root / "家" / "NippouGwRef"
+    ref.mkdir(parents=True)
+    (root / "控え").mkdir()
+    first = master_sheet(rng)
+    make_db(ref / "伝送用ファイル.sqlite3", first[0])
+    make_db(ref / "梱包資材マスタ.sqlite3", first[1])
+    conf = {"local_backup_dir": f"{PLACE}/控え", "report_output_dir": f"{PLACE}/出力1", **({"report_output_dir_2": f"{PLACE}/出力2"} if n % 3 else {}), **({"flash_report_dir": f"{PLACE}/速報"} if n % 4 else {})}
+    own = [pick(["機側", "機側", "HVC", "AIM"]), pick(["機側", "機側", "", "HVC"])]
+    confs = [{**conf, **({"terminal_line": line} if line else {})} for line in own]
+    for i in (1, 2):
+        plant(root, {f"PC{i}/runtime/user_config.json": json.dumps(confs[i - 1], ensure_ascii=False).replace(PLACE, str(root))})
+    now = {"at": datetime(2026, 8, 3, 8, 0, 0, 120), "mono": 1000.0, "pc": 1, "mode": False}
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"])})
+    kept = {1: {}, 2: {}}
+    state = [(local_backup, "_retry_at"), (local_backup, "_editing"), (local_backup, "_pulled_at"), (other_terminal, "_seen"), (other_terminal, "_replaced"), (page_writer, "_WRITTEN_ASIDE")]
+    repos, steps = {}, []
+
+    def turn(pc):
+        """もう1台の PC にする(プログラムの中で覚えていることも入れ替える)。"""
+        kept[now["pc"]] = {(mod, name): getattr(mod, name) for mod, name in state}
+        now["pc"] = pc
+        for (mod, name), v in kept[pc].items():
+            setattr(mod, name, v)
+        os.environ["NIPPOU_LOCAL_DIR"] = str(root / f"PC{pc}")
+        m.config.USER_CONFIG_PATH = root / f"PC{pc}" / "runtime" / "user_config.json"
+
+    patches = (mock.patch.dict(os.environ, {"HOME": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1")}), mock.patch.object(app_config, "APP_ROOT", root / "アプリ"), 
+               mock.patch.object(dist, "value", lambda k: None), mock.patch.object(time, "sleep", lambda s: None), mock.patch.object(time, "monotonic", lambda: now["mono"]), mock.patch.object(awake_clock, "now", lambda: now["mono"]), 
+               mock.patch.object(m.config, "USER_CONFIG_PATH", None, create=True), 
+               mock.patch("datetime.datetime", stopped), mock.patch.object(m.repository, "datetime", stopped), mock.patch.object(other_terminal, "datetime", stopped), mock.patch.object(m.flash_report, "datetime", stopped), 
+               mock.patch.object(m.repository, "this_pc", lambda: f"PC-{now['pc']}"), mock.patch.object(other_terminal, "this_pc", lambda: f"PC-{now['pc']}"), mock.patch.object(load_factor, "this_pc", lambda: f"PC-{now['pc']}"), 
+               mock.patch.object(m.repository, "_test_mode", lambda: now["mode"]), mock.patch.object(load_factor, "_test_mode", lambda: now["mode"]), mock.patch("nippou.test_mode.is_active", lambda: now["mode"]), 
+               mock.patch.object(csv_check, "note", lambda *a, **k: None))
+    with contextlib.ExitStack() as stack, heard() as logs:
+        for one in patches:
+            stack.enter_context(one)
+        source_db.forget()
+        stop_master.forget_last_read()
+        agg_exclude.reset()
+        for mod in (local_backup, other_terminal, page_writer):
+            mod.reset()
+        kept[2] = {(mod, name): {} if isinstance(getattr(mod, name), dict) else getattr(mod, name) for mod, name in state}
+        for pc in (1, 2):
+            turn(pc)
+            repos[pc] = m.repository.NippouRepository(m.connection.connect(root / f"PC{pc}" / "data" / "nippou_local.sqlite3"))
+        turn(1)
+        backups = {ln: root / "控え" / "LocalBackup" / ln / "日報入力データ.sqlite3" for ln in ("機側", "HVC", "AIM")}
+        seen = lambda: {**{f"PC{i}": hand_rows(root / f"PC{i}" / "data" / "nippou_local.sqlite3") for i in (1, 2)}, **{ln: hand_rows(p) if p.is_file() and p.read_bytes()[:6] not in (b"", b"broken") else {} for ln, p in backups.items()}}   # noqa: E731
+        last, files = seen(), flow_files(root)
+        for _ in range(rng.randrange(20, 45) if many else 26):
+            turn(pick([1, 1, 1, 2]))
+            now["at"] += timedelta(seconds=pick([0, 1, 60, 3600, -3600 if rng.random() < 0.2 else 5]), microseconds=7)
+            now["mono"] += pick([0.0, 1.0, 61.0, 301.0, 700.0])
+            now["mode"] = rng.random() < 0.07
+            logs.clear()
+            step = flow_step(rng, m, repos[now["pc"]], root, backups, pick(lines), early=len(steps) < 6)
+            after, placed_ = seen(), flow_files(root)
+            steps.append({"pc": now["pc"], "now": now["at"].isoformat(), "mono": now["mono"], "mode": now["mode"], **step, "logs": no_place([[name, level, text.split("\n")[0]] for name, level, text in logs if level != "DEBUG" and name not in FLOW_QUIET], root),
+                          "db": {name: {k: v[2] if k in last[name] else v for k, v in one.items() if last[name].get(k) != v} for name, one in after.items() if one != last[name]},
+                          "files": {k: placed_.get(k) for k in sorted({*placed_, *files}) if placed_.get(k) != files.get(k)}})
+            last, files = after, placed_
+        for repo in repos.values():
+            repo.conn.close()
+    return ({"masters": [[[sql, *map(enc, values)] for sql, *values in one] for one in first], "confs": confs, "steps": json.loads(json.dumps(no_place(steps, root)))})
+
+
+def after_save(rng, many):
+    """保存のあとの流れ。"""
+    return {"場面": [flow_scene(rng, n, many) for n in range(160 if many else 14)]}
+
+
+def master_sheet(rng):
+    """読める中身の、停止内訳・用途係数と、集計から除く・ライン毎目標。"""
+    def table(title, columns, rows):
+        cols = ", ".join(f'"{c}"' for c in columns)
+        return [[f'CREATE TABLE "{title}" ({cols})'], *([f'INSERT INTO "{title}" VALUES ({",".join("?" * len(columns))})', *row] for row in rows)]
+    return ([*table("作業停止時間内訳_1", ["内訳番号", "内訳"], [["0", "休憩"], ["1", "朝礼"], ["99", "その他"]]), *table("作業停止時間内訳_2", ["内訳番号", "内訳"], [["タ", "段取り, 替え"]]), *table("作業停止時間内訳_3", ["内訳番号", "内訳"], [["a", 'つり "上げ"']]),
+             *table("用途名負荷係数算出", ["用途コード", "PENAを1とした場合の換算係数"], [["有", 1.5], ["無", 0.8], ["1.5t", 2]])],
+            [*table("集計から除く", ["管理番号", "作業者", "班", "理由", "有効"], [[1, "人2", "", "", 1]] if rng.random() < 0.3 else []), *table("ライン毎目標", ["ライン", "目標"], [["機側", 100], ["AIM", 12.5]])])
+
+
+def flow_step(rng, m, repo, root, backups, line, early):
+    """1つの操作と、その答え。"""
+    from nippou.services import day_csv, local_backup, other_terminal, page_writer
+    pick, have = rng.choice, sorted(repo.list_keys())
+    key = pick(have) if have and rng.random() < 0.6 else (f"2026年8月{pick([1, 2, 2, 3])}日", line, pick(["1直", "2直", "3直", "日勤", "4直"]), pick([1, 1, 2]))
+    some = sorted({k[:3] for k in rng.sample(have, min(len(have), pick([1, 1, 2, 3])))})
+    act = "保存" if early else pick(["保存"] * 7 + ["直す"] * 9 + ["写す"] * 7 + ["取り込む"] * 6 + ["ときどき"] * 2 + ["呼び出す", "呼び出す", "消す", "消す", "見る", "見る", "払う", "払う", "送った", "送った", "そろえる", "作り直す", "打つ", "打つ", "様子", "様子", "ふさぐ", "ふさぐ", "ふさぐ", "控えなし", "こわす"])
+    result = lambda r: None if r is None else {**r.as_dict(), "adopted": r.adopted, "shifts": [list(k) for k in r.shifts]}                                     # noqa: E731
+    if act == "保存":
+        if (found := repo.load(*key)) and rng.random() < 0.4:
+            head, rows = found
+            head.count = pick(["1", "2", "3"])
+        else:
+            head, rows = nippou_page(rng, m, key)
+        given = {"head": dict(vars(head)), "rows": [dict(vars(r)) for r in rows], "by_screen": rng.random() < 0.6, "test": pick([None] * 8 + [True, False])}
+        page_writer.save_page(repo, head, rows, by_screen=given["by_screen"], test=given["test"])
+        return {"act": act, "given": enc(given), "told": [head.saved_at, head.dirty, head.test]}
+    if act == "消す":
+        return {"act": act, "key": key, "told": said(lambda: page_writer.delete_page(repo, *key))}
+    if act == "直す":
+        factors = rng.random() < 0.7
+        return {"act": act, "shifts": some, "factors": factors, "told": said(lambda: day_csv.settle(repo, [tuple(k) for k in some], factors=factors))}
+    if act == "写す":
+        force = rng.random() < 0.6
+        return {"act": act, "force": force, "told": said(lambda: result(local_backup.flush(repo, force=force)))}
+    if act == "取り込む":
+        return {"act": act, "line": line, "told": said(lambda: result(local_backup.pull(repo, line)))}
+    if act == "ときどき":
+        return {"act": act, "line": line, "told": said(lambda: result(local_backup.pull_if_due(repo, line)))}
+    if act == "呼び出す":
+        return {"act": act, "key": key[:3], "told": said(lambda: result(local_backup.import_shift(repo, *key[:3])))}
+    if act == "見る":
+        other_terminal.scan(repo, *key[:3])
+        return {"act": act, "key": key[:3], "told": enc(other_terminal.as_told())}
+    if act == "払う":
+        return {"act": act, "told": said(lambda: day_csv.retry_owed(repo))}
+    if act == "送った":
+        keys = rng.sample(have, min(len(have), 4)) if rng.random() < 0.5 else have
+        for k in keys:
+            repo.mark_synced(k)
+        return {"act": act, "keys": keys, "told": said(lambda: (lambda o: [o.as_dict(), o.text("集計CSV"), o.ok])(m.second_output.after_push(repo, keys)))}
+    if act in ("そろえる", "作り直す"):
+        span = (date(2026, 8, pick([1, 2])), date(2026, 8, pick([2, 3])))
+        where = pick([None, line])
+        work = m.summary.fill_missing if act == "そろえる" else lambda *a: m.summary.rebuild(*a).as_dict()
+        return {"act": act, "span": [d.isoformat() for d in span], "line": where, "told": said(lambda: work(repo, *span, where))}
+    if act == "打つ":
+        local_backup.note_editing(key)
+        return {"act": act, "key": key}
+    if act == "様子":
+        listed = said(lambda: local_backup.list_shifts(line))
+        return {"act": act, "line": line, "told": [local_backup.status(repo), local_backup.lines_available(), listed, [list(r) for r in day_csv.owed(repo)], day_csv.output_dir_of(line), sorted([list(k), enc(v)] for k, v in page_writer.all_written_aside().items())]}
+    if act == "ふさぐ":
+        # 出力先に、フォルダではなくファイルがある(書けない)。もう一度で戻す
+        path = root / pick(["出力1", "出力1", "出力2", "速報"]) / pick(["", line])
+        aside = path.with_name(path.name + "よけ")
+        if path.is_file():
+            path.unlink()
+            if aside.exists():
+                aside.rename(path)
+        else:
+            if path.exists():
+                path.rename(aside)
+            path.parent.mkdir(exist_ok=True) if not path.parent.is_file() else None
+            if not path.parent.is_file():
+                path.write_bytes(b"x")
+        return {"act": act, "path": path.relative_to(root).as_posix()}
+    if act == "控えなし":
+        place, aside = root / "控え", root / "控えよけ"
+        (aside.rename(place) if aside.exists() else place.rename(aside))
+        return {"act": act}
+    path = backups[line]
+    if path.is_file():
+        path.write_bytes(b"broken" * 800) if path.read_bytes()[:6] != b"broken" else path.unlink()
+    return {"act": act, "line": line}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save}
 
 
 def text_of(data) -> str:

@@ -15,7 +15,7 @@ use serde_json::{json, Value as J};
 
 use super::hand::{drop_page, key_params, queue_all, unqueue, written, THE_PAGE};
 use super::push::{page_keys, Write};
-use super::store::{columns, ensure_schema, raw, why, Done, Key, PageKey, Store};
+use super::store::{page_text, tuple, columns, ensure_schema, raw, why, Done, Key, PageKey, Store};
 use super::summary::first_file;
 use super::text;
 use crate::connection::{connect_readonly, file_state, open_rw};
@@ -139,7 +139,7 @@ fn copy_page(from: &Connection, to: &Connection, key: &PageKey) -> Sql<bool> {
 /// 「消した記録」も写す。前の版の控えには表が無い。写せなくても、ページの写しは止めない
 fn copy_removals(from: &Connection, to: &Connection, key: &PageKey) {
     if let Err(e) = copy_rows(from, to, "page_removal", "INSERT OR REPLACE", key) {
-        log::error(NAME, &format!("消した記録を控えへ写せませんでした key={key:?}: {}", error_text(&e)));
+        log::error(NAME, &format!("消した記録を控えへ写せませんでした key={}: {}", page_text(key), error_text(&e)));
     }
 }
 
@@ -158,6 +158,11 @@ fn stranger(there: &Connection, hand: &Connection, key: &PageKey, mine: &Stamp, 
     let Some((who, at, print)) = owner else { return Ok(None) };
     let unknown = !who.is_empty() && who != pc && !print.is_empty() && print != mine.1 && print != base_of(hand, key)?;
     Ok(unknown.then_some((who, at)))
+}
+
+/// `('2026-08-03T08:00:00', '指紋')`。無ければ `None`
+fn stamp_text(s: &Option<Stamp>) -> String {
+    s.as_ref().map_or_else(|| "None".into(), |s| tuple(&[json!(s.0), json!(s.1)]))
 }
 
 fn open_key(given: &J) -> Option<PageKey> {
@@ -211,7 +216,7 @@ fn flush_line(hand: &Connection, there: &Connection, keys: &[&(PageKey, String)]
         }
         let back = mine.is_some() && newer(theirs.as_ref(), mine.as_ref());
         if back && editing == Some(key) {
-            log::warn(NAME, &format!("控えのほうが新しいページですが、この画面で打っている最中なので戻しません(離れたあとに揃えます。別のPCの時計がずれていると、古い中身が新しく見えることがあります) key={key:?} 控え={theirs:?} 手元={mine:?}"));
+            log::warn(NAME, &format!("控えのほうが新しいページですが、この画面で打っている最中なので戻しません(離れたあとに揃えます。別のPCの時計がずれていると、古い中身が新しく見えることがあります) key={} 控え={} 手元={}", page_text(key), stamp_text(&theirs), stamp_text(&mine)));
             continue;
         }
         if back {
@@ -221,7 +226,7 @@ fn flush_line(hand: &Connection, there: &Connection, keys: &[&(PageKey, String)]
         } else {
             if let Some(mine) = &mine {
                 if let Ok(Some((who, at))) = stranger(there, hand, key, mine, pc) {
-                    log::warn(NAME, &format!("ほかの端末({who}・{at} に保存)の控えのページを、この端末の中身で置き換えます key={key:?}"));
+                    log::warn(NAME, &format!("ほかの端末({who}・{at} に保存)の控えのページを、この端末の中身で置き換えます key={}", page_text(key)));
                     told.replaced.push(json!([key, who, at]));
                 }
             }
@@ -334,7 +339,7 @@ fn pull_line(hand: &Connection, place: &Place, path: &Path, line: &str, editing:
                 }
                 Ok(())
             })?;
-            log::warn(NAME, &format!("ほかの PC で消したページなので、この端末からも消しました key={key:?}"));
+            log::warn(NAME, &format!("ほかの PC で消したページなので、この端末からも消しました key={}", page_text(key)));
             told.removed += 1;
             told.lost.push(shift(key));
         } else if t.is_none_or(|t| newer(Some(&m.at), Some(&t.at)) && !moved(key)) {

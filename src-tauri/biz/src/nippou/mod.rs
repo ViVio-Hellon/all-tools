@@ -7,6 +7,7 @@ mod backup;
 mod code99;
 pub mod conf;
 mod daily;
+pub mod desk;
 mod dashboard;
 mod diary;
 mod doors;

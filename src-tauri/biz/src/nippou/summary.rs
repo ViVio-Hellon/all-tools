@@ -76,7 +76,7 @@ pub fn day(text: &str) -> Done<Date> {
     Ok(from_chrono(d))
 }
 
-fn from_chrono(d: NaiveDate) -> Date {
+pub fn from_chrono(d: NaiveDate) -> Date {
     use chrono::Datelike;
     Date { year: d.year() as u32, month: d.month(), day: d.day() }
 }

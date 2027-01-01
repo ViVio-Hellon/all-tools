@@ -13,6 +13,7 @@ use nippou_core::stops::Kind;
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, Row};
+use serde_json::{json, Value as J};
 use sha1::{Digest, Sha1};
 
 use super::shift::ShiftRow;
@@ -77,6 +78,17 @@ const SHIFTS: [&str; 4] = ["1直", "2直", "3直", "日勤"];
 /// 直の並び。知らない直は、あとに名前の順
 pub fn shift_key(shift: &str) -> (usize, &str) {
     (SHIFTS.iter().position(|s| *s == shift).unwrap_or(99), shift)
+}
+
+/// Python の組の書き方(`('2026年8月1日', '機側', '1直')`)。ログの文をそろえる
+pub fn tuple(items: &[J]) -> String {
+    format!("({})", items.iter().map(crate::pyjson::py_repr).collect::<Vec<_>>().join(", "))
+}
+pub fn shift_text(k: &Key) -> String {
+    tuple(&[json!(k.0), json!(k.1), json!(k.2)])
+}
+pub fn page_text(k: &PageKey) -> String {
+    tuple(&[json!(k.0), json!(k.1), json!(k.2), json!(k.3)])
 }
 
 pub fn why(e: rusqlite::Error) -> String {
@@ -598,6 +610,54 @@ impl Store {
         let rows = self.all("SELECT DISTINCT report_date, line, shift FROM daily_header WHERE test_mark=0 AND line=?", [line],
                             |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))?;
         Ok(rows.into_iter().filter_map(|k| Some((Date::parse(&k.0)?, k))).filter(|(d, _)| (start..=end).contains(d)).collect())
+    }
+
+    /// 日報のある直(どのラインも。テストの直は除く)
+    pub fn all_saved_shifts(&self, start: Date, end: Date) -> Done<Vec<(Date, Key)>> {
+        let rows = self.all("SELECT DISTINCT report_date, line, shift FROM daily_header WHERE test_mark=0", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))?;
+        Ok(rows.into_iter().filter_map(|k| Some((Date::parse(&k.0)?, k))).filter(|(d, _)| (start..=end).contains(d)).collect())
+    }
+
+    /// 渡された直のうち、集計が無いか、前の版の分け方で作ってあるもの
+    pub fn lacking_shifts(&self, keys: Vec<Key>) -> Done<Vec<Key>> {
+        let have: BTreeSet<Key> = self.all("SELECT work_date, line_name, shift FROM packing_report", [], |r| Ok((text(r, "work_date")?, text(r, "line_name")?, text(r, "shift")?)))?.into_iter().collect();
+        let mut stale: HashMap<String, BTreeSet<Key>> = HashMap::new();
+        let mut out = Vec::new();
+        for key in keys {
+            if !stale.contains_key(&key.1) {
+                stale.insert(key.1.clone(), self.stale_shifts(&key.1)?);
+            }
+            if !have.contains(&key) || stale[&key.1].contains(&key) {
+                out.push(key);
+            }
+        }
+        Ok(out)
+    }
+
+    /// テストの直
+    pub fn test_shifts(&self) -> Done<Vec<Key>> {
+        self.all("SELECT DISTINCT report_date, line, shift FROM daily_header WHERE test_mark<>0", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))
+    }
+
+    /// そのラインのページぜんぶ(テストの直も)
+    pub fn page_keys(&self, line: &str) -> Done<Vec<PageKey>> {
+        self.all("SELECT report_date, line, shift, page FROM daily_header WHERE line=?", [line], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?)))
+    }
+
+    /// 直の、ページごとの指紋(いまの中身・控えとそろえた中身)
+    pub fn page_prints(&self, (date, line, shift): &Key) -> Done<Vec<(i64, String, String)>> {
+        self.all("SELECT page, content_hash, base_hash FROM daily_header WHERE report_date=? AND line=? AND shift=?", [date, line, shift], |r| Ok((r.get("page")?, text(r, "content_hash")?, text(r, "base_hash")?)))
+    }
+
+    /// 控えへ写すのを待っているページ
+    pub fn backup_waiting(&self) -> Done<Vec<PageKey>> {
+        self.all("SELECT report_date, line, shift, page FROM backup_pending ORDER BY queued_at, rowid", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?)))
+    }
+
+    /// 集計CSV を書けていない日(作業日・ライン・いつ・わけ)
+    pub fn owed(&self) -> Done<Vec<[String; 4]>> {
+        self.conn.execute_batch(super::hand::OWED).map_err(why)?;
+        self.all("SELECT report_date, line, at, error FROM csv_owed ORDER BY at", [], |r| Ok([text(r, "report_date")?, text(r, "line")?, text(r, "at")?, text(r, "error")?]))
     }
 
     /// 内訳番号99 を「その他停止」に分ける前に作った集計
