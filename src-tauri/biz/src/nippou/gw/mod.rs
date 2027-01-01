@@ -4,9 +4,9 @@
 
 mod auto;
 mod breakdown;
-mod course;
+pub(super) mod course;
 mod figure;
-mod masters;
+pub(super) mod masters;
 mod print;
 mod record;
 mod weigh;
@@ -45,10 +45,10 @@ pub struct Sheet {
     stamp: String,
 }
 
-fn places(given: &J) -> Places {
+pub(super) fn places(given: &J) -> Places {
     Places { copier: copier(text(given, "copies").as_ref()), lots: paths(&given["lots"]), allocations: paths(&given["allocations"]), orders: paths(&given["orders"]), table: text(given, "table").into(), material: text(given, "material").into(),
              material_table: text(given, "material_table").into(), vc_table: text(given, "vc_table").into(), wait: Duration::from_secs_f64(given["wait"].as_f64().unwrap_or(0.5)),
-             rules: auto::Rules { exports: given["rules"].clone(), customers: given["pet_customers"].clone(), specs: given["pet_specs"].clone() } }
+             rules: auto::Rules { exports: given["rules"].clone(), customers: given["pet_customers"].clone(), specs: given["pet_specs"].clone() }, notes: Default::default() }
 }
 
 /// 手元の記録の置き場所。候補(`local`)のうち、もうあるもの。無ければ、作れる所

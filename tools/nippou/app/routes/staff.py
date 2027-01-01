@@ -13,6 +13,7 @@ tkinter版では独立した Toplevel(`ui/staff_window.py` / `ui/formstop_window
 from __future__ import annotations
 
 from datetime import datetime
+from typing import NamedTuple
 
 from flask import Blueprint, jsonify, request
 
@@ -24,7 +25,7 @@ from nippou.logic import staff as staff_logic
 from nippou.logic import stop_csv, stop_reason
 from nippou.presenters import entry as presenter
 
-from .. import error_body, get_repo
+from .. import entry_exe, error_body, get_repo
 
 log = get_logger("app.routes.staff")
 
@@ -127,23 +128,24 @@ def _parse_hhmm(text: str):
     return parse_hhmm(text)
 
 
+def _labels() -> list[list[str]]:
+    """停止理由の名前と記号(並びのとおり)。読めなければ空。"""
+    try:
+        by_category = stop_master.load_all_categories()
+    except Exception:                             # noqa: BLE001 - 画面は出す
+        log.exception("停止理由マスタを読めませんでした")
+        return []
+    return [[r.label, r.code] for items in by_category.values() for r in items]
+
+
 def _reason_code_of(label: str) -> str:
     """停止理由の名前から**記号**(内訳番号)を引く。無ければ空。
 
     画面は記号も一緒に送ってきますが、古い画面から名前だけで来ることが
     あるので、ここで引き直せるようにしておきます。
     """
-    try:
-        by_category = stop_master.load_all_categories()
-    except Exception:                             # noqa: BLE001 - 画面は出す
-        log.exception("停止理由マスタを読めませんでした")
-        return ""
     wanted = label.strip()
-    for items in by_category.values():
-        for r in items:
-            if r.label.strip() == wanted and r.code:
-                return r.code
-    return ""
+    return next((code for name, code in _labels() if name.strip() == wanted and code), "")
 
 
 def _all_stop_page(report_date: str, line: str, shift: str):
@@ -187,15 +189,21 @@ def _all_stop_target_page(report_date: str, line: str, shift: str) -> int:
     return repo.latest_page(report_date, line, shift) + 1
 
 
-@bp.post("/api/formstop/execute")
-def execute():
-    """全停入力を実行する(`全停入力()` 相当)。
+class _AllStop(NamedTuple):
+    """断る理由が無い。このあと保存する中身。"""
 
-    その直の開始〜終了時刻・選んだ理由・実働分を**日報1行目にまとめて**
-    書き込み、**新しいページとして**保存する。tkinter版 `_execute_all_stop`
-    と同じ手順。
-    """
-    payload = request.get_json(silent=True) or {}
+    state: presenter.GridState
+    key: tuple[str, str, str, int]
+
+
+def _all_stop_gate(payload: dict):
+    """全停入力をしてよいか。だめなら応答、よければ `_AllStop`。"""
+    told = entry_exe.ask("all-stop", payload, labels=_labels())
+    if told is not None and "go" not in told:
+        return jsonify(told["body"]), told["status"]
+    if told is not None:
+        return _AllStop(entry_exe.state_from(told["go"]["state"]), tuple(told["go"]["key"]))
+
     label = str(payload.get("reason", "")).strip()
     # **欄に入るのは記号のほう。** 名前("ﾌｫｰｸ待ち")を入れると保存前チェックが
     # 「停止内訳にない記号です」で断り、そのページは以後保存できなくなります
@@ -300,9 +308,24 @@ def execute():
         body["handover"] = handed.as_dict()
         return jsonify(body), 422
 
-    next_page = _all_stop_target_page(report_date, ctx.line, shift)
+    return _AllStop(state, (report_date, ctx.line, shift, _all_stop_target_page(report_date, ctx.line, shift)))
+
+
+@bp.post("/api/formstop/execute")
+def execute():
+    """全停入力を実行する(`全停入力()` 相当)。
+
+    その直の開始〜終了時刻・選んだ理由・実働分を**日報1行目にまとめて**
+    書き込み、**新しいページとして**保存する。tkinter版 `_execute_all_stop`
+    と同じ手順。
+    """
+    payload = request.get_json(silent=True) or {}
+    found = _all_stop_gate(payload)
+    if not isinstance(found, _AllStop):
+        return found
+    report_date, line, shift, next_page = found.key
     header, details = presenter.to_records(
-        state, report_date, ctx.line, shift, next_page)
+        found.state, report_date, line, shift, next_page)
 
     # **画面の12行を通さずに書く。** このあと古い画面から届く打ちかけ(閉じる
     # 間際の送信など)が、全停の行を空の行で上書きしないように印を付ける(v4.24.0。
@@ -317,9 +340,9 @@ def execute():
     # **保存(確定)と同じところまで揃える**(v4.46.3)。前は書くだけで、その直の集計も集計CSVも
     # 作り直さず、グラフ・CSV・共有へ送る集計に全停の分が入らないままだった
     from nippou.services import day_csv
-    settled = day_csv.settle(get_repo(), {(report_date, ctx.line, shift)})
+    settled = day_csv.settle(get_repo(), {(report_date, line, shift)})
     log.info("all stop executed shift=%s line=%s reason=%s page=%s",
-             shift, ctx.line, label, next_page)
+             shift, line, str(payload.get("reason", "")).strip(), next_page)
     return jsonify({
         "message": f"全停入力しました(第{next_page}ページ)",
         "page": next_page,

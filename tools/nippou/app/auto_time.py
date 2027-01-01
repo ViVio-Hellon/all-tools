@@ -57,14 +57,18 @@ def shift_is_auto(repo, report_date: str, line: str, shift: str) -> bool:
 
 def fill(keys: Iterable[tuple[str, str, str]]) -> list[str]:
     """渡された直のうち、自動で割り振る直に時間を入れる。言うこと(1直に1つ)を返す。"""
-    from . import get_repo
+    from . import entry_exe, get_repo
 
     notes: list[str] = []
     for report_date, line, shift in sorted(set(tuple(k[:3]) for k in keys)):
         try:
-            if not shift_is_auto(get_repo(), report_date, line, shift):
+            told = entry_exe.ask("auto", key=[report_date, line, shift])
+            if told is not None:
+                note = _save(report_date, line, shift, told["go"])
+            elif shift_is_auto(get_repo(), report_date, line, shift):
+                note = split_shift(report_date, line, shift)
+            else:
                 continue
-            note = split_shift(report_date, line, shift)
         except Exception as exc:                  # noqa: BLE001 - 送るのは止めない(確かめで止まる)
             log.exception("時間を自動で割り振れませんでした %s/%s/%s", report_date, line, shift)
             notes.append(f"{report_date} {shift} の時間を自動で割り振れませんでした: {exc}")
@@ -72,6 +76,23 @@ def fill(keys: Iterable[tuple[str, str, str]]) -> list[str]:
         if note:
             notes.append(note)
     return notes
+
+
+def _save(report_date: str, line: str, shift: str, go: dict) -> Optional[str]:
+    """exe が割り振ったページを保存する。言うこと(無ければ None)を返す。"""
+    from nippou.presenters import entry as presenter
+    from nippou.services import page_writer
+
+    from . import entry_exe, get_repo
+    from .routes.entry import _refresh_summary
+
+    for page in go.get("save", ()):
+        header, details = presenter.to_records(entry_exe.state_from(page["state"]), report_date, line, shift, page["page"])
+        page_writer.save_page(get_repo(), header, details, by_screen=False)
+    if go.get("save"):
+        _refresh_summary(report_date, line, shift)
+        log.info("集計から除く直の時間を自動で割り振りました %s/%s/%s %s〜%s %d行", report_date, line, shift, *go["span"], go["count"])
+    return go.get("note")
 
 
 def split_shift(report_date: str, line: str, shift: str) -> Optional[str]:

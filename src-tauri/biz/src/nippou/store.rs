@@ -19,7 +19,7 @@ use super::shift::ShiftRow;
 use super::entry::{around, checks};
 use crate::connection::{self, OpenError};
 use crate::line_names;
-use crate::pynum::Value;
+use crate::pynum::{Value, strip};
 use crate::sqlite_toolkit::error_text;
 
 /// 失敗のわけ(Python の `str(exc)` と同じ文)
@@ -424,6 +424,26 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// 最近の60ページで2回以上使った停止の記号を、多い順に7つまで
+    pub fn frequent_stops(&self, line: &str, known: &BTreeSet<String>) -> Done<Vec<String>> {
+        let sql = "SELECT d.s, d.ss, d.sth, d.s4, d.s5 FROM daily_detail d JOIN (SELECT report_date, line, shift, page, saved_at FROM daily_header WHERE line=? ORDER BY saved_at DESC LIMIT 60) h \
+                   ON d.report_date=h.report_date AND d.line=h.line AND d.shift=h.shift AND d.page=h.page ORDER BY h.saved_at DESC, d.page, d.row_no";
+        let mut st = self.conn.prepare(sql).map_err(why)?;
+        let rows = st.query_map([line], |r| (0..5).map(|i| Ok(raw(r.get_ref(i)?).text_or_empty())).collect::<rusqlite::Result<Vec<_>>>()).map_err(why)?;
+        let mut used: Vec<(String, usize)> = Vec::new();
+        for row in rows {
+            for code in row.map_err(why)?.iter().map(|c| strip(c)).filter(|c| known.contains(*c)) {
+                match used.iter_mut().find(|u| u.0 == code) {
+                    Some(found) => found.1 += 1,
+                    None => used.push((code.into(), 1)),
+                }
+            }
+        }
+        used.retain(|u| u.1 >= 2);
+        used.sort_by_key(|u| std::cmp::Reverse(u.1));
+        Ok(used.into_iter().take(7).map(|u| u.0).collect())
     }
 
     pub fn has_shift(&self, date: &str, line: &str, shift: &str) -> Done<bool> {

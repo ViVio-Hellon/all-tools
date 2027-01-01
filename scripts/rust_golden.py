@@ -4889,13 +4889,55 @@ def entry_screen(rng, many):
         return _entry_screen(rng, many)
 
 
-def _entry_screen(rng, many):
+def entry_fill(rng, many):
+    """ロットの自動入力・全停入力・「よく使う」停止・自動の割り振り。"""
+    with tool_modules("nippou"):
+        return _entry_screen(rng, many, more=True)
+
+
+LOT_COILS = ["ﾛｯﾄ番号", "当工程設計_縦割数", "当工程設計_横割数", "BOX設計_縦割数", "BOX設計_横割数", "BOX実績_作業開始_日付"]
+LOT_NOTES = ["包装仕様NO", "コメント", "備考", "形状", "フラグ", "用途コード", "厚下", "厚上", "板幅下", "板幅上", "板丈下", "板丈上", "納入先", "取引先"]
+
+
+def lot_masters(rng, root):
+    """仕掛・コイル割り数・包装仕様の注意。(読む場所の設定, ファイルの中身)"""
+    for folder in ("写し", "一つ目", "二つ目"):
+        (root / folder).mkdir()
+    how = lambda good: rng.choice(["ある"] * good + ["無い", "壊れた", "表が無い"])                          # noqa: E731
+    lots, paths = [n for n in GW_LOTS if len(n) == 7], {}
+    for name, columns, make in (("SIKALOT", GW_LOT_COLUMNS, lambda: [gw_lot_row(rng, lot, False) for lot in lots if rng.random() < 0.9]),
+                                ("SIKAHIKI", ["ﾛｯﾄ番号", "受注番号", "引当番号", "引当数量", "引当調整NO"], lambda: [[lot, rng.choice([*GW_ORDERS, " J1", "AB1", None]), rng.choice(["2", "10", 1, None]), rng.choice(["5枚", 30.0, None]), rng.choice([None, "調1"])] for lot in lots for _ in range(rng.choice([0, 1, 1, 1, 2, 3]))]),
+                                ("SIKAODR", GW_ORDER_COLUMNS, lambda: [[*gw_order_row(rng, order)[:-1], rng.choice(["E", "1", "", None])] for order in (*GW_ORDERS, "AB1") if rng.random() < 0.9])):
+        paths[name] = [root / "一つ目" / f"{name}.sqlite3", root / "二つ目" / f"{name}2.db"][:rng.choice([1, 2, 2])]
+        for index, path in enumerate(paths[name]):
+            gw_source(rng, path, columns, make(), how(9))
+    paths["コイル"] = [root / "一つ目" / rng.choice(["LS4LOT.sqlite3", "ls4lot.db", "SUB.sqlite3"]), root / "二つ目" / rng.choice(["割り数.sqlite3", "LS4LOT.db"])][:rng.choice([1, 2])]
+    for path in paths["コイル"]:
+        gw_source(rng, path, LOT_COILS, [[lot, *(rng.choice([1, "2", 3.0, None, " 4 "]) for _ in range(4)), rng.choice(["2026/8/1", "2026-08-03 10:00", "2026-07-31", "2026/08/2", None, "x", "2026.8.3"])] for lot in lots for _ in range(rng.choice([0, 1, 2, 3]))], how(6))
+        if path.is_file() and rng.random() < 0.3 and path.read_bytes()[:3] == b"SQL":
+            conn = sqlite3.connect(path)
+            conn.execute(f'ALTER TABLE "{conn.execute("SELECT name FROM sqlite_master").fetchone()[0]}" RENAME TO "実績"')
+            conn.commit()
+            conn.close()
+    heavy = paths["資材"] = root / "一つ目" / "梱包資材マスタ.sqlite3"
+    if rng.random() < 0.9:
+        conn = sqlite3.connect(heavy)
+        flags = ["", "", "用途コード", "寸法", "納入先", "取引", "納入", "取引先", "用途コード 寸法", "納入先取引先", "寸法納入先", "納入先ほか", "？", None]
+        names = ["", "納入", "≠納入", "ABC,≠ほか", "納*1", "*", "得意ｱ", "得意*1,得意ｲ", " , ", "納入ﾊ", None, "≠*"]
+        gw_table(conn, "注意_包装仕様", LOT_NOTES, [[number, rng.choice(["上に紙", "角を守る", " 下に板 ", "", None, "上に紙"]), "", rng.choice(["コイル", "板", " コイル ", None]), rng.choice(flags), rng.choice(["H176", "K01", "", None]), *(rng.choice(v) for v in ([0, "0.8", "x", None], [1.5, 9, "3"], [0, 1000, ""], [2000, "1219.5"], [0, 1500.25, None], [3048, "9999"])), rng.choice(names), rng.choice(names)]
+                                             for number in ("7P0106", "1P0001") for _ in range(rng.choice([0, 1, 3, 5]))])
+        conn.commit()
+        conn.close()
+    return paths, {str(p.relative_to(root)): sql_rows(p) if p.read_bytes()[:3] == b"SQL" else "壊れた" for p in sorted(root.glob("*つ目/*"))}
+
+
+def _entry_screen(rng, many, more=False):
     import app as web
     m = nippou_parts()
-    (ex, cur, routes) = (importlib.import_module(f"app.{n}") for n in ("entry_exe", "current", "routes.entry"))
+    (ex, cur, routes, staff, auto) = (importlib.import_module(f"app.{n}") for n in ("entry_exe", "current", "routes.entry", "routes.staff", "auto_time"))
     for name, full in (("shift_rows", "logic.shift_rows"), ("shift_anchor", "logic.shift_anchor"), ("prev", "logic.prev_shift"), ("handover", "services.handover"), ("other", "services.other_terminal"),
                        ("writer", "services.page_writer"), ("stops", "access_bridge.stop_master"), ("users", "user_settings"), ("day_csv", "services.day_csv"), ("nsv", "services.nippou_service"),
-                       ("pm", "presenters.entry"), ("pushes", "services.push_history"), ("shift_check", "services.shift_check"), ("backup", "services.local_backup"), ("access", "services.access_rights")):
+                       ("desk", "services.exe_desk"), ("gw_master", "access_bridge.gw_master"), ("note_master", "access_bridge.pack_note_master"), ("source_db", "source_db"), ("pm", "presenters.entry"), ("pushes", "services.push_history"), ("shift_check", "services.shift_check"), ("backup", "services.local_backup"), ("access", "services.access_rights")):
         setattr(m, name, importlib.import_module(f"nippou.{full}"))
     reason = lambda c, n: SimpleNamespace(code=c, label=n)                                               # noqa: E731
     stops = {"停止内訳_1": [reason("0", "休憩"), reason("ア", "段取り"), reason("D", "VC交換")], "停止内訳_2": [reason("V", "清掃"), reason("イ", "その他")]}
@@ -4907,7 +4949,7 @@ def _entry_screen(rng, many):
     client = made.test_client()
     held, calls, views, pressed, mark = {}, [], [], [], {}
 
-    def ask(act, payload=None, **given):
+    def ask(act, payload=None, wait_sec=None, **given):
         calls.append(json.loads(json.dumps({"act": act, "payload": payload or {}, **ex._given(), **given})))
 
     def snap():
@@ -4922,7 +4964,7 @@ def _entry_screen(rng, many):
             if isinstance(got, tuple) and hasattr(got, "_fields"):
                 mark.update(go=json.loads(json.dumps(tell(got))), **snap())
             return got
-        return mock.patch.object(routes, name, run)
+        return mock.patch.object(routes if hasattr(routes, name) else staff, name, run)
 
     true_view = routes._view
 
@@ -4934,6 +4976,7 @@ def _entry_screen(rng, many):
 
     with contextlib.ExitStack() as stack:
         put = lambda *a: stack.enter_context(mock.patch.object(*a))                                       # noqa: E731
+        stack.enter_context(mock.patch.dict(os.environ, {"COMPUTERNAME": "PC_1"}))                         # 作る計算機の名前を入れない
         numbers = iter(range(1, 10 ** 9))
         put(m.pushes, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"{next(numbers):032x}")))    # 履歴の番号を、毎回同じにする
         for name, module in list(sys.modules.items()):
@@ -4953,11 +4996,27 @@ def _entry_screen(rng, many):
         stack.enter_context(gate("_new_page_gate", routes._new_page_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key}))
         stack.enter_context(gate("_spread", routes._spread, lambda g: {"key": g.shift, "screen_key": g.screen_key, "state": ex.state_json(g.state), "problem": ex.problem_json(g.problem),
                                                                      "save": [{"page": n, "state": ex.state_json(s)} for n, s in g.save], "summary": g.summary, "message": g.message, "extra": g.extra}))
-        ways = {"open": "/", "state": "/api/entry/state", "check": "/api/entry/check", "mark": "/api/entry/mark", "save": "/api/entry/save", "newpage": "/api/entry/newpage", "pick-shift": "/api/entry/pick-shift",
+        stack.enter_context(gate("_all_stop_gate", staff._all_stop_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key}))
+        if more:
+            base_settings, where, times = m.config.SETTINGS, {}, []
+            settings = type("Settings", (), {"__getattr__": lambda self, name: where[name] if name in where else getattr(base_settings, name)})()
+            for module in (m.desk, m.gw_master, m.note_master):
+                put(module, "SETTINGS", settings)
+            put(m.source_db, "copy_dir", lambda: held["root"] / "写し"), put(m.source_db, "COPY_RETRY_WAIT_SEC", 0), put(m.gw_master, "READ_RETRY_WAIT_SEC", 0)
+            put(ex, "lot", lambda payload: ask("lot", payload, gw=m.desk.lot_places()))
+            true_sum = routes._recalculate
+            put(routes, "_recalculate", lambda state, *a, **k: (true_sum(state, *a, **k), times.append(ex.state_json(state)))[0])
+        ways = {"open": "/", "lot": "/api/entry/lot", "all-stop": "/api/formstop/execute", "state": "/api/entry/state", "check": "/api/entry/check", "mark": "/api/entry/mark", "save": "/api/entry/save", "newpage": "/api/entry/newpage", "pick-shift": "/api/entry/pick-shift",
                 "start-next": "/api/entry/start-next", "handover": "/api/entry/handover", "prev-shift-ack": "/api/entry/prev-shift-ack", "key": "/api/shift/key", "verify": "/api/entry/verify",
                 "distribute-times": "/api/entry/distribute-times", "distribute-lot": "/api/entry/distribute-lot"}
         for n in range(160 if many else 14):
             root = fresh("screen")
+            files = {}
+            if more:
+                held["root"] = root
+                found, files = lot_masters(rng, root)
+                where.update(gw_lot_master_paths=found["SIKALOT"], gw_hiki_master_paths=found["SIKAHIKI"], gw_order_master_paths=found["SIKAODR"], gw_coil_master_paths=found["コイル"], gw_material_master_path=found["資材"], pack_note_table="注意_包装仕様", gw_shared_table_name="仕掛", access_backend="cscript")
+                m.source_db.forget()
             held["conn"], held["overdue"] = m.connection.connect(root / "手元.db"), root / "放置.json"
             repo = m.repository.NippouRepository(held["conn"])
             line = ["機側", "L-1", "AIM", "中板", "NS1", "機側", "トット", "LVC"][n % 8]
@@ -4989,6 +5048,8 @@ def _entry_screen(rng, many):
                     repo.record_handover(*key[:3], taken_by="人3", findings="")
             for key in rng.sample(have, rng.randint(0, 2)):
                 repo.conn.execute("INSERT OR REPLACE INTO backfill (report_date, line, shift, page, opened_at, terminal, note) VALUES (?,?,?,?,?,?,?)", (*key, "2026-08-04T08:00:00", rng.choice(["PC-1", ""]), rng.choice(["", "出し忘れ"])))
+            if more:                                                                            # 前の直から続くロット
+                repo.conn.execute("UPDATE daily_detail SET lot=CASE WHEN row_no%3=1 THEN 'N7131T0' WHEN row_no%5=0 THEN 'A123456' ELSE '' END WHERE row_no%2=? OR page=1", (n % 2,))
             repo.conn.commit()
             tables, steps = hand_rows(root / "手元.db"), []
             for _ in range(24 if many else 10):
@@ -5031,7 +5092,7 @@ def _entry_screen(rng, many):
                         m.writer._WRITTEN_ASIDE[(*key, page)] = 50.0
                         spot["loaded"] = rng.choice([49.5, "60.25", "x", 50.0, None, ""])
                     payload["opened"] = spot
-                act = rng.choice(["open", "state", "state", "state", "state", "check", "mark", "save", "save", "save", "save", "save", "newpage", "newpage", "pick-shift", "start-next", "handover", "prev-shift-ack", "key", "verify", "verify",
+                act = "" if more else rng.choice(["open", "state", "state", "state", "state", "check", "mark", "save", "save", "save", "save", "save", "newpage", "newpage", "pick-shift", "start-next", "handover", "prev-shift-ack", "key", "verify", "verify",
                                   "distribute-times", "distribute-times", "distribute-lot", "distribute-lot"])
                 if act == "newpage" and rng.random() < 0.8:                                    # 12行 打ち終えた紙
                     payload["rows"] = full_sheet(rng)
@@ -5062,11 +5123,41 @@ def _entry_screen(rng, many):
                 elif act.startswith("distribute"):
                     payload["rows"] = spread_sheet(rng, payload["rows"])
                     payload |= {"dry_run": rng.random() < 0.3, "focus_row": rng.choice([1, 2, 3, "4", "x", None, 12])}
+                if more:
+                    act, late_key = rng.choice(["lot"] * 7 + ["all-stop", "all-stop", "frequent", "auto", "auto"]), list(rng.choice(have)[:3])
+                    if act == "lot":
+                        at_row = rng.choice([1, 2, 5, 12, "3", 0, "x"] if rng.random() < 0.2 else [1, 2, 5, 12])
+                        payload["row"] = at_row
+                        payload["rows"].setdefault(str(at_row), {})["LOT"] = rng.choice(["N7131T0", "N7131T0", " A123456 ", "A123456", "Z999999", "G1", ""])
+                        payload |= rng.choice([{}, {}, {"hiki_no": rng.choice(["2", "10", "1", "9", ""])}])
+                    elif act == "all-stop":
+                        payload = {"reason": rng.choice(["清掃", " 段取り", "無い名前", ""]), "code": rng.choice(["V", "", "ア", "99"]), "worker": rng.choice(["人1", "人1・人2", " 人3 ", "人1", ""])}
+                    elif act == "auto":
+                        held["rules"] = m.agg_exclude.Rules(workers={"人1", "人2"})
+                        if rng.random() < 0.8:
+                            repo.conn.execute("UPDATE daily_header SET worker='人1' WHERE report_date=? AND line=? AND shift=?", late_key)
+                            repo.conn.commit()
                 calls.clear(), views.clear(), pressed.clear(), mark.clear()
                 held["overdue"].unlink(missing_ok=True)
                 before = hand_rows(root / "手元.db")
                 token = {"X-Tool-Token": "t", "Host": "127.0.0.1"}
                 args = {k: v for k, v in (payload.get("opened") or {}).items() if v is not None}
+                if act in ("frequent", "auto"):
+                    with made.test_request_context():
+                        if act == "frequent":
+                            go = [c["code"] for c in routes._frequent_stops(ctx.line, routes._stop_choices())]
+                        else:
+                            skip = not auto.shift_is_auto(repo, *late_key)
+                            pages_at = repo.saved_pages(*late_key)
+                            times.clear()
+                            notes = auto.fill([late_key])
+                            go = {"skip": True} if skip else {"note": notes[0]} if notes else {}
+                            if times:
+                                go["save"] = [{"page": p, "state": s} for p, s in zip(pages_at, times, strict=True)]
+                    place = lambda v: json.loads(json.dumps(enc(no_place(v, root))))                         # noqa: E731
+                    after = hand_rows(root / "手元.db")
+                    steps.append({"now": now["at"].isoformat(), "given": place(calls[0]), "told": place({"go": go}), **place(snap()), "views": [], "before": {"daily_header": before["daily_header"][2]} if act == "auto" else {}, "after": {k: v[2] for k, v in after.items() if before[k] != v}})
+                    continue
                 got = client.get(ways[act], query_string=args if act == "key" else {}, headers=token) if act in ("open", "key") else client.post(ways[act], json=payload, headers=token)
                 given = calls[0] if calls and calls[0]["act"] == act else None
                 if given is None:
@@ -5084,7 +5175,7 @@ def _entry_screen(rng, many):
                 after = hand_rows(root / "手元.db")
                 place = lambda v: json.loads(json.dumps(enc(no_place(v, root))))                         # noqa: E731
                 steps.append({"now": now["at"].isoformat(), "given": place(given), "told": place(told), **place(dict(mark)), "views": [place(v) for v in late], "after": {k: v[2] for k, v in after.items() if before[k] != v}})
-            scenes.append({"tables": tables, "steps": steps})
+            scenes.append({"tables": tables, "steps": steps, **({"files": files} if more else {})})
             held["conn"].close()
     m.work_context.reset(), m.prev.gate().forget(), m.other.reset(), m.writer.reset()
     return {"scenes": scenes}
@@ -5132,7 +5223,7 @@ PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
+         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

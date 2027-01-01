@@ -14,7 +14,7 @@ use super::checks::{self, Ask, Page};
 use super::clock::{date_text, Candidate, Clock};
 use super::grid::{loose_int, row_of, toggle_mark, Grid, Shown, MARKS, ROWS};
 use super::times::{self, problems, shift_limit, stamp, Problem};
-use super::{factor, spread, trim, STOPS};
+use super::{factor, fill, spread, trim, STOPS};
 use crate::line_names;
 use crate::log;
 use crate::nippou::lots::day_of;
@@ -81,7 +81,7 @@ pub enum Out {
 
 pub type Body = Map<String, J>;
 
-fn with(mut body: Body, pairs: &[(&str, J)]) -> J {
+pub fn with(mut body: Body, pairs: &[(&str, J)]) -> J {
     pairs.iter().for_each(|(k, v)| { body.insert((*k).into(), v.clone()); });
     J::Object(body)
 }
@@ -90,12 +90,12 @@ pub fn error(code: &str, message: &str) -> J {
     json!({"error": {"code": code, "message": message}})
 }
 
-fn error_at(code: &str, message: &str, field: &str) -> J {
+pub fn error_at(code: &str, message: &str, field: &str) -> J {
     json!({"error": {"code": code, "message": message, "field": field}})
 }
 
 /// Python の `str(辞書.get(鍵, ""))`
-fn said(v: &J, name: &str) -> String {
+pub fn said(v: &J, name: &str) -> String {
     v.get(name).map_or(String::new(), py_str)
 }
 
@@ -156,7 +156,7 @@ impl<'a> Screen<'a> {
 
     // ---------------------------------------------------------- いまの直
     /// 時計の(報告日・直)
-    fn clock_key(&self) -> (String, String) {
+    pub fn clock_key(&self) -> (String, String) {
         let day_shift = self.ctx.day_shift();
         (date_text(self.clock.today(self.now, day_shift)), self.clock.now(self.now, day_shift))
     }
@@ -249,7 +249,7 @@ impl<'a> Screen<'a> {
     }
 
     /// 集計から除く作業者か(時間は自動で入る)
-    fn time_locked(&self, worker: &str) -> bool {
+    pub fn time_locked(&self, worker: &str) -> bool {
         let auto = &self.given["auto"];
         let has = |list: &str, name: &str| auto[list].as_array().is_some_and(|a| a.iter().any(|v| v == name));
         strip(worker).split(|c| is_space(c) || "・,、/".contains(c)).filter(|n| !n.is_empty())
@@ -278,7 +278,7 @@ impl<'a> Screen<'a> {
         Ask { key: key.clone(), codes: codes.clone(), admin, skip: false, screen: None }
     }
 
-    fn gate(&self, key: &Key, read_only: bool) -> Done<Gate> {
+    pub fn gate(&self, key: &Key, read_only: bool) -> Done<Gate> {
         let left = around::left_behind(self.store, key, self.ctx.editor, &self.known)?;
         around::write_overdue(text(self.given, "overdue"), &left, self.now.date());
         let started = !left.is_empty() && !self.store.page_numbers(key)?.is_empty();
@@ -423,7 +423,7 @@ impl<'a> Screen<'a> {
     }
 
     /// 画面に出ているページと書き先が違うとき、その中身
-    fn mismatch(&self) -> Done<Option<J>> {
+    pub fn mismatch(&self) -> Done<Option<J>> {
         let (opened, raw) = (self.opened(), &self.payload["opened"]);
         if !opened.filled() {
             return Ok(None);
@@ -460,7 +460,7 @@ impl<'a> Screen<'a> {
         Ok(None)
     }
 
-    fn moved(found: J, silent: bool) -> Out {
+    pub fn moved(found: J, silent: bool) -> Out {
         if silent {
             return Out::Reply(200, json!({"saved": false, "skipped": "画面のページと書き先が違うので保存しませんでした", "page_moved": found}));
         }
@@ -471,7 +471,7 @@ impl<'a> Screen<'a> {
     }
 
     /// 固定が外れて書き先が動いたとき、画面に出ているほうのページ
-    fn screen_key(&self) -> Done<Option<PageKey>> {
+    pub fn screen_key(&self) -> Done<Option<PageKey>> {
         let opened = self.opened();
         if self.ctx.recall.active || !opened.filled() {
             return Ok(None);
@@ -493,7 +493,7 @@ impl<'a> Screen<'a> {
         })
     }
 
-    fn line_refusal(&self) -> Option<Out> {
+    pub fn line_refusal(&self) -> Option<Out> {
         if !self.ctx.line_known() {
             return Some(Out::Reply(409, error("line_undecided", LINE_GATE)));
         }
@@ -936,6 +936,10 @@ impl<'a> Screen<'a> {
             "verify" => self.verify(),
             "distribute-times" => self.distribute(false),
             "distribute-lot" => self.distribute(true),
+            "lot" => fill::lookup(&mut self),
+            "all-stop" => fill::all_stop(&mut self),
+            "frequent" => Ok(Out::Go(json!(self.store.frequent_stops(&self.ctx.line, &names(&self.given["texts"]))?))),
+            "auto" => spread::auto(&self).map(Out::Go),
             other => Err(format!("知らない画面の仕事です: {other}")),
         }?;
         let mut answer = match out {

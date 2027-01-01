@@ -184,25 +184,69 @@ fn screen_told(given: &J, answer: &J) -> J {
 
 #[test]
 fn 入力の画面の答えは_Python_と同じ() {
-    let g = golden("日5_画面.json");
+    compare("日5_画面.json", "日5 入力の画面");
+}
+
+#[test]
+fn ロットの自動入力と全停入力が_Python_と同じ() {
+    compare("日5_自動.json", "日5 ロットの自動入力・全停入力・よく使う・自動の割り振り");
+}
+
+/// 仕掛などのファイルを、見本のとおりに作る
+fn plant_files(root: &Path, files: &J) {
+    for (name, tables) in files.as_object().unwrap() {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if tables == "壊れた" { std::fs::write(&path, vec![b'x'; 3000]).unwrap() } else { build_db(&path, tables) }
+    }
+    std::fs::create_dir_all(root.join("写し")).unwrap();
+}
+
+/// `<場所>` を、いま試す場所に
+fn at_place(v: &J, root: &Path) -> J {
+    match v {
+        J::String(t) => json!(t.replace("<場所>", &root.to_string_lossy())),
+        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), at_place(x, root))).collect()),
+        J::Array(a) => a.iter().map(|x| at_place(x, root)).collect(),
+        v => v.clone(),
+    }
+}
+
+/// 自動の割り振りの答えから、記録だけに使うものを除く
+fn without_log(mut told: J) -> J {
+    for name in ["count", "span"] {
+        told.pointer_mut("/told/go").and_then(J::as_object_mut).map(|go| go.remove(name));
+    }
+    told
+}
+
+fn compare(name: &str, title: &str) {
+    let g = golden(name);
     let mut d = Diff::default();
     for (n, scene) in list(&g["scenes"]).iter().enumerate() {
         let temp = Temp::new("screen");
         let (hand, late) = (temp.0.join("手元.db"), temp.0.join("放置.json"));
         build_db(&hand, &scene["tables"]);
         Connection::open(&hand).unwrap().pragma_update(None, "user_version", 1).unwrap();
+        if scene["files"].is_object() {
+            plant_files(&temp.0, &scene["files"]);
+        }
         for (i, step) in list(&scene["steps"]).iter().enumerate() {
             let at = || format!("場面{n} {i} {} {}", step["given"]["act"], step["now"]);
             let put = |given: &J| {
-                let mut given = plain(given);
+                let mut given = at_place(&plain(given), &temp.0);
                 given["places"] = json!([hand]);
                 given["overdue"] = json!(late);
                 given
             };
             let _ = std::fs::remove_file(&late);
+            for (table, rows) in step["before"].as_object().into_iter().flatten() {
+                refill(&hand, table, rows);
+            }
             let given = put(&step["given"]);
             let got = ask("entry", &given, s(&step["now"]).parse().unwrap());
             let told = said(got, |v| screen_told(&given, &v));
+            let told = no_place(&if given["act"] == "auto" { without_log(told) } else { told }, &temp.0);
             let want = json!({"told": step["told"], "ctx": step["ctx"], "gate": step["gate"], "pressed": step["pressed"]});
             d.same(at, &want, &enc_all(&told));
             d.same(|| at() + " 放置", &step["overdue"], &std::fs::read_to_string(&late).map_or(J::Null, |t| json!(t)));
@@ -215,5 +259,5 @@ fn 入力の画面の答えは_Python_と同じ() {
             }
         }
     }
-    d.end("日5 入力の画面");
+    d.end(title);
 }

@@ -2,6 +2,7 @@
 //!
 //! 仕掛は、1つ目の場所に無ければ2つ目を探す。1つも読めなければ「読めない」。「無い」とは言わない
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use super::course::{self, Size};
 use crate::access_bridge::{import_table, sql_literal, AccessError, Runner, TextRow};
 use crate::connection::file_state;
 use crate::log;
-use crate::pynum::{py_float, strip};
+use crate::pynum::{digit, is_space, py_float, py_int, strip};
 use crate::pyos::file_name;
 use crate::source_db::Copier;
 
@@ -36,6 +37,8 @@ pub struct Places {
     /// 読めなかったときに、読み直すまで待つ長さ
     pub wait: Duration,
     pub rules: super::auto::Rules,
+    /// 2つ目の値を使ったときの断り
+    pub notes: RefCell<Vec<String>>,
 }
 
 /// 単位質量と係数
@@ -67,6 +70,36 @@ fn unread(path: &Path, e: &AccessError) -> String {
         }
     }
     format!("{name} を読めません({}): {}", path.display(), e.message)
+}
+
+const COIL_TABLES: [&str; 2] = ["仕掛", "実績"];
+const COIL_DATE: &str = "BOX実績_作業開始_日付";
+
+/// 頭の数字(`least`〜`most` 桁)と残り
+fn digits(text: &str, least: usize, most: usize) -> Option<(&str, &str)> {
+    let end = text.char_indices().take(most).take_while(|(_, c)| digit(*c).is_some()).map(|(i, c)| i + c.len_utf8()).last().unwrap_or(0);
+    (text[..end].chars().count() >= least).then(|| text.split_at(end))
+}
+
+fn two(text: &str) -> String {
+    format!("{:02}", py_int(text).unwrap_or(0))
+}
+
+/// 「2026-08」
+fn year_month(text: &str) -> String {
+    let found = digits(text.trim_start_matches(is_space), 4, 4).and_then(|(year, rest)| Some((year, digits(rest.strip_prefix(['-', '/', '.'])?, 1, 2)?.0)));
+    found.map_or(String::new(), |(year, month)| format!("{year}-{}", two(month)))
+}
+
+/// 日付を、字の並びで比べられる形に
+fn sortable_date(text: &str) -> String {
+    let text = strip(text).replace('/', "-");
+    let found = digits(&text, 4, 4).and_then(|(year, rest)| {
+        let (month, rest) = digits(rest.strip_prefix('-')?, 1, 2)?;
+        let (day, rest) = digits(rest.strip_prefix('-')?, 1, 2)?;
+        (!rest.contains('\n')).then(|| format!("{year}-{}-{}{rest}", two(month), two(day)))
+    });
+    found.unwrap_or(text)
 }
 
 type Keep = fn(&TextRow) -> bool;
@@ -106,7 +139,11 @@ impl Places {
                 if index > 0 {
                     log::info(NAME, &format!("{label}: 1つ目に無かったので {}つ目で見つけました({})", index + 1, path.display()));
                     if let Some(why) = problems.first() {
-                        log::warn(NAME, &format!("{label}: 第1パスの {} を読めなかったので、第2パス({})の値です(古いかもしれません): {why}", file_name(&paths[0]), path.display()));
+                        let note = format!("第1パスの {} を読めなかったので、第2パス({})の値です(古いかもしれません): {why}", file_name(&paths[0]), path.display());
+                        log::warn(NAME, &format!("{label}: {note}"));
+                        if !self.notes.borrow().contains(&note) {
+                            self.notes.borrow_mut().push(note);
+                        }
                     }
                 }
                 return Ok(Some((rows, index)));
@@ -170,6 +207,52 @@ impl Places {
         Ok(self.search(&self.orders, &filter, &format!("オーダーNo検索 order_no={order}"), |_| true, 1)?.and_then(|f| f.0.into_iter().next()))
     }
 
+    /// コイルの割り数(縦・横)。読めない・無いときは `None`
+    pub fn coil(&self, paths: &[PathBuf], lot: &str, month: &str) -> Option<(String, String)> {
+        let filter = format!("[ﾛｯﾄ番号]={}", sql_literal(lot, "TEXT"));
+        for (index, path) in paths.iter().enumerate() {
+            let named = path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == "ls4lot");
+            let found = match self.table(path, COIL_TABLES[0], &filter) {
+                Err(e) if no_such_table(&e) => self.table(path, COIL_TABLES[1], &filter),
+                found => found,
+            };
+            let rows = match found {
+                Ok(rows) => rows,
+                Err(e) => {
+                    log::warn(NAME, &format!("コイル割り数を読めませんでした({}つ目 {}) lot_no={lot}: {}", index + 1, path.display(), unread(path, &e)));
+                    continue;
+                }
+            };
+            let (row, names) = if named {
+                (rows.last(), ["当工程設計_縦割数", "当工程設計_横割数"])
+            } else {
+                let mut best: Option<(&TextRow, String)> = None;
+                for row in rows.iter().filter(|r| year_month(get(r, COIL_DATE)) == month) {
+                    let day = sortable_date(get(row, COIL_DATE));
+                    if best.as_ref().is_none_or(|(_, b)| day > *b) {
+                        best = Some((row, day));
+                    }
+                }
+                (best.map(|b| b.0), ["BOX設計_縦割数", "BOX設計_横割数"])
+            };
+            if let Some(row) = row {
+                let [v, h] = names.map(|n| strip(get(row, n)).to_string());
+                return Some((v, h));
+            }
+        }
+        log::info(NAME, &format!("コイル割り数にヒットなし lot_no={lot}(今の年月 {month})"));
+        None
+    }
+
+    /// 包装仕様の注意の行。読めなければ空
+    pub fn pack_notes(&self, table: &str, number: &str) -> Vec<TextRow> {
+        let filter = format!("[包装仕様NO]={}", sql_literal(number, "TEXT"));
+        self.table(&self.material, table, &filter).unwrap_or_else(|e| {
+            log::warn(NAME, &format!("注意_包装仕様 の取得に失敗しました 包装仕様NO={number} error={e}"));
+            vec![]
+        })
+    }
+
     fn weights(&self, table: &str, name: &str) -> Vec<TextRow> {
         self.table(&self.material, table, "").unwrap_or_else(|e| {
             log::warn(NAME, &format!("{name}マスタの取得に失敗しました error={e}"));
@@ -199,7 +282,7 @@ fn box_final<'a>(row: &'a TextRow, name: &str) -> &'a str {
 pub struct Allocation {
     lot: String,
     pub order: String,
-    number: String,
+    pub number: String,
     quantity: String,
     adjust: String,
 }
@@ -212,26 +295,33 @@ impl Allocation {
 }
 
 pub struct Lot {
-    row: TextRow,
-    boxed: Size,
-    source: &'static str,
+    pub row: TextRow,
+    pub boxed: Size,
+    pub source: &'static str,
 }
 
 impl Lot {
     /// 画面の `lot` と `size` と `g_course`
     pub fn json(&self) -> (J, J, J) {
         let t = |name| get(&self.row, name);
-        let made = ["製造板厚", "製造板幅", "製造板丈"].map(|n| number(t(n)));
+        let made = self.made();
         let (size, g) = course::read(t("設計_設備ｺｰｽ"), made, self.boxed, self.source);
         let lot = json!({"lot_no": t("ﾛｯﾄ番号"), "order_no": t("ｵｰﾀﾞｰ番号"), "inspection_no": t("検査番号"), "material": t("製造材質"), "temper": t("製造調質"), "thickness_mm": made[0], "width_mm": made[1], "length_mm": made[2],
-                         "usage_code": t("用途ｺｰﾄﾞ"), "course": t("設計_設備ｺｰｽ"), "customer": t("取引先名"), "delivery": t("納入先名"), "sender": t("送り先名"), "usage_name": t("用途名"), "box_sheets": box_final(&self.row, "枚本数"),
+                         "usage_code": t("用途ｺｰﾄﾞ"), "course": t("設計_設備ｺｰｽ"), "customer": t("取引先名"), "delivery": t("納入先名"), "sender": t("送り先名"), "usage_name": t("用途名"), "box_sheets": self.box_sheets(),
                          "interleaf_flag": t("梱包_合紙"), "cast_no": t("鋳造番号"), "box_thickness_mm": self.boxed[0], "box_width_mm": self.boxed[1], "box_length_mm": self.boxed[2], "box_source": self.source, "unit_weight": strip(t("製品単重"))});
         (lot, json!({"thickness_mm": size[0], "width_mm": size[1], "length_mm": size[2]}), json!(g))
     }
 
+    pub fn made(&self) -> Size {
+        ["製造板厚", "製造板幅", "製造板丈"].map(|n| number(get(&self.row, n)))
+    }
+    pub fn box_sheets(&self) -> &str {
+        box_final(&self.row, "枚本数")
+    }
+
     /// JSON に書けない数(無限大など)が無いか
     pub fn plain(&self) -> bool {
-        self.boxed.iter().all(|v| v.is_finite()) && ["製造板厚", "製造板幅", "製造板丈"].iter().all(|n| number(get(&self.row, n)).is_finite())
+        self.boxed.iter().all(|v| v.is_finite()) && self.made().iter().all(|v| v.is_finite())
     }
 }
 

@@ -5,6 +5,7 @@ pub mod checks;
 pub mod clock;
 pub mod dec;
 pub mod factor;
+pub mod fill;
 pub mod grid;
 pub mod screen;
 pub mod split;

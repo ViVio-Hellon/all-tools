@@ -222,6 +222,105 @@ pub fn add_breaks(b: &BreakPlan, plan: &Plan, targets: &[Spot], all: &[Spot], pa
     Ok(out)
 }
 
+/// 行と、始まり・終わり(「7:00」の形)
+type Placed = (Spot, String, String);
+
+fn placed_at(targets: &[Spot], plan: &Plan, start: i64) -> Vec<Placed> {
+    targets.iter().zip(&plan.slots).map(|(t, (a, z))| (*t, at(start, *a), at(start, *z))).collect()
+}
+
+fn write_all(pages: &mut BTreeMap<i64, Grid>, placed: &[Placed], added: &Added) {
+    for ((n, r), a, z) in placed {
+        if let Some(grid) = pages.get_mut(n) {
+            for (hour, minute, text) in [("KZ", "KH", a), ("SZ", "SH", z)] {
+                let (h, m) = text.split_once(':').unwrap_or((text, ""));
+                grid.set(*r, hour, h);
+                grid.set(*r, minute, m);
+            }
+        }
+    }
+    for w in &added.writes {
+        if let Some(grid) = pages.get_mut(&w.at.0) {
+            w.set.iter().for_each(|(f, v)| grid.set(w.at.1, f, v));
+            grid.set(w.at.1, "break_range", &w.range);
+        }
+    }
+}
+
+fn stop_kinds(s: &Screen) -> split::StopKinds {
+    split::stop_kinds(s.given["reasons"].as_array().into_iter().flatten().map(|r| (r[0].as_str().unwrap_or(""), r[1].as_str().unwrap_or(""))))
+}
+
+fn filled(pages: &BTreeMap<i64, Grid>) -> Vec<Spot> {
+    pages.iter().flat_map(|(n, g)| g.rows.iter().filter(|(_, v)| split::is_filled(v)).map(move |(r, _)| (*n, *r))).collect()
+}
+
+/// 集計から除く作業者の直の時間を、自動で割り振る(元: `app/auto_time.py`)。
+/// `{"skip"}` 対象でない・`{"note"}` できなかったわけ・`{"save", "note", "log"}` 保存するページ
+pub fn auto(s: &Screen) -> Done<J> {
+    let of = &s.given["key"];
+    let (date, line, shift) = (text(of, 0), text(of, 1), text(of, 2));
+    let found = s.store.entry_pages(&(date.into(), line.into(), shift.into()))?;
+    if found.is_empty() || found.iter().any(|p| !s.time_locked(p.head.first().map_or("", String::as_str))) {
+        return Ok(json!({"skip": true}));
+    }
+    let note = |why: &str| Ok(json!({"note": format!("{date} {shift}: {why}")}));
+    let (start_text, end_text) = super::clock::Clock::for_line(&s.shifts, line).bounds_text(shift);
+    let (Some(start), Some(end)) = (hhmm(&start_text), hhmm(&end_text)) else {
+        return note("直の開始・終了が分からないので時間を自動で割り振れませんでした");
+    };
+    let total = (end - start).rem_euclid(DAY);
+    let mut pages: BTreeMap<i64, Grid> = found.iter().map(|p| (p.page, Grid::from_page(p))).collect();
+    let targets = filled(&pages);
+    for (n, r) in &targets {
+        if let Some(grid) = pages.get_mut(n) {
+            ["KZ", "KH", "SZ", "SH", "break_range"].into_iter().chain(STOPS.into_iter().flat_map(|(c, m)| [c, m])).for_each(|f| grid.set(*r, f, ""));
+        }
+    }
+    // 停止を消すと、打った行ではなくなる行がある
+    let targets: Vec<Spot> = targets.into_iter().filter(|(n, r)| split::is_filled(&pages[n].rows[r])).collect();
+    if targets.is_empty() {
+        return Ok(json!({}));
+    }
+    let rows: Vec<Fields> = targets.iter().map(|(n, r)| pages[n].rows[r].clone()).collect();
+    let before = last_lot(s.store, (date, line, shift))?;
+    let kinds = lot_runs(&rows, before.as_ref().map(|(l, v)| (l.as_str(), v.as_str())));
+    let stops: Vec<Dec> = rows.iter().map(stop_total).collect();
+    let (weights, _) = pack_weights(&rows.iter().map(row_packs).collect::<Vec<_>>());
+    let (weights, _) = adjust_weights(&weights, &rows, &kinds, &Factors::read(&s.given["factors"]), &stop_kinds(s));
+    let mut added = Added::default();
+    let plan = if pages.values().any(|g| g.day_shift) {
+        split::split(&stops, total, &[], &weights, 0, STEP)
+    } else {
+        let span = Span { shift_start: start, shift_total: total, start, total, from_start: false, window: rest::shift_window(&start_text, &end_text) };
+        let b = plan_breaks(&rows, &(0..rows.len()).collect::<Vec<_>>(), &span);
+        let pins: Vec<(usize, i64, i64)> = b.pins.iter().map(|p| (p.0, p.1, p.2)).collect();
+        let plan = split_pinned(&stops, total, &pins, &b.skip, &weights, 0, STEP);
+        if let Ok(plan) = &plan {
+            match add_breaks(&b, plan, &targets, &targets, &pages, start) {
+                Ok(found) => added = found,
+                Err(why) => return note(&why),
+            }
+        }
+        plan
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(why) => return note(&format!("時間を自動で割り振れませんでした({why})")),
+    };
+    write_all(&mut pages, &placed_at(&targets, &plan, start), &added);
+    for grid in pages.values_mut() {
+        s.recalculate(grid, shift)?;
+    }
+    let count = targets.len();
+    Ok(json!({"save": pages.iter().map(|(n, g)| json!({"page": n, "state": grid_json(g)})).collect::<Vec<_>>(), "count": count, "span": [start_text, end_text],
+        "note": format!("{date} {shift}: 集計から除く作業者の直なので、時間を自動で割り振りました({count}行)")}))
+}
+
+fn text(v: &J, at: usize) -> &str {
+    v[at].as_str().unwrap_or("")
+}
+
 pub fn run(s: &mut Screen, lot: bool, screen_key: Option<PageKey>) -> Done<Out> {
     let (date, line, shift, page) = match &screen_key {
         Some(key) => key.clone(),
@@ -235,7 +334,7 @@ pub fn run(s: &mut Screen, lot: bool, screen_key: Option<PageKey>) -> Done<Out> 
     let total = (end - start).rem_euclid(DAY);
     let mut pages: BTreeMap<i64, Grid> = s.store.entry_pages(&(date.clone(), line.clone(), shift.clone()))?.iter().filter(|p| p.page != page).map(|p| (p.page, Grid::from_page(p))).collect();
     pages.insert(page, Grid::parse(s.payload));
-    let all: Vec<Spot> = pages.iter().flat_map(|(n, g)| g.rows.iter().filter(|(_, v)| split::is_filled(v)).map(move |(r, _)| (*n, *r))).collect();
+    let all = filled(&pages);
     let all_rows: Vec<Fields> = all.iter().map(|(n, r)| pages[n].rows[r].clone()).collect();
     let before = last_lot(s.store, (&date, &line, &shift))?;
     let all_kinds = lot_runs(&all_rows, before.as_ref().map(|(l, v)| (l.as_str(), v.as_str())));
@@ -259,8 +358,7 @@ pub fn run(s: &mut Screen, lot: bool, screen_key: Option<PageKey>) -> Done<Out> 
     let (targets, rows, kinds) = (&all[range.clone()], &all_rows[range.clone()], &all_kinds[range.clone()]);
     let stops: Vec<Dec> = rows.iter().map(stop_total).collect();
     let (weights, by_packs) = pack_weights(&rows.iter().map(row_packs).collect::<Vec<_>>());
-    let reasons: Vec<(&str, &str)> = s.given["reasons"].as_array().into_iter().flatten().map(|r| (r[0].as_str().unwrap_or(""), r[1].as_str().unwrap_or(""))).collect();
-    let (weights, adjust_notes) = adjust_weights(&weights, rows, kinds, &Factors::read(&s.given["factors"]), &split::stop_kinds(reasons));
+    let (weights, adjust_notes) = adjust_weights(&weights, rows, kinds, &Factors::read(&s.given["factors"]), &stop_kinds(s));
     let origin = if lot { span_start } else { 0 };
     let chosen: Vec<usize> = range.collect();
     let mut added = Added::default();
@@ -287,7 +385,7 @@ pub fn run(s: &mut Screen, lot: bool, screen_key: Option<PageKey>) -> Done<Out> 
         Err(why) => return refuse(&why),
     };
     let overwrite = rows.iter().filter(|v| typed(v, &["KZ", "KH", "SZ", "SH"])).count();
-    let placed: Vec<(Spot, String, String)> = targets.iter().zip(&plan.slots).map(|(t, (a, z))| (*t, at(span_start, *a), at(span_start, *z))).collect();
+    let placed = placed_at(targets, &plan, span_start);
     let numbers: BTreeSet<i64> = targets.iter().map(|t| t.0).collect();
     let count = placed.len();
     let summary = json!({
@@ -298,21 +396,7 @@ pub fn run(s: &mut Screen, lot: bool, screen_key: Option<PageKey>) -> Done<Out> 
     if crate::pyjson::truthy(&s.payload["dry_run"]) {
         return Ok(Out::Reply(200, summary));
     }
-    for ((n, r), a, z) in &placed {
-        if let Some(grid) = pages.get_mut(n) {
-            for (hour, minute, text) in [("KZ", "KH", a), ("SZ", "SH", z)] {
-                let (h, m) = text.split_once(':').unwrap_or((text, ""));
-                grid.set(*r, hour, h);
-                grid.set(*r, minute, m);
-            }
-        }
-    }
-    for w in &added.writes {
-        if let Some(grid) = pages.get_mut(&w.at.0) {
-            w.set.iter().for_each(|(f, v)| grid.set(w.at.1, f, v));
-            grid.set(w.at.1, "break_range", &w.range);
-        }
-    }
+    write_all(&mut pages, &placed, &added);
     // ほかのページは保存して、開いているページは画面へ返す(保存はふだんの「保存」でする)
     let (mut problem, mut save) = (J::Null, Vec::new());
     for (n, grid) in &mut pages {

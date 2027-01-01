@@ -24,14 +24,11 @@ def table(path: Path, name: str, rows: list[dict]) -> None:
     conn.close()
 
 
-def main() -> int:
-    from nippou import admin_password, user_settings
-    from nippou.config import KEY_ADMIN_PASSWORD, KEY_REPORT_OUT_DIR, KEY_TERMINAL_LINE, KEY_WIP_DIR2, SETTINGS
+def wip(place: Path) -> None:
+    """仕掛ロット・引当・受注。"""
+    from nippou import user_settings
+    from nippou.config import KEY_WIP_DIR2, SETTINGS
 
-    place = Path(sys.argv[1]).parent
-    user_settings.save(KEY_TERMINAL_LINE, "HVC")
-    user_settings.save(KEY_REPORT_OUT_DIR, str(place / "一つ目"))
-    user_settings.save(KEY_ADMIN_PASSWORD, admin_password.hashed(KEY))
     second = place / "二つ目の仕掛"
     second.mkdir()
     user_settings.save(KEY_WIP_DIR2, str(second))
@@ -53,6 +50,17 @@ def main() -> int:
     table(allocations, name, [piece("A000001", "J1"), piece("A000002", "J1"), piece("A000002", "J2")])
     table(orders, name, [order("J1"), order("J2", VC_表="", 包装仕様NO="1P0001")])
     table(second / lots.name, name, [lot("B000001", BOX最終実績_板幅=None)])
+
+
+def main() -> int:
+    from nippou import admin_password, user_settings
+    from nippou.config import KEY_ADMIN_PASSWORD, KEY_REPORT_OUT_DIR, KEY_TERMINAL_LINE, SETTINGS
+
+    place = Path(sys.argv[1]).parent
+    user_settings.save(KEY_TERMINAL_LINE, "HVC")
+    user_settings.save(KEY_REPORT_OUT_DIR, str(place / "一つ目"))
+    user_settings.save(KEY_ADMIN_PASSWORD, admin_password.hashed(KEY))
+    wip(place)
     SETTINGS.gw_material_master_path.unlink(missing_ok=True)
     table(SETTINGS.gw_material_master_path, SETTINGS.gw_material_master_table,
           [{"番号": n, "梱包資材名": m, "単位質量": 0.5, "係数": 1.05} for n, m in enumerate(("ダンプレート", "外装紙", "合紙", "帯鉄シール無", "帯鉄シール有", "PETバンド", "ポリシート", "縦バンドアングル", "ハードボード"))])

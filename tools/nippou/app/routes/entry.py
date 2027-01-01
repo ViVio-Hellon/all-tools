@@ -1018,6 +1018,9 @@ def _frequent_stops(line: str, choices: list[dict]) -> list[dict]:
     texts = {r["code"]: r["text"] for group in choices for r in group["reasons"]}
     if not texts:
         return []
+    told = entry_exe.ask("frequent", texts=sorted(texts))
+    if told is not None:
+        return [{"code": code, "text": texts[code]} for code in told["go"]]
     try:
         used = get_repo().recent_stop_codes(line)
     except Exception:                             # noqa: BLE001 - 並ばないだけ
@@ -2907,6 +2910,9 @@ def lookup_lot():
     見分けが付きません。`hiki_no` を添えて呼び直すと、その引当で埋めます。
     """
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.lot(payload)
+    if told is not None:
+        return told
     try:
         row = int(payload.get("row", 0))
     except (TypeError, ValueError):

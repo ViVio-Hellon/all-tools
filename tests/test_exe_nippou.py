@@ -404,8 +404,8 @@ class NippouTests(_exe.ExeCase):
             self._end(self.run_)
 
     def typed(self, name: str, python: bool) -> list:
-        """日報入力の画面: 開く・打つ・保存・新しいページ・割り振り・見張り・直の始末。いまの直へ書く。"""
-        self.open(name, python, "_nippou_push.py")
+        """日報入力の画面: 開く・打つ・保存・新しいページ・割り振り・見張り・直の始末・ロットの自動入力・全停入力。いまの直へ書く。"""
+        self.open(name, python, "_nippou_entry.py")
         try:
             def sheet(rows, **more):
                 cells = lambda n: {"LOT": f"G{n:06}", "KEN": "10", "MAI": "10", "TUT": "1", "CON": "10"}        # noqa: E731
@@ -434,6 +434,12 @@ class NippouTests(_exe.ExeCase):
             ended["rows"]["1"].update(SZ=f"{(start + 4) % 24:02}", SH="00")       # 最後のロットは、終わりの時刻を打ってから
             out += [post("distribute-lot", ended), post("distribute-times", {"dry_run": True, **sheet([20, 21])}), post("distribute-times", sheet([20, 21]))]
             out += [self.raw("/api/settings/recall", {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1})["message"], post("state", {}), post("newpage", {}), post("start-next", {}), post("pick-shift", {}), self.page("/")]
+            self.raw("/api/settings/back", {})
+            out += [post("lot", {**sheet([1, 2]), "row": at, **more, "rows": {str(at): {"LOT": number}}}) for at, number, more in ((3, "A000001", {}), (1, "A000002", {}), (1, "A000002", {"hiki_no": "1"}), (2, "B000001", {}), (1, "Z999999", {}), (1, "A1", {}), (0, "A000001", {}))]
+            out += [self.get("/api/staff/members"), self.get("/api/staff/preselect", {"current": "甲 丙　無", "roster": ["丙", "甲"]}), self.get("/api/staff/apply", {"current": "甲 助", "names": ["丙"], "roster": ["丙", "甲"]}), self.get("/api/formstop/reasons")]
+            stop = {"reason": "段取り変更", "worker": "乙"}
+            out += [self.get("/api/formstop/execute", body) for body in ({}, {**stop, "worker": ""}, {**stop, "reason": "無い"}, stop, {"code": "イ", "worker": "乙"})]
+            out += [post("close", {}), self.page("/")]
             out.append(self.settled())
             self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False), self.log()[-3000:])
             return out
@@ -452,7 +458,10 @@ class NippouTests(_exe.ExeCase):
                 want, got = ({k: v for k, v in a.items() if b.get(k) != v} for a, b in ((want, got), (got, want)))
             self.assertEqual(want, got, number)
         codes = [(x[0].rsplit("/", 1)[-1], x[1]) for x in by_python if isinstance(x, list) and isinstance(x[1], int)]
-        self.assertEqual([c for c in codes if c[1] != 200], [("check", 400), ("newpage", 422), ("save", 409), ("newpage", 422), ("pick-shift", 409)], "断るところは断る")
+        self.assertEqual([c for c in codes if c[1] != 200], [("check", 400), ("newpage", 422), ("save", 409), ("newpage", 422), ("pick-shift", 409), ("lot", 400)], "断るところは断る")
+        self.assertEqual([x[2]["lot"]["state"] for x in by_python if isinstance(x, list) and x[0].endswith("/lot") and "lot" in x[2]], ["filled", "choose", "filled", "filled", "no_lot", "short"])
+        self.assertEqual([x[2] for x in by_python if isinstance(x, list) and x[0].endswith("/execute")], [422, 422, 422, 200, 422], "全停は、直に1回だけ")
+        self.assertEqual([r[9:13] for r in by_python[-1]["daily_detail"] if r[:3] == ["2026年12月4日", "HVC", "2直"]][:3], [["15", "00", "17", "15"], ["17", "15", "20", "35"], ["20", "35", "22", "50"]], "集計から除く人の直は、時刻が入る")
         self.assertEqual([c for c in codes if "distribute" in c[0]], [("distribute-lot", 200)] + [("distribute-times", 200)] * 2)
         self.assertIn("G000020", str(by_python[-1]["daily_detail"]), "打った行が手元DB に残る")
 

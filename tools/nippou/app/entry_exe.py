@@ -6,6 +6,7 @@ exe が受け持つもの(``src-tauri/biz/src/nippou/entry/screen.rs``・``sprea
     打った値を受けて計算し直す・印・排他のチェック
     保存・新しいページ・時間の割り振りを、してよいか(断る理由と、そのときの画面)
     直を選ぶ・次の直を始める・前の直の知らせを閉じる・1分ごとの見張り・この直をチェック
+    ロットの自動入力(仕掛を読むことも)・全停入力・「よく使う」停止・集計から除く直の時間の割り振り(``fill.rs``)
 
 ここに残るもの
     手元DB・控え・集計CSV へ書く順番(書くこと自体は、それぞれの部品が exe に頼む)
@@ -119,22 +120,23 @@ def _take(told: dict[str, Any]) -> None:
         log_button_click(name, line=line, extra=extra)
 
 
-def ask(act: str, payload: Optional[dict] = None, **given: Any) -> Optional[dict[str, Any]]:
+def ask(act: str, payload: Optional[dict] = None, *, wait_sec: Optional[float] = None, **given: Any) -> Optional[dict[str, Any]]:
     """exe の答え(``{"status", "body"}`` か ``{"go"}``)。頼まない・答えが無いときは None。"""
     repo = get_repo()
     if not repo.by_exe():
         return None
-    told = repo.ask_exe("entry", act=act, payload=payload or {}, **_given(), **given)
+    wait = {} if wait_sec is None else {"wait_sec": wait_sec}
+    told = repo.ask_exe("entry", act=act, payload=payload or {}, **_given(), **given, **wait)
     if told is not None:
         _take(told)
     return told
 
 
-def reply(act: str, payload: Optional[dict] = None):
+def reply(act: str, payload: Optional[dict] = None, **given: Any):
     """画面へそのまま返せる応答。頼まない・答えが無いときは None。"""
     from flask import jsonify
 
-    told = ask(act, payload)
+    told = ask(act, payload, **given)
     return None if told is None else (jsonify(told["body"]), told["status"])
 
 
@@ -142,3 +144,11 @@ def view(state, key, message: str, problem) -> Optional[dict[str, Any]]:
     """画面1枚の中身。"""
     told = ask("view", after={"state": state_json(state), "key": list(key) if key else None, "message": message, "problem": problem_json(problem)})
     return None if told is None else told["body"]
+
+
+def lot(payload: dict):
+    """ロットの自動入力の応答。頼まない・答えが無いときは None。"""
+    from nippou.services import exe_desk
+
+    places = exe_desk.lot_places() if get_repo().by_exe() else None
+    return None if places is None else reply("lot", payload, gw=places, wait_sec=exe_desk.GW_LIMIT_SEC)
