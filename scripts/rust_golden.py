@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import datetime as datetime_module
 import hashlib
 import importlib
 import importlib.util
+import itertools
 import json
 import logging
 import logging.handlers
@@ -32,6 +34,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import unicodedata
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -2231,10 +2234,419 @@ def kanban_reads(rng, many):
     return {"stats": out, "traces": traces}
 
 
+# ==================================================================
+# 看3 看板: 盤・手元DB・共有DB(何台かで1つの共有DB を使う場面)
+# ==================================================================
+DESK_TABLES = ("meta", "line_source", "kanban_item", "line_status", "operation_log", "app_lock", "kanban_event", "kanban_comment", "comment_read")
+#: Python だけが書く記録(起動の段・画面の部品・持ち主を渡す前の仕事)
+DESK_OTHER = re.compile("このモードは|名乗りません|自動終了の見張り|アクセス権限|梱包資材マスタ|create_app|準備状態|終了処理|起動時の取り込み: ")
+
+
+class NoThread:
+    """裏の仕事を立てない(場面の中で、決めた所でだけ動かす)。"""
+
+    def __init__(self, *_a, **_k):
+        pass
+
+    def start(self):
+        pass
+
+    def join(self, timeout=None):
+        pass
+
+    def is_alive(self):
+        return False
+
+
+def desk_shared(rng, k):
+    """看板マスタの作り物。列の足りない表・型の違う番号・同じ番号・空の行も入れる。"""
+    out = []
+    for code in ("LVC", "HVC", "LS", "NS1", "コイル"):
+        if rng.random() < .05:
+            continue
+        extra = [k.COL_PERMANENT, k.COL_HOLD, k.COL_HOLD_AT]
+        columns = [*k.REQUIRED_COLUMNS, *[c for c in extra if rng.random() < .85]]
+        if rng.random() < .03:
+            columns.remove(k.COL_SHIPPED)
+        kind = rng.choice(["INTEGER", "TEXT", "VARCHAR(9)", "DOUBLE"])
+        out.append([f"CREATE TABLE [看板_{code}] (" + ", ".join(f"[{c}] {kind if c == k.COL_KEY else 'TEXT'}" for c in columns) + ")"])
+        for n in range(rng.randint(2, 9)):
+            out.append(desk_row(rng, k, code, columns, rng.choice([n + 1] * 9 + [f"{n + 1:03d}", f" {n + 1} ", chr(0xFF11 + n), f"A-{n}", None, "", 1])))
+    if rng.random() < .85:
+        columns = ["管理番号", "ライン名", "状態", "更新日時", *(["ホスト名"] if rng.random() < .8 else [])]
+        out.append(["CREATE TABLE [Form状態管理] (" + ", ".join(f"[{c}]" for c in columns) + ")"])
+        for n, name in enumerate(rng.sample(["LVC", "HVC", "倉庫", "コイル", "", None], rng.randint(0, 5))):
+            out.append([f"INSERT INTO [Form状態管理] VALUES ({','.join('?' * len(columns))})",
+                        *[rng.choice([n + 1, str(n + 1), None]), name, rng.choice(["開", "閉", "", None]), rng.choice(["2026/07/14 08:00:00", "", None]), "PC-9"][:len(columns)]])
+    if rng.random() < .3:
+        out += [["CREATE TABLE [看板履歴] ([ID], [日時], [ライン], [出来事])"], ["INSERT INTO [看板履歴] VALUES ('old1','2026/07/01 08:00:00','LVC','出した')"],
+                ["INSERT INTO [看板履歴] VALUES (NULL,'2026/07/01 08:00:00','LVC','出した')"]]
+    if rng.random() < .2:
+        out.append(["CREATE TABLE [看板コメント] ([ID] TEXT, [日時] TEXT, [ライン] TEXT, [管理番号] TEXT, [種類] TEXT, [端末] TEXT, [本文] TEXT)"])
+    return out
+
+
+def desk_row(rng, k, code, columns, number):
+    on, at = rng.random() < .4, "2026/07/13 10:00:00"
+    held = on and rng.random() < .2
+    values = {k.COL_KEY: number, k.COL_MATERIAL: rng.choice(["紙", "紙", "木", " 紙", "箱", "", None]), k.COL_SIZE: rng.choice(["大", "中", "小", "1x2", 5, " 大 "]),
+              k.COL_WANT: "〇" if on else rng.choice(["", None]), k.COL_UNWANT: "" if on else "〇", k.COL_ORDERED_AT: rng.choice([at, "2026/7/1 8:05"]) if on else "",
+              k.COL_SHIPPED: "〇" if rng.random() < .2 else "", k.COL_CONFIRMED_AT: rng.choice([at, ""]), k.COL_PERMANENT: rng.choice(["", "×", "〇"]),
+              k.COL_HOLD: "〇" if held else "", k.COL_HOLD_AT: at if held else ""}
+    return [f"INSERT INTO [看板_{code}] ({', '.join(f'[{c}]' for c in columns)}) VALUES ({','.join('?' * len(columns))})", *[values[c] for c in columns]]
+
+
+class DeskPc:
+    """看板を開いている1台。``start_app._serve`` をそのまま通す。"""
+
+    def __init__(self, m, root, name, mode, line, view_site, shared, no_import):
+        self.m, self.name, self.mode, self.beat = m, name, mode, None
+        self.home = root / name
+        self.home.mkdir()
+        self.conf = self.home / "config.json"
+        self.db = self.home / "kanban.sqlite3"
+        self.save(shared_db_path=str(shared), history_db_path=str(root / "看板履歴.sqlite3"), sqlite_path=str(self.db), line=line, host_name=name,
+                  access_db_path=str(root / "無い.sqlite3"), import_interval_sec=30, export_interval_sec=60, busy_timeout_ms=200, max_retry=0)
+        self.store = m.store.Store(str(self.db), host_name=name, busy_timeout_ms=200, max_retry=0)
+        self.store.ensure_schema()
+        self.app, self.kept, start = None, {}, m.start_app
+        if view_site:
+            self.store.set_view_site(True)
+        srv = SimpleNamespace(app=None, stop=lambda: None, mark_stage=lambda *a: None, mark_ready=lambda *a: None, mark_error=lambda why: self.kept.update(error=why))
+
+        def build(**given):
+            srv.app = self.app = m.web.create_app(mode, token="t", port=0, **given)
+        srv.build = build
+        shut = lambda store, importer, exporter: self.kept.update(importer=importer, exporter=exporter)                     # noqa: E731
+        with self.on(), mock.patch.multiple(start, _shutdown=shut, _leave_remote_stop=lambda: None, _watch_remote_stop=lambda *a: None, _blocked_by_remote_stop=lambda srv: False):
+            args = SimpleNamespace(config=str(self.conf), shared_db="", sqlite="", line="", no_import=no_import)
+            start._serve(args, start._load_config(args), self.store, mode, line, root, srv, NoThread(), watch_idle=False)
+
+    def save(self, **more):
+        old = json.loads(self.conf.read_text(encoding="utf-8")) if self.conf.exists() else {}
+        self.conf.write_text(json.dumps({**old, **more}, ensure_ascii=False), encoding="utf-8")
+
+    @contextlib.contextmanager
+    def on(self):
+        with mock.patch.object(self.m.presence, "_current", self.beat), mock.patch.object(self.m.presence, "host_name", lambda: f"{self.name}-本体"):
+            yield
+            self.beat = self.m.presence._current
+
+    def call(self, method, path, args, body):
+        got = self.app.test_client().open(path, method=method, query_string=args, json=body, headers={"X-Tool-Token": "t"})
+        return got.status_code, got.get_json(silent=True)
+
+    def scene(self):
+        return {"line": self.app.config["LINE"] or "", "view_site": bool(self.app.config["VIEW_SITE"])}
+
+
+def desk_steady(value, root):
+    text = json.dumps(value, ensure_ascii=False)
+    return text.replace(json.dumps(str(root), ensure_ascii=False)[1:-1], PLACE).replace(PLACE + "\\\\", PLACE + "/")
+
+
+ROUTES = {"board": ("GET", "/api/board"), "status": ("GET", "/api/status"), "comments": ("GET", "/api/comments"), "refresh": ("POST", "/api/refresh"),
+          "order": ("POST", "/api/board/order"), "ship": ("POST", "/api/board/ship"), "hold": ("POST", "/api/board/hold"), "acknowledge": ("POST", "/api/board/acknowledge"),
+          "post_comment": ("POST", "/api/comments"), "batch_reset": ("POST", "/api/board/batch-reset"), "batch_ship": ("POST", "/api/board/batch-ship"),
+          "clear_dropped": ("POST", "/api/dropped/clear"), "page": ("GET", "/board")}
+
+
+def desk_press(rng, pc, k):
+    """画面の要求を1つ決める。番号と版は、いま手元にある看板から選ぶ(ときどき、わざと違える)。"""
+    mine = ["order"] * 8 + ["hold"] * 5 + ["acknowledge", "acknowledge", "batch_reset"]
+    work = {"site": mine, "warehouse": ["ship"] * 9 + ["batch_ship"] * 3, "view": mine[::2]}[pc.mode]
+    route = rng.choice(work * 3 + ["order", "hold", "ship", "batch_ship", "batch_reset", "board", "status", "status", "page", "refresh", "refresh", "clear_dropped"] + ["comments"] * 5 + ["post_comment"] * 7)
+    lines = [pc.app.config["LINE"] or "LVC"] if pc.mode == "site" or (pc.app.config["LINE"] and rng.random() < .7) else ["LVC", "LVC", "HVC", "LS", "コイル"]
+    line = rng.choice(lines * 30 + ["", "NS1", "無い", None, 5])
+    items = pc.store.items(line) if isinstance(line, str) and line else []
+    unread = [no for no, (_n, u) in pc.store.comment_counts(line, "現場" if pc.mode == "site" else "倉庫").items() if u] if items else []
+    fit = {"ship": lambda i: i.is_ordered, "hold": lambda i: i.is_ordered, "acknowledge": lambda i: i.is_cancelled_while_shipping, "post_comment": lambda i: i.is_ordered,
+           "comments": lambda i: i.mgmt_no in unread}.get(route)
+    item = rng.choice([i for i in items if fit and fit(i)] or items) if items else None
+    if item and rng.random() < .1:
+        item = rng.choice(items)
+    args, body = {}, None
+    if route in ("board", "status", "page", "refresh"):
+        args = {"line": line} if isinstance(line, str) and rng.random() < .8 else {}
+    elif route == "comments":
+        args = {"line": line, "mgmt_no": item.mgmt_no if item else "1", **({"view": rng.choice(lines)} if rng.random() < .4 else {})}
+        args = {key: v for key, v in args.items() if isinstance(v, str)}
+    elif route == "post_comment":
+        body = {"line": line, "mgmt_no": item.mgmt_no if item else rng.choice(["1", None]), "body": rng.choice(["急ぎ", "急ぎです\n 2行", "x" * 200, "あ" * 201, "", " \u3000", None, 5, ["a"]] + ["たのみます"] * 5)}
+    elif route.startswith("batch"):
+        body = {"line": line, "items": [{"mgmt_no": i.mgmt_no, "rev": rng.choice([i.rev] * 9 + [i.rev - 1, str(i.rev), "x", True])} for i in items] + rng.choice([[], [], [5, {}, {"mgmt_no": "無い", "rev": 1}]])}
+        if rng.random() < .1:
+            body["items"] = rng.choice([None, "x"])
+    elif route != "clear_dropped":
+        body = {"line": line, "mgmt_no": item.mgmt_no if item else rng.choice(["1", "", " 1 ", 1]), "rev": item.rev if item else 1}
+        if rng.random() < .1:
+            body["rev"] = rng.choice([None, 0, f" {body['rev']} ", "x", True, 1.5])
+        if route == "order" and rng.random() < .7:
+            body["delivered"] = rng.choice([True, True, False, 1, "", "0"])
+    if body is not None and rng.random() < .04:
+        body = rng.choice([[], {}])
+    return route, args, body
+
+
+def desk_tamper(rng, k, shared):
+    """Access・マスタ管理・ほかの端末が、共有DB を直接変える。"""
+    conn = sqlite3.connect(shared)
+    try:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '看板!_%' ESCAPE '!' ORDER BY name")]
+        if not tables:
+            return []
+        table = rng.choice(tables)
+        columns = [r[1] for r in conn.execute(f"PRAGMA table_info([{table}])")]
+        rowids = [r[0] for r in conn.execute(f"SELECT rowid FROM [{table}] ORDER BY rowid")]
+    finally:
+        conn.close()
+    row = rng.choice(rowids) if rowids else 0
+    picks = [[[f"DELETE FROM [{table}] WHERE rowid = ?", row]], [[f"UPDATE [{table}] SET [{k.COL_MATERIAL}] = ? WHERE rowid = ?", rng.choice(["鉄", "紙 ", "紙"]), row]],
+             [[f"UPDATE [{table}] SET [{k.COL_KEY}] = ? WHERE rowid = ?", rng.choice(["０１", " 2", 3, "3"]), row]],
+             [[f"UPDATE [{table}] SET [{k.COL_WANT}] = ?, [{k.COL_ORDERED_AT}] = ? WHERE rowid = ?", *rng.choice([["〇", "2026/07/14 09:00:00"], ["", ""]]), row]],
+             [[f"UPDATE [{table}] SET [{k.COL_CONFIRMED_AT}] = '2026/07/14 09:01:00' WHERE rowid = ?", row]],
+             [desk_row(rng, k, table[3:], columns, rng.choice([8, 9, "10"]))], [[f"ALTER TABLE [{table}] RENAME TO [よけた_{table}]"]],
+             [["DELETE FROM [看板コメント]"]], [["UPDATE [Form状態管理] SET [ホスト名] = 'PC-9', [状態] = '開'"]]]
+    if k.COL_HOLD in columns:
+        picks.append([[f"UPDATE [{table}] SET [{k.COL_HOLD}] = '〇' WHERE rowid = ?", row]])
+    return rng.choice(picks * 2 + [[["DROP TABLE [看板コメント]"]]])
+
+
+def desk_rows(path, table):
+    conn = sqlite3.connect(path)
+    try:
+        return [list(r) for r in conn.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid")]
+    finally:
+        conn.close()
+
+
+def desk_undo(path, kept):
+    """手元DB の中身だけを、前の時点へ戻す。"""
+    conn = sqlite3.connect(path)
+    try:
+        with conn:
+            for table, rows in zip(DESK_TABLES, kept):
+                conn.execute(f"DELETE FROM {table}")
+                names = ["rowid", *[r[1] for r in conn.execute(f"PRAGMA table_info({table})")]]
+                conn.executemany(f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", rows)
+    finally:
+        conn.close()
+
+
+def desk_tables(path):
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    conn = sqlite3.connect(path)
+    try:
+        return [[name, sql, *[list(r) for r in conn.execute(f"SELECT rowid, * FROM [{name}] ORDER BY rowid")]]
+                for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]
+    finally:
+        conn.close()
+
+
+def desk_scene(rng, m, root, length):
+    """1つの場面。答えは「だれが・いつ・何をして・どうなったか」の一覧。"""
+    k, clock, shared, other, past = m.config, m.clock, root / "看板マスタ.sqlite3", root / "看板マスタ2.sqlite3", root / "看板履歴.sqlite3"
+    made = [desk_shared(rng, k), desk_shared(rng, k)]
+    make_db(shared, made[0])
+    make_db(other, made[1])
+    empty = rng.random() < .2
+    if empty:
+        past.write_bytes(b"")
+    pcs, steps, sqls = {}, [], [f"SELECT * FROM {t} ORDER BY rowid" for t in DESK_TABLES]
+    sha = lambda text: text if os.environ.get("GOLDEN_FULL") else hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]    # noqa: E731
+
+    def record(who, asks, work):
+        with heard_kanban() as logs:
+            try:
+                got = work()
+            except Exception as exc:                    # noqa: BLE001
+                got = {"err": type(exc).__name__}
+        pc = pcs.get(who)
+        logs = [[n, lv, t.partition("\n")[0]] for n, lv, t in logs if lv != "DEBUG" and not DESK_OTHER.search(t)]
+        local = dump_db(pc.db, sqls) if pc else None
+        # 500 字で切る文に道が入るので、切れる所が場所の長さで変わる。はじめの方だけを比べる
+        for row in local[0] if local else []:
+            if row[0] == "last_import_problem":
+                row[1] = json.loads(desk_steady(row[1], root))[:90]
+        if isinstance(got, dict) and "import_problem" in (got.get("body") or {}):
+            got["body"]["import_problem"] = json.loads(desk_steady(got["body"]["import_problem"], root))[:90]
+        steps.append([who, f"{clock.at:%Y-%m-%dT%H:%M:%S}", asks, json.loads(desk_steady(got, root)), json.loads(desk_steady(logs, root)), sha(desk_steady(local, root)),
+                      sha(desk_steady([desk_tables(p) for p in (shared, other, past)], root))])
+
+    def screen(pc, route, args, body):
+        method, path = ROUTES[route]
+        if route != "page":
+            status, got = pc.call(method, path, args, body)
+        else:
+            seen = {}
+            with mock.patch.object(m.board, "render_template", lambda _name, **given: seen.update(given) or ""):
+                status = pc.call(method, path, args, body)[0]
+            got = {key: seen[key] for key in ("lines", "site_board", "shown_line", "state", "empty_reason", "pending")} if seen else None
+        if status == 500:
+            return {"err": 500}
+        for part in (got, got.get("error") or {}):
+            part.pop("closed_day", None)
+            part.pop("ref", None)
+        if "draft_scope" in got:
+            got["draft_scope"] = bool(got["draft_scope"])
+        return {"status": status, "body": got}
+
+    def start(name):
+        mode, line, view = rng.choice([("site", "LVC", False), ("site", "LVC", False), ("site", "HVC", False), ("site", "", False), ("warehouse", "", False), ("warehouse", "", False), ("warehouse", "", False),
+                                       ("view", "", False), ("view", "LVC", True), ("view", "LVC", True), ("view", "NS1", True)])
+        given = {"path": f"{PLACE}/{name}/kanban.sqlite3", "host": name, "pc": f"{name}-本体", "mode": mode, "line": line, "view_site": view, "shared": f"{PLACE}/{shared.name}", "history": f"{PLACE}/{past.name}",
+                 "busy_ms": 200, "max_retry": 0, "import_every": 30, "export_every": 60, "still": True}
+        now = rng.random() < .85
+        called = m.presence.registered_line(mode, line, view)
+
+        def work():
+            pcs[name] = DeskPc(m, root, name, mode, line, view, shared, not now)
+            return pcs[name].kept.get("error") and "だめ"
+        said_so = [["store", {"name": "set_meta", "args": ["device_view_site", "1"]}]] if view else []
+        record(name, [["open", given], *said_so, ["begin", {"import_now": now}], ["presence", {"name": called}]], work)
+
+    hidden = None
+    for name in ("PC-1", "PC-2", "PC-3", "PC-4")[:rng.randint(2, 4)]:
+        start(name)
+    for _ in range(length):
+        clock.at += timedelta(seconds=rng.choice([0, 1, 1, 7, 40, 200, 700, 90000 if rng.random() < .1 else 5]))
+        who, dice = rng.choice(list(pcs)), rng.random()
+        pc = pcs[who]
+        scene = pc.scene()
+        if dice < .62:
+            route, args, body = desk_press(rng, pc, k)
+            record(who, [["board", {**scene, "route": route, "args": args, "body": body}]], lambda: screen(pc, route, args, body))
+        elif dice < .72:
+            record(who, [["send", scene]], lambda: pc.kept["exporter"].run_once() and None)
+        elif dice < .74:
+            def twice():
+                # 送った直後に落ちた(手元には「送った」が残らない)→ もう一度送る
+                kept = [desk_rows(pc.db, t) for t in DESK_TABLES]
+                pc.kept["exporter"].run_once()
+                desk_undo(pc.db, kept)
+                pc.kept["exporter"].run_once()
+            record(who, [["twice", scene]], twice)
+        elif dice < .79:
+            record(who, [["import", scene]], lambda: pc.kept["importer"].run_once().summary())
+        elif dice < .86:
+            with contextlib.suppress(sqlite3.Error):
+                target = rng.choice([shared, shared, shared, other])
+                if target.is_file():
+                    sql = desk_tamper(rng, k, target)
+                    try:
+                        make_db(target, sql)
+                    except sqlite3.Error:
+                        sql = []
+                    for path in (shared, other):
+                        m.shared.SharedDb(str(path)).forget_copy()
+                    record("", [["sql", target.name, *sql]], lambda: None)
+        elif dice < .88 or (hidden and rng.random() < .3):
+            if hidden:
+                hidden.rename(shared)
+                hidden = None
+            else:
+                hidden = shared.rename(root / "よけた")
+            record("", [["hide", bool(hidden)]], lambda: None)
+        elif dice < .93:
+            what = rng.choice(["retry_failed", "discard_failed", "pending_details", "sync_failures", "close_comments", "unsent", "has_unsent", "change_token", "imported_lines", "pending_count"])
+            args = ["LVC", rng.choice(["1", "2", " 3"])] if what in ("close_comments", "has_unsent") else []
+
+            def ask():
+                got = getattr(pc.store, what)(*args)
+                return dataclasses.asdict(got) if what == "unsent" else got
+            record(who, [["store", {"name": what, "args": args}]], ask)
+        elif dice < .95:
+            target = rng.choice([shared, other])
+
+            def move():
+                pc.save(shared_db_path=str(target))
+                return pc.app.config["RECONNECT"](str(target)).summary()
+            with pc.on():
+                record(who, [["reconnect", {**scene, "shared": f"{PLACE}/{target.name}", "history": f"{PLACE}/{past.name}"}]], move)
+        elif dice < .97 and pc.mode != "warehouse":
+            line = rng.choice(["LVC", "HVC", "コイル"])
+
+            def change():
+                pc.app.config["LINE"] = line
+                m.presence.set_line(m.presence.registered_line(pc.mode, line, scene["view_site"]))
+            with pc.on():
+                record(who, [["presence", {**scene, "line": line, "name": m.presence.registered_line(pc.mode, line, scene["view_site"]), "moved": True}]], change)
+        elif dice < .985 and pc.mode == "view" and scene["line"]:
+            on = not scene["view_site"]
+
+            def switch():
+                pc.app.config["VIEW_SITE"] = on
+                pc.app.config["APPLY_VIEW_SITE"](on)
+            with pc.on():
+                new = {**scene, "view_site": on}
+                record(who, [["view_site", new], ["presence", {"name": m.presence.registered_line("view", scene["line"], on)}], ["refresh", {}]], switch)
+        elif len(pcs) > 1:
+            def leave():
+                m.start_app._shutdown(pc.store, pc.kept["importer"], pc.kept["exporter"])
+            with pc.on():
+                record(who, [["close"]], leave)
+            del pcs[who]
+    return {"shared": [[[st[0], *map(enc, st[1:])] for st in x] for x in made], "past": empty, "steps": steps}
+
+
+@contextlib.contextmanager
+def heard_kanban():
+    got, h, off = [], logging.Handler(), logging.root.manager.disable
+    h.emit = lambda r: got.append([r.name, r.levelname, r.getMessage()])
+    logs = [logging.getLogger(n) for n in ("kanban", "dbkit")]
+    levels = [log.level for log in logs]
+    for log in logs:
+        log.addHandler(h)
+        log.setLevel(logging.INFO)
+    logging.disable(logging.NOTSET)
+    try:
+        yield got
+    finally:
+        for log, level in zip(logs, levels):
+            log.removeHandler(h)
+            log.setLevel(level)
+        logging.disable(off)
+
+
+def kanban_desk(rng, many):
+    kanban_parts()
+    with tool_modules("kanban"):
+        names = {n.split(".")[-1]: importlib.import_module(n) for n in (
+            "kanban.config", "kanban.presence", "kanban.db.store", "kanban.db.sync", "kanban.db.shared", "kanban.domain.models", "app.routes.board", "app.routes.health")}
+        with mock.patch.dict(sys.modules):
+            m = SimpleNamespace(**names, web=importlib.import_module("app"), start_app=importlib.import_module("start_app"), clock=SimpleNamespace(at=None))
+            count = itertools.count(1)
+
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return m.clock.at
+            uids = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"u{next(count):05d}"))
+            still = SimpleNamespace(**{**{n: getattr(threading, n) for n in ("Event", "Lock", "RLock", "local", "current_thread")}, "Thread": NoThread})
+            out = []
+            with contextlib.ExitStack() as stack:
+                for module in (m.store, m.sync, m.presence, m.models):
+                    stack.enter_context(mock.patch.object(module, "datetime", Clock))
+                stack.enter_context(mock.patch("datetime.datetime", Clock))
+                stack.enter_context(mock.patch.object(m.store, "uuid", uids))
+                for module in (m.sync, m.presence):
+                    stack.enter_context(mock.patch.object(module, "threading", still))
+                stack.enter_context(mock.patch.dict(m.sync.PeriodicTask.__init__.__globals__, threading=still))
+                stack.enter_context(mock.patch.object(m.board.closed_day, "notice", lambda *a: ""))
+                stack.enter_context(mock.patch.object(m.health, "set_busy_check", lambda f: None))
+                for _ in range(150 if many else 6):
+                    count = itertools.count(1)
+                    m.clock.at = datetime(2026, 7, 14, 9, 5, 3)
+                    with tempfile.TemporaryDirectory(dir=WORK) as folder:
+                        out.append(desk_scene(rng, m, Path(folder).resolve(), 120 if many else 60))
+    return {"scenes": out}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk}
 
 
 def text_of(data) -> str:

@@ -1,6 +1,7 @@
-"""看板(台帳の 看2)を、本物の exe で Rust と Python の両方に計算させて比べる
+"""看板(台帳の 看2・看3)を、本物の exe で Rust と Python の両方に受け持たせて比べる
 
     看板集計・CSV・記録の検索・帳票 → 応答の本文と見出し、保存した CSV の中身が同じ
+    盤の操作・コメント・更新・接続先の変更・終了と開き直し → 応答の本文・手元DB・共有DB の中身が同じ
     Python の処理に戻す設定 → exe に頼まない
 """
 from __future__ import annotations
@@ -20,8 +21,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests import _exe                                             # noqa: E402
 
 KEPT = ("content-type", "content-disposition", "cache-control", "pragma", "expires", "referrer-policy", "x-content-type-options")
-TAKEN = "看板集計・記録の検索・帳票は exe(Rust)が受け持ちます"
+TAKEN = "看板集計・記録の検索・帳票は exe(Rust)が計算します"
+OWNED = "看板の操作・取り込み・書き戻し・状態管理は exe(Rust)が受け持ちます"
+PASSWORD = "shiken-yo"
 STAMP = "%Y/%m/%d %H:%M:%S"
+
+
+def differences(want, got, at: str = ""):
+    """違う所だけ(盤の答えは大きいので、全部は出さない)。"""
+    if type(want) is type(got) and isinstance(want, (dict, list)) and len(want) == len(got):
+        for key in (want if isinstance(want, dict) else range(len(want))):
+            other = got.get(key, "(無い)") if isinstance(got, dict) else got[key]
+            yield from differences(want[key], other, f"{at}/{key}")
+    elif isinstance(want, list) and isinstance(got, list):
+        yield f"{at}: Python だけ {[w for w in want if w not in got]} / Rust だけ {[g for g in got if g not in want]}"
+    elif want != got:
+        yield f"{at}: Python {str(want)[:300]} / Rust {str(got)[:300]}"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -76,14 +91,17 @@ class KanbanTests(_exe.ExeCase):
         self.ref = f"E-{day:%m%d}-000004-abcd"
         self.env.update(ALLTOOLS_LOCAL_DIR=str(self.place / "AllTools"), ALLTOOLS_SETTINGS_PATH=str(portal), ALLTOOLS_DISTRIBUTION_DIR=str(self.place / "無い配布設定"),
                         LOCALAPPDATA=str(self.place), XDG_DATA_HOME=str(self.place), KANBAN_CONFIG=str(settings), KANBAN_DISTRIBUTION_DIR=str(self.place / "無い配布設定"),
-                        KANBAN_PC_NAME="PC-1", KANBAN_LOGIN_ID="user1")
+                        KANBAN_PC_NAME="PC-1", KANBAN_LOGIN_ID="user1", KANBAN_ADMIN_PASSWORD=PASSWORD)
+        self.launch()
+
+    def launch(self) -> None:
         self.run_ = self.start()
         base = self.run_.wait_for("ready")["url"].split("?")[0].rstrip("/")
         page = _exe.http(base + "/")[2].decode("utf-8")
         mine = {"X-Tool-Token": re.search(r'"token": "([^"]+)"', page).group(1), "Content-Type": "application/json"}
         self.url = json.loads(_exe.http(f"{base}/api/tools/kanban/open", method="POST", headers=mine, body=b"{}")[2])["url"].rstrip("/")
         self.token = self.waited(self.token_of, "看板の画面が出ない")
-        self.waited(lambda: len(json.loads(self.get("/api/report/available?line=LVC")[2]).get("reports", [])) > 0, "取り込みが終わらない")
+        self.waited(lambda: json.loads(self.get("/api/board")[2]).get("board"), "取り込みが終わらない")
 
     def waited(self, look, why: str):
         end = time.monotonic() + 60
@@ -139,6 +157,156 @@ class KanbanTests(_exe.ExeCase):
                 self.assertEqual(want, got)
         self.assertEqual(len(by_python[1]), 3, "CSV が3つ保存される(同じ名前には番号)")
         self.assertEqual(by_python[1:], by_rust[1:])
+
+    # ---------------------------------------------------------------- 看3
+    def rows(self, path: Path, tables=None) -> dict:
+        """DB の中身。実行のたびに変わる日時・ID・道は伏せる。"""
+        conn = sqlite3.connect(path)
+        try:
+            names = tables or [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' ORDER BY name")]
+            text = json.dumps({n: [list(r) for r in conn.execute(f'SELECT * FROM "{n}" ORDER BY rowid')] for n in names}, ensure_ascii=False)
+        finally:
+            conn.close()
+        found = json.loads(self.steady(text))
+        if "meta" in found:
+            # 「まだ届いていない」の覚えは、書き戻しの最中に次を押したときだけ行ができ、届くと空に戻る。空の行と、行が無いのは同じ
+            # コメントの通し番号は、同じコメントを取り込み直すたびに1つ飛ぶ(SQLite の決まり)。比べるのは順番
+            order = {row[0]: n for n, row in enumerate(found["kanban_comment"])}
+            for row in found["kanban_comment"]:
+                row[0] = order[row[0]]
+            for row in found["comment_read"]:
+                row[2] = order.get(row[2], "(もう無い)")
+            # 何回目の書き戻しで届いたかは、何回に分けて送ったかで変わる。比べるのは「届いたか」
+            for row in found["kanban_item"]:
+                row[20] = bool(row[20])
+            for row in found["meta"]:
+                if row[0].endswith("_gen"):
+                    row[1] = "<回>"
+            found["meta"] = [r for r in found["meta"] if r[1] or not r[0].startswith("undelivered_")]
+        return found
+
+    def steady(self, text: str) -> str:
+        text = text.replace(json.dumps(str(self.place), ensure_ascii=False)[1:-1], "<場所>").replace(str(self.place), "<場所>")
+        text = re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d", lambda m: m[0] if m[0] <= self.now.strftime(STAMP) else "<いま>", text)
+        text = re.sub(r"\b\d\d?/\d\d? \d\d?:\d\d\b(?!:)", "<いま>", text)
+        text = re.sub(r"\b[0-9a-f]{32}\b", "<ID>", text)
+        text = re.sub(r'"(import_age_sec|quiet_sec|csrf|uptime_sec)": ?[\d.]+', r'"\1":0', text)
+        # 押した直後の「まだ届いていない数」は、書き戻しが先に済んだかで変わる(届いたことは共有DBの中身で確かめる)
+        text = re.sub(r'"(pending|undelivered|undelivered_comments|undelivered_events)": ?\d+', r'"\1":0', text)
+        text = re.sub(r'"(undelivered_since|undelivered_why)": ?"[^"]*"', r'"\1":""', text)
+        return re.sub(r'("draft_scope": ?")[0-9a-f]+', r"\1", text)
+
+    def do(self, path: str, body=None) -> dict:
+        status, _, text = self.get(path, "GET" if body is None else "POST", body)
+        shown = json.loads(self.steady(json.dumps(body, ensure_ascii=False)))
+        self.steps.append([path, shown, status, json.loads(self.steady(text))])
+        return json.loads(text)
+
+    def item(self, no: str, line: str = "LVC") -> dict:
+        """いま手元にある、その看板の版。"""
+        conn = sqlite3.connect(self.local())
+        try:
+            rev, = conn.execute("SELECT rev FROM kanban_item WHERE line=? AND mgmt_no=?", (line, no)).fetchone()
+            return {"line": line, "mgmt_no": no, "rev": rev}
+        finally:
+            conn.close()
+
+    def local(self) -> Path:
+        return next(self.place.rglob("kanban.sqlite3"))
+
+    def sent(self, name: str = "看板マスタ.sqlite3") -> None:
+        """押したものが共有DBへ届くまで待つ。"""
+        self.waited(lambda: json.loads(self.get("/api/status")[2])["undelivered"] == 0 and not self.left(), "共有DBへ届かない")
+
+    def left(self) -> int:
+        conn = sqlite3.connect(self.local())
+        try:
+            return sum(conn.execute(f"SELECT COUNT(*) FROM {t} WHERE sent = 0").fetchone()[0] for t in ("kanban_event", "kanban_comment"))
+        finally:
+            conn.close()
+
+    def dbs(self) -> list:
+        share = self.place / "共有"
+        return [self.rows(self.local(), ["meta", "line_source", "kanban_item", "line_status", "kanban_event", "kanban_comment", "comment_read"]),
+                *[self.rows(p) for p in sorted(share.glob("*.sqlite3"))]]
+
+    def desk(self, name: str, python: bool) -> tuple:
+        self.steps = []
+        self.open(name, python)
+        try:
+            self.assertEqual(OWNED in self.log(), not python, self.log()[-2000:])
+            page = self.get("/board")
+            self.steps.append(["/board", page[0], re.sub(re.escape(self.token), "<札>", self.steady(page[2]))])
+            for path in ("/api/board", "/api/board?line=LVC", "/api/board?line=x", "/api/status"):
+                self.do(path)
+            self.do("/api/board/order", self.item("1"))
+            old = self.item("3")
+            self.do("/api/board/order", old)
+            self.do("/api/board/order", old)                                  # 同じ物を2回送る
+            self.do("/api/board/order", {**self.item("4"), "delivered": True})
+            self.do("/api/board/order", {**self.item("5"), "rev": None})
+            self.do("/api/board/ship", self.item("2"))
+            self.do("/api/board/hold", self.item("2"))
+            self.do("/api/comments", {"line": "LVC", "mgmt_no": "1", "body": "急ぎです\n たのみます"})
+            self.do("/api/comments", {"line": "LVC", "mgmt_no": "1", "body": "あ" * 201})
+            self.do("/api/comments", {"line": "LVC", "mgmt_no": "5", "body": "出していない看板"})
+            self.do("/api/comments?line=LVC&mgmt_no=1")
+            self.do("/api/board/batch-reset", {"line": "LVC", "items": [self.item(n) for n in ("8", "12")]})
+            self.sent()
+            self.do("/api/refresh?line=LVC", {})
+            self.steps.append(["DB", *self.dbs()])
+            # 共有DB を見えなくする(通信が切れた)→ 押せる → 戻したら届く
+            shared = self.place / "共有" / "看板マスタ.sqlite3"
+            hidden = shared.with_name("よけた")
+            shared.rename(hidden)
+            self.do("/api/refresh", {})
+            self.do("/api/board/order", self.item("7"))
+            hidden.rename(shared)
+            self.sent()
+            # マスタ管理(書くのはまだ Python)→ 取り込みは持ち主がする
+            found = self.do("/api/master/insert", {"table": "看板_LVC", "values": {"管理番号": "77", "資材": "足した", "サイズ": "1 : 2本"}, "password": PASSWORD})
+            self.assertTrue(found.get("ok"), found)
+            self.do("/api/board?line=LVC")
+            self.do("/api/state")
+            # 担当ラインを変える(名乗りも移る)
+            self.assertTrue(self.do("/api/line", {"line": "LS", "password": PASSWORD}).get("ok"))
+            self.do("/api/board")
+            # 接続先を変える
+            other = self.place / "共有2"
+            other.mkdir()
+            self.shared(other)
+            self.do("/api/shared-db-path", {"path": str(other / "看板マスタ.sqlite3"), "password": PASSWORD})
+            self.do("/api/board/order", self.item("1", "LS"))
+            self.sent()
+            self.steps.append(["別の接続先", *[self.rows(p) for p in sorted(other.glob("*.sqlite3"))]])
+            # 倉庫にして開き直す。押した直後に閉じても、共有DB に届いている
+            self.do("/api/mode", {"mode": "warehouse", "password": PASSWORD})
+            self.do("/api/board/order", self.item("5", "LS"))
+            self._end(self.run_)
+            self.steps.append(["閉じたあと", *self.dbs(), *[self.rows(p) for p in sorted(other.glob("*.sqlite3"))]])
+            self.launch()
+            self.do("/api/board?line=LS")
+            self.do("/api/board/ship", self.item("1", "LS"))
+            self.do("/api/board/hold", self.item("5", "LS"))
+            self.do("/api/board/batch-ship", {"line": "LS", "items": [self.item(n, "LS") for n in ("2", "10")]})
+            self.do("/api/comments", {"line": "LS", "mgmt_no": "5", "body": "確かめます"})
+            self.sent()
+            self.do("/api/dropped/clear", {})
+            self._end(self.run_)
+            self.steps.append(["おわり", *self.dbs(), *[self.rows(p) for p in sorted(other.glob("*.sqlite3"))]])
+            logs = self.log()
+            self.assertEqual(logs.count(OWNED), 0 if python else 2)
+            self.assertNotIn("Python が受け持ちます", logs)
+            return self.steps, sorted(set(re.sub(r"\s+\[記録 .*", "", line.split(" | ", 3)[-1]) for line in logs.splitlines() if "コメント: " in line or "一括" in line or "名乗り" in line))
+        finally:
+            self._end(self.run_)
+
+    def test_盤と共有DBも_Rust_と_Python_で同じ(self) -> None:
+        by_python, by_rust = self.desk("p", True), self.desk("r", False)
+        for want, got in zip(by_python[0], by_rust[0]):
+            with self.subTest(what=str(want[:2])[:200]):
+                self.assertEqual([], list(differences(want, got)))
+        self.assertEqual(by_python[1], by_rust[1])
 
 
 if __name__ == "__main__":

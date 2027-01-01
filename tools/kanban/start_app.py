@@ -395,6 +395,11 @@ def start_bridge(argv: list[str] | None = None, *, token: str = "", server_facto
 
     srv = server_factory(mode, token or secrets.token_urlsafe(24))
     thread = server_module.run_in_background(srv)
+    from kanban import desk, follower
+
+    if follower.wanted():
+        # 起動の途中(:func:`_prepare_data`)で、手元DB を exe(Rust)に渡す
+        store = desk.Handle(store, lambda: _open_store(cfg))
     code = _serve(args, cfg, store, mode, line, root, srv, thread,
                   grant=grant, access_notice=access_notice, watch_idle=False)
     log.info("終了しました: mode=%s(デスクトップ版)", mode)
@@ -724,6 +729,9 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
             f"ログを確認してください: {applog.log_path()}"
         )
 
+    # 盤と共有DB を exe(Rust)に渡したときの頼み口(渡していなければ None)
+    remote = getattr(store, "desk", None)
+
     # --- 本体を差し込む ------------------------------------------------
     def _manual_refresh():
         """画面の「更新」・マスタの修正・担当ラインの変更から呼ばれる。今すぐ取り込む。
@@ -750,6 +758,13 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         (スレッドを作り直さない)。
         """
         from kanban.db.shared import SharedDb
+
+        if remote is not None and importer is not None:
+            # 前の接続先へ送り切る・名乗りを移す・表を用意する・取り込むまで、exe がする
+            fresh = SharedDb(new_path, busy_timeout_ms=cfg.busy_timeout_ms, max_retry=cfg.max_retry)
+            importer.gateway = exporter.gateway = srv.app.config["GATEWAY"] = fresh
+            return remote.imported("reconnect", shared=new_path,
+                                   history=_load_config(args).resolved_history_db_path())
 
         # **変える前に、前の接続先宛ての未送信を前の接続先へ送っておく。** 変えたあとは
         # 新しい接続先へは送らない(:meth:`kanban.db.store.Store.adopt_source`。送れずに
@@ -786,12 +801,16 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         fresh = HistoryDb(path, busy_timeout_ms=cfg.busy_timeout_ms, max_retry=cfg.max_retry)
         if exporter is not None:
             exporter.history_gateway = fresh
+        if remote is not None:
+            return fresh
         log.info("看板履歴の置き場所: %s", path)
         return fresh
 
     def _change_history(path: str):
         history = _set_history(path)
-        if gateway is not None:
+        if remote is not None:
+            remote.order("history", history=path)
+        elif gateway is not None:
             _prepare_history(gateway, mode, history)
         return history
 
@@ -832,6 +851,15 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
         """
         app = srv.app
         current = app.config.get("GATEWAY") or gateway
+        if remote is not None:
+            # 書き戻し・記録の表・名乗り・取り込みは exe
+            remote.order("view_site", line=app.config.get("LINE") or "", view_site=on)
+            if on:
+                _prepare_access(cfg, config.MODE_SITE)
+            remote.order("presence", name=presence.registered_line(mode, app.config.get("LINE") or "", on))
+            if importer is not None:
+                _manual_refresh()
+            return
         if on:
             if exporter is not None:
                 exporter.start()
@@ -956,9 +984,15 @@ def _remote_stop_writing(store) -> list:
     """共有DBとやり取りしている最中か(書き戻し・取り込みは ``store.sync_lock`` を持つ)。期限を過ぎても
     書き終わるのを待つ(最長さらに5分)。錠は取れたらすぐ返す(やり取りを待たせない)。"""
     lock = store.sync_lock
-    if lock.acquire(blocking=False):
-        lock.release()
-        return []
+    from kanban.follower import ExeFailed
+
+    try:
+        lock = store.sync_lock
+        if lock.acquire(blocking=False):
+            lock.release()
+            return []
+    except ExeFailed:
+        return []                                 # 受け渡しの途中・exe が先に閉じた
     return ["共有DBへの送信"]
 
 
@@ -1006,6 +1040,9 @@ def _prepare_data(args, cfg, store, mode: str, line: str, srv, *, view_site: boo
         busy_timeout_ms=cfg.busy_timeout_ms,
         max_retry=cfg.max_retry,
     )
+    tasks = _give_to_exe(args, cfg, store, mode, line, srv, view_site, gateway)
+    if tasks is not None:
+        return (gateway, *tasks)
     lines = _relevant_lines(mode, line, view_site)
     # 倉庫の端末だけが「倉庫に表示」(出した看板が倉庫の画面に初めて出た時刻)を書く
     store.records_seen = mode == config.MODE_WAREHOUSE
@@ -1055,6 +1092,40 @@ def _prepare_data(args, cfg, store, mode: str, line: str, srv, *, view_site: boo
         exporter.start()
     importer.start()
     return gateway, importer, exporter
+
+
+def _give_to_exe(args, cfg, store, mode: str, line: str, srv, view_site: bool, gateway):
+    """盤と共有DB を exe(Rust)に渡して、取り込みまで済ませる。渡さなければ None(Python が受け持つ)。
+
+    渡せるのは日報複合ツールの中だけ(:func:`start_bridge` が ``store`` を ``Handle`` で包む)。
+    取り込みに失敗したときは、Python が受け持つときと同じく例外を上げる(理由は画面に出る)。
+    """
+    from kanban import desk as remote
+
+    if not isinstance(store, remote.Handle):
+        return None
+
+    def scene() -> tuple[str, bool]:
+        app = getattr(srv, "app", None)
+        if app is None:
+            return line, view_site
+        return app.config.get("LINE") or line, bool(app.config.get("VIEW_SITE"))
+
+    from kanban.db import history as history_db
+
+    history = history_db.open_db(cfg)
+    desk = remote.Desk(scene)
+    if not store.give(desk, mode=mode, shared=gateway.path, history=str(history.path), busy_ms=cfg.busy_timeout_ms,
+                      max_retry=cfg.max_retry, import_every=cfg.import_interval_sec,
+                      export_every=cfg.export_interval_sec):
+        return None
+    presence.use(lambda name, moved: desk.order("presence", name=name, moved=moved))
+    now = bool(cfg.import_on_startup and not args.no_import)
+    if now:
+        srv.mark_stage("データを取り込み中", "prepare")
+    desk.order("begin", import_now=now)
+    _prepare_access(cfg, config.MODE_SITE if view_site else mode)
+    return remote.RemoteImporter(desk, gateway), remote.RemoteExporter(desk, gateway, history)
 
 
 def _has_unsent(store) -> bool:

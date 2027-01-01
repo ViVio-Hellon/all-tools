@@ -45,6 +45,28 @@ write_bp = Blueprint("board_write", __name__)
 
 
 # ------------------------------------------------------------------
+# exe(Rust)が受け持っているとき
+# ------------------------------------------------------------------
+@bp.before_request
+@write_bp.before_request
+def _ask_exe():
+    """盤と共有DB の持ち主が exe なら、画面の鍵・錠を確かめたあとの仕事を頼む(``kanban/desk.py``)。
+
+    受け持っていなければ何もしない(この下の Python の処理で答える)。
+    """
+    desk = current_app.config.get("DESK")
+    route = request.endpoint.rpartition(".")[2]
+    if desk is None or route == "home":
+        return None
+    status, body = desk.screen(route, request.args.to_dict(), request.get_json(silent=True))
+    if route == "page":
+        return _render(**body)
+    if route == "status":
+        body["closed_day"] = closed_day.notice()
+    return jsonify(body), status
+
+
+# ------------------------------------------------------------------
 # ライン
 # ------------------------------------------------------------------
 def visible_lines() -> list[str]:
@@ -107,11 +129,7 @@ def page():
     view = presenter.build(get_service(), line, mode_for(line), site_line=site_line()) if line else None
     store = get_store()
     mine = site_line() if mode == config.MODE_WAREHOUSE_VIEW else ""
-    # ``shell_context`` は現場モードの担当ラインを ``line`` として渡す。
-    # 盤面がいま表示しているラインは倉庫モードだとタブで変わるので、
-    # 名前を分けて渡す(同じ名前で2度渡すと Flask が TypeError を出す)
-    return render_template(
-        "board.html",
+    return _render(
         # 倉庫参照で現場を併用している端末は、操作できる担当ラインのタブにそう書く
         lines=[{"code": c, "label": config.display_name(c) + ("(現場)" if c == mine else ""),
                 "current": c == line} for c in lines],
@@ -121,7 +139,17 @@ def page():
         state=board_dict(view, stamp) if view else None,
         empty_reason="" if lines else _empty_reason(store, mode),
         pending=store.pending_count(),
-        switch_modes=_switch_modes(mode),
+    )
+
+
+def _render(**board):
+    # ``shell_context`` は現場モードの担当ラインを ``line`` として渡す。
+    # 盤面がいま表示しているラインは倉庫モードだとタブで変わるので、
+    # 名前を分けて渡す(同じ名前で2度渡すと Flask が TypeError を出す)
+    return render_template(
+        "board.html",
+        **board,
+        switch_modes=_switch_modes(current_mode()),
         # 土曜・日曜・祝日なら「業者に注文できない日」の帯(日付が変わったら /api/status で出し直す)
         closed_day=closed_day.notice(),
         **shell_context("board"),

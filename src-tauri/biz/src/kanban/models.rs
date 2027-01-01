@@ -92,8 +92,13 @@ impl KanbanItem {
         self.is_ordered() && self.is_shipped()
     }
 
-    fn field(&mut self, name: &str) -> &mut String {
+    /// 論理名の欄
+    pub fn field(&mut self, name: &str) -> &mut String {
         match name {
+            "mgmt_no" => &mut self.mgmt_no,
+            "material" => &mut self.material,
+            "size" => &mut self.size,
+            "permanent" => &mut self.permanent,
             "want" => &mut self.want,
             "unwant" => &mut self.unwant,
             "ordered_at" => &mut self.ordered_at,
@@ -101,7 +106,23 @@ impl KanbanItem {
             "confirmed_at" => &mut self.confirmed_at,
             "hold" => &mut self.hold,
             "hold_at" => &mut self.hold_at,
-            other => unreachable!("状態の欄ではありません: {other}"),
+            other => unreachable!("看板の欄ではありません: {other}"),
+        }
+    }
+    pub fn get(&self, name: &str) -> &str {
+        match name {
+            "mgmt_no" => &self.mgmt_no,
+            "material" => &self.material,
+            "size" => &self.size,
+            "permanent" => &self.permanent,
+            "want" => &self.want,
+            "unwant" => &self.unwant,
+            "ordered_at" => &self.ordered_at,
+            "shipped" => &self.shipped,
+            "confirmed_at" => &self.confirmed_at,
+            "hold" => &self.hold,
+            "hold_at" => &self.hold_at,
+            other => unreachable!("看板の欄ではありません: {other}"),
         }
     }
 

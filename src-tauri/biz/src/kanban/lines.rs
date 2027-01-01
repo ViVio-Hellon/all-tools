@@ -44,6 +44,10 @@ pub fn line_order(code: &str) -> usize {
 pub fn display_name(code: &str) -> &str {
     line_info(code).map_or(code, |l| l.display_name)
 }
+/// 倉庫の画面に出すライン
+pub fn warehouse_codes() -> impl Iterator<Item = &'static str> {
+    LINE_MASTER.iter().filter(|l| l.warehouse_target).map(|l| l.code)
+}
 pub fn table_name_for(code: &str) -> String {
     format!("看板_{code}")
 }

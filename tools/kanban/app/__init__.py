@@ -119,6 +119,8 @@ def create_app(
         STAGE_KEY="prepare",
         STARTUP_ERROR="",
         STORE=store,
+        # 盤と共有DB を exe(Rust)が受け持っているときの頼み口(``kanban/desk.py``)
+        DESK=getattr(store, "desk", None),
         # 「共有DBから今すぐ取り込む」を呼ぶための関数。起動側が注入する
         MANUAL_REFRESH=on_manual_refresh,
         # 接続先を差し替えて取り込み直す関数。**開き直しを要らなくする**

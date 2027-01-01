@@ -1,14 +1,20 @@
 //! 看板(元: `tools/kanban/kanban/`)
 
+pub mod board;
 pub mod closed_day;
+pub mod comments;
+pub mod desk;
 pub mod events;
 pub mod keys;
 pub mod lines;
 pub mod models;
+pub mod presence;
 pub mod report;
 pub mod shared;
 pub mod state;
 pub mod stats;
+pub mod store;
+pub mod sync;
 pub mod trace;
 
 use std::path::{Path, PathBuf};
@@ -21,6 +27,9 @@ use models::KanbanItem;
 use report::Kind;
 use shared::SharedDb;
 use trace::{py_text, Place};
+
+/// `applog` に直接書くときの名前
+const NAME: &str = "kanban";
 
 fn text(v: &J, key: &str) -> String {
     v[key].as_str().unwrap_or("").into()
@@ -58,11 +67,10 @@ fn stats_work(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
     months.drain(..months.len().saturating_sub(36)); // 3年を上限に
     let line = Some(arg("line")).map(|l| crate::pynum::strip(&l).to_string()).filter(|l| lines::line_info(l).is_some()).unwrap_or_default();
     let minutes = given["minutes"].as_i64().ok_or("分がありません")?;
-    let db = |key: &str| SharedDb {
-        path: text(&given[key], "path"),
-        cache: Path::new(&text(given, "cache")).into(),
-        busy: Duration::from_millis(given["busy_ms"].as_u64().unwrap_or(10_000)),
-        generation: given[key]["generation"].as_i64().unwrap_or(0),
+    let db = |key: &str| {
+        let path = text(&given[key], "path");
+        shared::follow_generation(&path, given[key]["generation"].as_i64().unwrap_or(0));
+        SharedDb { path, cache: Path::new(&text(given, "cache")).into(), busy: Duration::from_millis(given["busy_ms"].as_u64().unwrap_or(10_000)), max_retry: 3, copies: Default::default() }
     };
     let data = stats::load(&db("shared"), &db("history"))?;
     if what == "stats" {

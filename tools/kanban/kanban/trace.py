@@ -45,6 +45,7 @@ VER3.5.9 までは ``<記録の置き場所>/KanbanSystem/記録/<年月>/<PC名
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -344,8 +345,21 @@ class RefFilter(logging.Filter):
         return True
 
 
+@contextlib.contextmanager
+def lent(request: dict[str, Any] | None):
+    """このあいだの記録は、``request``(頼まれたときの画面の要求。無ければ None)のものとして書く。"""
+    _local.lent = (request,)
+    try:
+        yield
+    finally:
+        _local.lent = None
+
+
 def current_request() -> dict[str, Any] | None:
     """いま処理している画面の要求(Flask の中でだけ)。"""
+    given = getattr(_local, "lent", None)
+    if given is not None:
+        return given[0]
     try:
         from flask import g, has_request_context, request
     except Exception:  # noqa: BLE001

@@ -758,10 +758,10 @@ def _share_traffic(cfg: config.Config) -> dict:
     except OSError:
         size = 0
 
-    gateway = current_app.config.get("GATEWAY")
+    gateway, desk = current_app.config.get("GATEWAY"), current_app.config.get("DESK")
     return {
         "shared_db_size": size,
-        "shared_db_copies": int(getattr(gateway, "copies_made", 0) or 0),
+        "shared_db_copies": int(getattr(gateway, "copies_made", 0) or 0) + (desk.copies() if desk else 0),
         "started_at": current_app.config.get("STARTED_AT", 0),
     }
 

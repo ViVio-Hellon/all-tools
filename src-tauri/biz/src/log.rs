@@ -47,6 +47,11 @@ pub fn with<T>(sink: Local, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// いまのスレッドの書く先(裏の仕事を始めるとき、引き継ぐ)
+pub fn here() -> Option<Local> {
+    HERE.with(|h| h.borrow().clone())
+}
+
 pub fn write(name: &str, level: Level, message: &str) {
     if let Some(sink) = HERE.with(|h| h.borrow().clone()) {
         return sink(name, level, message);

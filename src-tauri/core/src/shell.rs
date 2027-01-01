@@ -218,11 +218,13 @@ impl Shell {
                 });
             }
             if tool.id == kanban::ID {
+                let front = Arc::new(kanban::Front::default());
+                let last = front.clone();
+                made.set_on_closing(move |limit| last.close(limit));
                 let (weak, secret) = (Arc::downgrade(&made), secret);
-                made.set_on_ask(move |ask| {
-                    if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
-                        kanban::begin(&bridge, &secret, ask);
-                    }
+                made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
+                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
+                    _ => front.leave(),
                 });
             }
             bridges.insert(tool.id.clone(), made);

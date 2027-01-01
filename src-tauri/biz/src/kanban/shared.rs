@@ -1,11 +1,12 @@
-//! 共有DB(看板マスタ・看板履歴)の読み方(元: `kanban/db/shared.py`)。
+//! 共有DB(看板マスタ・看板履歴)の読み方と書き方(元: `kanban/db/shared.py`)。
 //!
-//! 共有のファイルは直接開かず、手元へ写してから読む。写しは上書きせず、写すたびに新しい名前で作る。
+//! 読むときは共有のファイルを直接開かず、手元へ写してから読む。写しは上書きせず、写すたびに新しい名前で作る。
 //! 名前の頭は Python と変える(古い写しの片付けで、相手がいま使っている写しを消さないため)
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -16,9 +17,11 @@ use crate::log;
 use crate::pynum::Value;
 use crate::pyos::{self, file_name, with_suffix};
 use crate::source_db::{do_copy, SIDECARS, TABLES};
-use crate::sqlite_toolkit::{error_text, select_text, Row};
+use crate::sqlite_toolkit::{error_text, is_lock_error, run, select_text, Row};
 
-const NAME: &str = "kanban.db.shared";
+const NAME: &str = "kanban";
+/// ロックに当たったときに待つ秒数
+const WAITS: [u64; 3] = [1, 2, 3];
 /// 古い写しを消すまでの時間
 const COPY_KEEP: Duration = Duration::from_secs(120);
 
@@ -30,6 +33,37 @@ pub enum Fail {
     Crash(String),
 }
 pub type Read<T> = Result<T, Fail>;
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (Self::Shared(t) | Self::Crash(t)) = self;
+        f.write_str(t)
+    }
+}
+
+/// 書く1文と値
+pub type Statement = (String, Vec<Value>);
+/// 1文の結果
+#[derive(Clone, Debug, Default)]
+pub struct Outcome {
+    pub ok: bool,
+    pub affected: i64,
+    pub error: String,
+}
+impl Outcome {
+    /// 行に当たった
+    pub fn hit(&self) -> bool {
+        self.ok && self.affected > 0
+    }
+    /// 通ったが、当たる行が無かった
+    pub fn missed(&self) -> bool {
+        self.ok && self.affected == 0
+    }
+}
+/// 表1つ。列は、名前と型の種類(NUMBER / DATE / TEXT)
+pub struct Snapshot {
+    pub columns: Vec<(String, &'static str)>,
+    pub rows: Vec<Row>,
+}
 
 type Stamp = (u64, SystemTime);
 #[derive(Clone)]
@@ -37,18 +71,35 @@ struct Copied {
     stamp: Stamp,
     path: PathBuf,
     /// 「写し直せ」の世代。違えば、この写しは使わない
-    generation: i64,
+    generation: u64,
 }
 /// 共有DBごとの、いちばん新しい写し。写すのは同時に1つだけ
 type Slot = Arc<Mutex<Option<Copied>>>;
 static COPIES: LazyLock<Mutex<HashMap<PathBuf, Slot>>> = LazyLock::new(Mutex::default);
+/// 共有DB ごとの「写し直せ」の世代と、Python から聞いた世代
+static GENERATIONS: LazyLock<Mutex<HashMap<String, (u64, i64)>>> = LazyLock::new(Mutex::default);
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
+fn generation<T>(path: &str, look: impl FnOnce(&mut (u64, i64)) -> T) -> T {
+    let mut all = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    look(all.entry(path.into()).or_default())
+}
+/// Python の側で「写し直せ」と言われていれば、こちらも写し直す
+pub fn follow_generation(path: &str, python: i64) {
+    generation(path, |g| if g.1 != python {
+        *g = (NEXT.fetch_add(1, Ordering::SeqCst), python);
+    });
+}
+
+#[derive(Clone)]
 pub struct SharedDb {
     pub path: String,
     /// 写しの置き場
     pub cache: PathBuf,
     pub busy: Duration,
-    pub generation: i64,
+    pub max_retry: u32,
+    /// 手元へ写した回数(設定画面に出る)
+    pub copies: Arc<AtomicU64>,
 }
 
 pub fn ident(name: &str) -> String {
@@ -116,9 +167,11 @@ impl SharedDb {
         let stamp: Stamp = std::fs::metadata(source).and_then(|m| Ok((m.len(), m.modified()?))).map_err(|e| cannot(&e))?;
         let digest: String = Sha1::digest(self.path.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
         let (stem, ext) = (format!("exe_shared_{digest}"), source.extension().map_or_else(|| ".sqlite3".into(), |e| format!(".{}", e.to_string_lossy())));
+        // 世代は写す前に読む(写している最中に言われたら、次に読むときに写し直す)
+        let turn = generation(&self.path, |g| g.0);
         let slot = COPIES.lock().unwrap_or_else(|e| e.into_inner()).entry(self.cache.join(&stem)).or_default().clone();
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = slot.as_ref().filter(|c| c.stamp == stamp && c.generation == self.generation && c.path.exists()) {
+        if let Some(c) = slot.as_ref().filter(|c| c.stamp == stamp && c.generation == turn && c.path.exists()) {
             return Ok(c.path.clone());
         }
         std::fs::create_dir_all(&self.cache).map_err(|e| Fail::Crash(pyos::error_text(&e, &self.cache)))?;
@@ -132,7 +185,8 @@ impl SharedDb {
             // 0 バイトの写しは「読めなかった」(sqlite は「表の無いDB」として開けてしまう)
             let empty = std::fs::metadata(&target).is_ok_and(|m| m.len() == 0);
             if !empty && is_usable(&target) {
-                *slot = Some(Copied { stamp, path: target.clone(), generation: self.generation });
+                self.copies.fetch_add(1, Ordering::Relaxed);
+                *slot = Some(Copied { stamp, path: target.clone(), generation: turn });
                 sweep(&self.cache, &stem, &ext, &target);
                 return Ok(target);
             }
@@ -174,5 +228,109 @@ impl SharedDb {
     /// 読むだけの問い合わせ
     pub fn select(&self, sql: &str, params: &[Value]) -> Read<Vec<Row>> {
         select_text(&self.open()?, sql, params).map_err(|e| Fail::Shared(format!("共有DBを読めませんでした: {e}")))
+    }
+
+    pub fn column_names(&self, table: &str) -> Read<Vec<String>> {
+        let rows = select_text(&self.open()?, &format!("PRAGMA table_info({})", ident(table)), &[]).map_err(|e| Fail::Shared(format!("{table} の列を読めませんでした: {e}")))?;
+        Ok(rows.iter().map(|r| r.get("name").py_str()).collect())
+    }
+
+    /// 1つの表を、列の型と一緒に
+    pub fn snapshot(&self, table: &str) -> Read<Snapshot> {
+        let conn = self.open()?;
+        let sql = format!("SELECT * FROM {}", ident(table));
+        let names: Vec<String> = conn.prepare(&sql).map(|s| s.column_names().iter().map(|n| n.to_string()).collect())
+            .map_err(|e| Fail::Shared(format!("{table} を読めませんでした: {}", error_text(&e))))?;
+        let info = select_text(&conn, &format!("PRAGMA table_info({})", ident(table)), &[]).unwrap_or_default();
+        let kind = |name: &str| {
+            let declared = info.iter().find(|r| r.get("name").py_str() == name).map_or_else(String::new, |r| r.get("type").text_or_empty().to_uppercase());
+            let has = |words: &[&str]| words.iter().any(|w| declared.contains(w));
+            if has(&["DATE", "TIME"]) { "DATE" } else if has(&["INT", "REAL", "NUM", "DOUB", "FLOA", "DEC"]) { "NUMBER" } else { "TEXT" }
+        };
+        let rows = select_text(&conn, &sql, &[]).map_err(Fail::Crash)?;
+        Ok(Snapshot { columns: names.into_iter().map(|n| { let k = kind(&n); (n, k) }).collect(), rows })
+    }
+
+    // ---------------------------------------------------------------- 書く
+    /// 次に読むときは、必ず写し直す(共有フォルダは、書いた直後に前の大きさ・時刻を返すことがある)
+    pub fn forget(&self) {
+        generation(&self.path, |g| g.0 = NEXT.fetch_add(1, Ordering::SeqCst));
+    }
+
+    fn open_to_write(&self) -> Read<Connection> {
+        self.require_exists()?;
+        // WAL にはしない(共有フォルダの上では開けなくなる)
+        connect_existing(Path::new(&self.path)).and_then(|c| c.busy_timeout(self.busy).map(|()| c))
+            .map_err(|e| Fail::Shared(format!("共有DBを開けませんでした ({}): {}", self.path, error_text(&e))))
+    }
+
+    /// 1文ずつ確定する。ロックが解けなければ、残りは送らずに「ロック中」と返す
+    pub fn execute(&self, statements: &[Statement]) -> Read<Vec<Outcome>> {
+        if statements.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.open_to_write()?;
+        let mut out: Vec<Outcome> = Vec::new();
+        for (sql, params) in statements {
+            out.push(self.one(&conn, sql, params));
+            let last = &out[out.len() - 1];
+            if !last.ok && is_lock_error(&last.error) {
+                let (locked, left) = (last.clone(), statements.len() - out.len());
+                if left > 0 {
+                    log::warn(NAME, &format!("共有DBがロックされたままなので、残りの {left} 文は次の回に送ります: {}", self.path));
+                }
+                out.resize(statements.len(), locked);
+                break;
+            }
+        }
+        drop(conn);
+        if out.iter().any(|o| o.ok) {
+            self.forget();
+        }
+        Ok(out)
+    }
+
+    fn one(&self, conn: &Connection, sql: &str, params: &[Value]) -> Outcome {
+        let mut attempt = 0;
+        loop {
+            let error = match run(conn, sql, params) {
+                Ok(affected) => return Outcome { ok: true, affected, error: String::new() },
+                Err(e) => error_text(&e),
+            };
+            if !is_lock_error(&error) || attempt >= self.max_retry {
+                log::error(NAME, &format!("共有DB: 実行に失敗 {error} / SQL={sql}"));
+                return Outcome { error, ..Outcome::default() };
+            }
+            let wait = WAITS[(attempt as usize).min(WAITS.len() - 1)];
+            attempt += 1;
+            log::warn(NAME, &format!("共有DB: ロック競合({attempt} 回目)。{wait} 秒待ちます"));
+            std::thread::sleep(Duration::from_secs(wait));
+        }
+    }
+
+    /// 表まで作る。`fresh` でなければ、あるファイルだけを開く。前から表があったら真
+    pub fn create(&self, fresh: bool, table: &str, statements: &[&str]) -> Result<bool, String> {
+        let flags = if fresh { OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE } else { OpenFlags::SQLITE_OPEN_READ_WRITE };
+        let work = || -> rusqlite::Result<bool> {
+            let conn = Connection::open_with_flags(&self.path, flags)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            let had = conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")?.exists([table])?;
+            statements.iter().try_for_each(|sql| conn.execute_batch(sql))?;
+            Ok(had)
+        };
+        let had = work().map_err(|e| error_text(&e))?;
+        self.forget();
+        Ok(had)
+    }
+
+    /// 別のファイルを `src` としてつないで、1文を動かす。書いた行数
+    pub fn with_attached(&self, other: &Path, sql: &str) -> Result<usize, String> {
+        let work = || -> rusqlite::Result<usize> {
+            let conn = connect_existing(Path::new(&self.path))?;
+            conn.busy_timeout(self.busy)?;
+            conn.execute("ATTACH DATABASE ? AS src", [other.to_string_lossy()])?;
+            conn.execute(sql, [])
+        };
+        work().map_err(|e| error_text(&e))
     }
 }
