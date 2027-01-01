@@ -115,7 +115,7 @@ impl Rules {
     fn day_shift(&self) -> bool {
         self.shift.contains("日勤") || self.shift.contains('昼')
     }
-    pub(super) fn latest_end(&self) -> String {
+    pub fn latest_end(&self) -> String {
         let (end, over) = (normal(&self.end), normal(&self.overtime));
         if end.is_empty() {
             return end;
@@ -413,7 +413,7 @@ pub struct Ask<'a> {
 }
 
 /// その直の条件(元: `check_bounds`)
-pub(super) fn rules(shifts: &[ShiftRow], ask: &Ask, day_work: bool) -> Rules {
+pub fn rules(shifts: &[ShiftRow], ask: &Ask, day_work: bool) -> Rules {
     let (line, shift) = (&ask.key.1, &ask.key.2);
     let clock = Clock::for_line(shifts, line);
     let (mut start, end) = clock.bounds_text(shift);

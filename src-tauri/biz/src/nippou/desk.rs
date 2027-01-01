@@ -16,10 +16,13 @@ use super::front::held;
 use super::hand::{self, iso};
 use super::lots::day_of;
 use super::masters::Masters;
+use super::progress::Jobs;
+use super::running::Running;
 use super::shared_reports::table_name;
 use super::store::{columns, shift_text, tuple, why, Done, Key, PageKey, Store};
 use super::summary::from_chrono;
 use super::{backup, daily, work};
+use crate::access_bridge::{self, cscript, NotRun};
 use crate::connection::{connect_readonly, file_state};
 use crate::line_names::DEFINITIONS;
 use crate::log;
@@ -50,6 +53,8 @@ pub struct Now {
     pub mono: f64,
     pub awake: f64,
 }
+
+pub type Execute = Box<dyn Fn(&Path, Duration) -> Result<access_bridge::Done, NotRun> + Send + Sync>;
 
 /// 外から聞くこと
 pub struct Hooks {
@@ -92,7 +97,7 @@ impl Moved {
 }
 
 /// 2つ目の出力先へ書いた結果
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Copies {
     /// (出力先, 書いた所, わけ)
     pub copies: Vec<(PathBuf, String, String)>,
@@ -103,6 +108,12 @@ pub struct Copies {
 impl Copies {
     pub fn ok(&self) -> bool {
         self.held.is_empty() && self.copies.iter().all(|c| c.2.is_empty())
+    }
+    /// 答え(`{copies: [{dir, where, error}], held}`)から
+    pub fn read(given: &J) -> Self {
+        let t = |v: &J, n: &str| super::text(v, n).to_string();
+        let copies = given["copies"].as_array().into_iter().flatten().map(|c| (t(c, "dir").into(), t(c, "where"), t(c, "error"))).collect();
+        Self { copies, held: given["held"].as_array().into_iter().flatten().filter_map(J::as_str).map(String::from).collect(), others: vec![] }
     }
     pub fn merge(mut self, other: Self) -> Self {
         self.copies.extend(other.copies);
@@ -177,6 +188,12 @@ pub struct Desk {
     pub copier: Arc<Copier>,
     pub masters: Masters,
     pub pc: String,
+    /// いま動いている、止めたくない仕事
+    pub running: Running,
+    /// 長い仕事の進み具合
+    pub jobs: Jobs,
+    /// Access へ書く台本を動かす(試験では作り物に替える)
+    pub execute: Execute,
     hooks: Hooks,
     memo: Mutex<Memo>,
     /// 控えへ写すのは、1つずつ
@@ -196,7 +213,7 @@ fn sorted(keys: impl IntoIterator<Item = Key>) -> Vec<Key> {
 
 impl Desk {
     pub fn new(conf: Arc<Conf>, copier: Arc<Copier>, pc: &str, hooks: Hooks) -> Self {
-        Self { conf, copier, masters: Masters::default(), pc: pc.into(), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()) }
+        Self { conf, copier, masters: Masters::default(), pc: pc.into(), running: Running::default(), jobs: Jobs::default(), execute: Box::new(cscript), hooks, memo: Mutex::default(), flushing: Mutex::new(()), csv: Mutex::new(()) }
     }
     pub fn now(&self) -> Now {
         (self.hooks.now)()
@@ -207,7 +224,7 @@ impl Desk {
     pub fn store(&self) -> Done<Store> {
         Store::open(&self.conf.sqlite_path())
     }
-    fn places(&self) -> J {
+    pub(super) fn places(&self) -> J {
         json!([self.conf.sqlite_path().display().to_string()])
     }
     /// 手元DB への頼みごと

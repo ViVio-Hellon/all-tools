@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
+use nippou_core::day::ShiftSummary;
 use nippou_core::stops::Kind;
 use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Value as J};
 
 use super::shared_reports::{is_sqlite, table_name};
-use super::store::{columns, Key, Outgoing, PageKey, Store, HISTORY};
+use super::store::{columns, tuple, Key, Outgoing, PageKey, Store, HISTORY};
 use super::summary::first_file;
 use super::text;
 use crate::access_bridge::{sql_literal, AccessError, Runner};
@@ -29,6 +30,8 @@ use crate::source_db::quote_identifier as quote;
 use crate::sqlite_toolkit::{error_text, is_lock_error};
 
 const NAME: &str = "nippou.access_bridge.sqlite_backend";
+/// ページを送る仕事(ほかは、直の集計)
+const PAGES_SENT: &str = "日報";
 const PUSHER: &str = "nippou.access_bridge.pusher";
 /// 共有のロックを待つ時間
 const BUSY: Duration = Duration::from_secs(10);
@@ -233,12 +236,14 @@ fn once(to: &Target, what: &str, keys: &J, work: impl FnOnce(&Connection) -> Sql
     };
     match work(&conn) {
         Ok(rows) => {
-            log::info(NAME, &format!("push ok ({what}) {}件 rows={rows}", keys.as_array().map_or(0, Vec::len)));
+            let (what, unit) = if what == PAGES_SENT { ("sqlite3", "pages") } else { (what, "shifts") };
+            log::info(NAME, &format!("push ok ({what}) {unit}={} rows={rows}", keys.as_array().map_or(0, Vec::len)));
             json!({"ok": true, "rows": rows})
         }
         Err(e) => {
             let e = error_text(&e);
-            log::warn(NAME, &format!("共有へ送れませんでした({what}) keys={keys}: {e}"));
+            let keys: Vec<String> = keys.as_array().into_iter().flatten().filter_map(J::as_array).map(|k| tuple(k)).collect();
+            log::warn(NAME, &format!("{}の反映に失敗しました keys=[{}]: {e}", if what == PAGES_SENT { "sqlite3 へ" } else { what }, keys.join(", ")));
             failure(e)
         }
     }
@@ -253,30 +258,31 @@ pub fn shift_keys(list: &J) -> Vec<Key> {
     page_keys(list).into_iter().map(|(a, b, c, _)| (a, b, c)).collect()
 }
 
-fn write_summaries(conn: &Connection, to: &Target, store: &Store, keys: &[Key]) -> Result<usize, String> {
+/// 直の集計と、稼働・操業・率・生産性
+type Summed = (ShiftSummary, [f64; 4]);
+
+fn write_summaries(conn: &Connection, to: &Target, shifts: &[(Key, Summed)]) -> Sql<usize> {
     let (mut write, mut rows) = (Write::new(conn), 0);
-    let why = |e: rusqlite::Error| error_text(&e);
-    for key in keys {
-        let Some((sum, [operating, operation, rate, productivity])) = store.kept_shift(key)? else { continue };
+    for (key, (sum, [operating, operation, rate, productivity])) in shifts {
         let tables = ["summary", "lots", "stops"].map(|kind| to.table(kind, &key.1));
         let shift = ["報告日", "ライン", "直"];
-        create(conn, &tables[0], &SUMMARY, &shift).map_err(why)?;
-        create(conn, &tables[1], &LOTS, &["報告日", "ライン", "直", "ページ", "行番号"]).map_err(why)?;
-        create(conn, &tables[2], &STOPS, &["報告日", "ライン", "直", "ページ", "行番号", "停止番号"]).map_err(why)?;
-        write.begin().map_err(why)?;
+        create(conn, &tables[0], &SUMMARY, &shift)?;
+        create(conn, &tables[1], &LOTS, &["報告日", "ライン", "直", "ページ", "行番号"])?;
+        create(conn, &tables[2], &STOPS, &["報告日", "ライン", "直", "ページ", "行番号", "停止番号"])?;
+        write.begin()?;
         for table in tables.iter().rev() {
-            conn.execute(&format!("DELETE FROM {} WHERE \"報告日\"=? AND \"ライン\"=? AND \"直\"=?", quote(table)), [&key.0, &key.1, &key.2]).map_err(why)?;
+            conn.execute(&format!("DELETE FROM {} WHERE \"報告日\"=? AND \"ライン\"=? AND \"直\"=?", quote(table)), [&key.0, &key.1, &key.2])?;
         }
         let (f, n, stamp) = (Value::Float, |v: u32| Value::Int(v.into()), || t(&to.stamp));
         let head = [t(&key.0), t(&key.1), t(&key.2)];
         let put = |table: &str, columns: &[&str], rest: Vec<Value>| {
             let all: Vec<Value> = head.iter().cloned().chain(rest).collect();
-            insert(conn, table, columns.iter().copied().zip(&all)).map_err(why)
+            insert(conn, table, columns.iter().copied().zip(&all))
         };
         put(&tables[0], &SUMMARY, vec![
-            Value::Int(sum.pages as i64), t(&sum.worker), t(&sum.day_shift), t(&sum.reason), f(sum.quantity), f(sum.weight_kg), Value::Int(sum.lot_count as i64), f(sum.coefficient_lot_count), f(sum.work_minutes), f(operation),
+            Value::Int(sum.pages as i64), t(&sum.worker), t(&sum.day_shift), t(&sum.reason), f(sum.quantity), f(sum.weight_kg), Value::Int(sum.lot_count as i64), f(sum.coefficient_lot_count), f(sum.work_minutes), f(*operation),
             // この表に「その他」の欄は無い。管理ロスに足して送る
-            f(sum.management_loss + sum.other_stop), f(sum.sudden_stop), f(sum.handling_stop), f(operating), f(rate), f(productivity), stamp(),
+            f(sum.management_loss + sum.other_stop), f(sum.sudden_stop), f(sum.handling_stop), f(*operating), f(*rate), f(*productivity), stamp(),
         ])?;
         rows += 1;
         for d in &sum.lots {
@@ -293,7 +299,7 @@ fn write_summaries(conn: &Connection, to: &Target, store: &Store, keys: &[Key]) 
             rows += 1 + d.stops.len();
         }
     }
-    write.commit().map_err(why)?;
+    write.commit()?;
     Ok(rows)
 }
 
@@ -540,7 +546,7 @@ pub fn answer_with(given: &J, now: NaiveDateTime, runner: &Runner) -> Result<J, 
                 [] => json!({"ok": true, "rows": 0}),
                 [page] if !is_sqlite(to.path) => to_access(&to, runner, page),
                 _ if !is_sqlite(to.path) => return Err("Access へは1ページずつ送ります".into()),
-                _ => once(&to, "日報", &json!(sent), |conn| write_pages(conn, &to, &pages)),
+                _ => once(&to, PAGES_SENT, &json!(sent), |conn| write_pages(conn, &to, &pages)),
             };
             out["sent"] = json!(sent);
             Ok(out)
@@ -548,21 +554,12 @@ pub fn answer_with(given: &J, now: NaiveDateTime, runner: &Runner) -> Result<J, 
         "summaries" => {
             let store = store()?;
             // 集計の無い直しか無ければ、書き先を開かない
-            let mut keys_ = Vec::new();
-            for key in shift_keys(keys) {
-                if store.kept_shift(&key)?.is_some() {
-                    keys_.push(key);
-                }
-            }
-            if keys_.is_empty() {
+            let shifts: Vec<(Key, Summed)> = shift_keys(keys).into_iter().filter_map(|k| store.kept_shift(&k).map(|s| Some((k, s?))).transpose()).collect::<Result<_, _>>()?;
+            drop(store);
+            if shifts.is_empty() {
                 return Ok(json!({"ok": true, "rows": 0}));
             }
-            let mut inner = None;
-            let out = once(&to, "集計", keys, |conn| write_summaries(conn, &to, &store, &keys_).map_err(|e| {
-                inner = Some(e);
-                rusqlite::Error::InvalidQuery
-            }));
-            Ok(inner.map_or(out, failure))
+            Ok(once(&to, "集計", keys, |conn| write_summaries(conn, &to, &shifts)))
         }
         "remove" if is_sqlite(to.path) => Ok(remove(&to, &page_keys(keys), &shift_keys(&given["shifts"]))),
         "remove" => Ok(remove_access(&to, runner, &page_keys(keys))),

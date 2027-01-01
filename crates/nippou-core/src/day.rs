@@ -61,7 +61,8 @@ pub fn names_of(worker: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Exclude {
-    fn hits(&self, worker: &str) -> bool {
+    /// 担当者の中に、集計から除く人がいるか
+    pub fn hits(&self, worker: &str) -> bool {
         names_of(worker).any(|name| {
             let team = self.roster.get(name).filter(|team| !team.is_empty());
             self.workers.contains(name) || team.is_some_and(|team| self.teams.contains(team))

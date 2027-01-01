@@ -649,6 +649,21 @@ impl Store {
         self.all("SELECT page, content_hash, base_hash FROM daily_header WHERE report_date=? AND line=? AND shift=?", [date, line, shift], |r| Ok((r.get("page")?, text(r, "content_hash")?, text(r, "base_hash")?)))
     }
 
+    /// 共有へ送っていないページ
+    pub fn unsent_pages(&self) -> Done<Vec<PageKey>> {
+        self.all("SELECT * FROM daily_header WHERE dirty=1", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?)))
+    }
+
+    /// 共有へ送っていない直の集計
+    pub fn unsent_reports(&self) -> Done<Vec<Key>> {
+        self.all("SELECT * FROM packing_report WHERE dirty=1", [], |r| Ok((text(r, "work_date")?, text(r, "line_name")?, text(r, "shift")?)))
+    }
+
+    /// 標準作業時間へ写すのを待っている直
+    pub fn time_waiting(&self) -> Done<Vec<Key>> {
+        self.all("SELECT work_date, line, shift FROM standard_time_pending ORDER BY queued_at, rowid", [], |r| Ok((text(r, "work_date")?, text(r, "line")?, text(r, "shift")?)))
+    }
+
     /// 控えへ写すのを待っているページ
     pub fn backup_waiting(&self) -> Done<Vec<PageKey>> {
         self.all("SELECT report_date, line, shift, page FROM backup_pending ORDER BY queued_at, rowid", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?)))

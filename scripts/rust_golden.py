@@ -5759,11 +5759,11 @@ FLOW_QUIET = ("nippou.access_bridge.importer", "nippou.services.agg_exclude")
 def flow_files(root):
     """出力先・速報・控えに置いた控え書き。中身は印だけ(`GOLDEN_FULL` で中身そのもの)。"""
     full = bool(os.environ.get("GOLDEN_FULL"))
-    found = [p for top in ("出力1", "出力2", "速報") for p in sorted((root / top).rglob("*")) if p.is_file()] + sorted((root / "控え").rglob("*.json"))
+    found = [p for top in ("出力1", "出力2", "速報", "月") for p in sorted((root / top).rglob("*")) if p.is_file()] + sorted((root / "控え").rglob("*.json"))
     return {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full or p.suffix == ".json" else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
 
 
-def flow_scene(rng, n, many):
+def flow_scene(rng, n, many, sending=False):
     """保存のあとの流れ。控え・負荷係数・集計・集計CSV・ライン速報・2つ目の出力先・書けなかった日・ほかの端末の知らせ。"""
     from nippou import app_config, awake_clock, distribution as dist, source_db
     from nippou.access_bridge import stop_master
@@ -5778,7 +5778,23 @@ def flow_scene(rng, n, many):
     first = master_sheet(rng)
     make_db(ref / "伝送用ファイル.sqlite3", first[0])
     make_db(ref / "梱包資材マスタ.sqlite3", first[1])
+    if sending and n % 5:
+        people = [["人1", "A", ""], ["人2", "B", ""]]
+        conn = sqlite3.connect(ref / "梱包資材マスタ.sqlite3")
+        with conn:
+            first[1].extend([['CREATE TABLE "班員名簿" ("名前", "班", "読み")'], *(["INSERT INTO \"班員名簿\" VALUES (?,?,?)", *row] for row in people)])
+            for sql, *values in first[1][-3:]:
+                conn.execute(sql, values)
+        conn.close()
     conf = {"local_backup_dir": f"{PLACE}/控え", "report_output_dir": f"{PLACE}/出力1", **({"report_output_dir_2": f"{PLACE}/出力2"} if n % 3 else {}), **({"flash_report_dir": f"{PLACE}/速報"} if n % 4 else {})}
+    made = None
+    if sending:
+        conf |= {"access_dir": f"{PLACE}/共有", "monthly_dir": f"{PLACE}/月"}
+        (root / "共有").mkdir()
+        m.reader = importlib.import_module("nippou.accdb.reader")
+        if n % 5 == 4:
+            conf["access_db_filename"] = "日報.accdb"
+            made = push_access(m, rng, root / "共有" / "日報.accdb", pick([x for x in PUSH_SHAPES if x != "無い"]))
     own = [pick(["機側", "機側", "HVC", "AIM"]), pick(["機側", "機側", "", "HVC"])]
     confs = [{**conf, **({"terminal_line": line} if line else {})} for line in own]
     for i in (1, 2):
@@ -5805,6 +5821,11 @@ def flow_scene(rng, n, many):
                mock.patch.object(m.repository, "this_pc", lambda: f"PC-{now['pc']}"), mock.patch.object(other_terminal, "this_pc", lambda: f"PC-{now['pc']}"), mock.patch.object(load_factor, "this_pc", lambda: f"PC-{now['pc']}"), 
                mock.patch.object(m.repository, "_test_mode", lambda: now["mode"]), mock.patch.object(load_factor, "_test_mode", lambda: now["mode"]), mock.patch("nippou.test_mode.is_active", lambda: now["mode"]), 
                mock.patch.object(csv_check, "note", lambda *a, **k: None))
+    if sending:
+        names = ("services.push_history", "services.standard_time", "services.paper_files")
+        today = type("today", (date,), {"today": classmethod(lambda cls: now["at"].date())})
+        patches += (*(mock.patch.object(importlib.import_module(f"nippou.{name}"), "datetime", stopped) for name in names), mock.patch.object(m.month_rollover, "date", today),
+                    *(mock.patch.object(importlib.import_module(f"nippou.{name}"), "this_pc", lambda: f"PC-{now['pc']}") for name in names[:2]))
     with contextlib.ExitStack() as stack, heard() as logs:
         for one in patches:
             stack.enter_context(one)
@@ -5820,6 +5841,15 @@ def flow_scene(rng, n, many):
         turn(1)
         backups = {ln: root / "控え" / "LocalBackup" / ln / "日報入力データ.sqlite3" for ln in ("機側", "HVC", "AIM")}
         seen = lambda: {**{f"PC{i}": hand_rows(root / f"PC{i}" / "data" / "nippou_local.sqlite3") for i in (1, 2)}, **{ln: hand_rows(p) if p.is_file() and p.read_bytes()[:6] not in (b"", b"broken") else {} for ln, p in backups.items()}}   # noqa: E731
+        if sending:
+            def local(seen=seen):
+                out = seen()
+                for one in out.values():
+                    for row in one.get("push_history", [0, 0, []])[2]:
+                        row[0] = "番号"
+                return out
+            shared = [root / "共有" / name for name in ("日報データ.sqlite3", "標準作業時間.sqlite3")]
+            seen = lambda: {**local(), **{p.stem: send_rows(p) for p in shared}}                                                                       # noqa: E731
         last, files = seen(), flow_files(root)
         for _ in range(rng.randrange(20, 45) if many else 26):
             turn(pick([1, 1, 1, 2]))
@@ -5827,7 +5857,9 @@ def flow_scene(rng, n, many):
             now["mono"] += pick([0.0, 1.0, 61.0, 301.0, 700.0])
             now["mode"] = rng.random() < 0.07
             logs.clear()
-            step = flow_step(rng, m, repos[now["pc"]], root, backups, pick(lines), early=len(steps) < 6)
+            if sending and rng.random() < 0.06:
+                now["at"] = pick([datetime(2026, 9, 1, 9), datetime(2026, 8, 20, 9)])
+            step = (send_step if sending else flow_step)(rng, m, repos[now["pc"]], root, backups, pick(lines), early=len(steps) < 6)
             after, placed_ = seen(), flow_files(root)
             steps.append({"pc": now["pc"], "now": now["at"].isoformat(), "mono": now["mono"], "mode": now["mode"], **step, "logs": no_place([[name, level, text.split("\n")[0]] for name, level, text in logs if level != "DEBUG" and name not in FLOW_QUIET], root),
                           "db": {name: {k: v[2] if k in last[name] else v for k, v in one.items() if last[name].get(k) != v} for name, one in after.items() if one != last[name]},
@@ -5835,12 +5867,111 @@ def flow_scene(rng, n, many):
             last, files = after, placed_
         for repo in repos.values():
             repo.conn.close()
-    return ({"masters": [[[sql, *map(enc, values)] for sql, *values in one] for one in first], "confs": confs, "steps": json.loads(json.dumps(no_place(steps, root)))})
+    return ({"masters": [[[sql, *map(enc, values)] for sql, *values in one] for one in first], "confs": confs, **({"file": made} if sending else {}), "steps": json.loads(json.dumps(no_place(steps, root)))})
 
 
 def after_save(rng, many):
     """保存のあとの流れ。"""
     return {"場面": [flow_scene(rng, n, many) for n in range(160 if many else 14)]}
+
+
+def after_push(rng, many):
+    """共有へ送る流れ。"""
+    return {"場面": [flow_scene(rng, n, many, sending=True) for n in range(160 if many else 15)]}
+
+
+def send_rows(path):
+    """共有の DB の表ぜんぶ。壊れていれば空。押した記録の番号は、動かすたびに違う。"""
+    if not path.is_file() or path.read_bytes()[:6] in (b"", b"broken"):
+        return {}
+    out = sql_rows(path)
+    for row in out.get("T_共有保存履歴", [0, 0, []])[2]:
+        row[0] = "番号"
+    return out
+
+
+def send_step(rng, m, repo, root, backups, line, early):
+    """共有へ送る流れの、1つの操作と、その答え。"""
+    from nippou import job_progress
+    from nippou.access_bridge import pusher, runner
+    from nippou.services import page_writer, push_flow, push_history, shift_check
+    pick, have = rng.choice, sorted(repo.list_keys())
+    act = "保存" if early else pick(["保存"] * 7 + ["送る"] * 9 + ["月", "月", "止めた", "止めた", "印", "印", "読む", "写す", "取り込む", "こわす", "後から", "直の時間"])
+    shifts = sorted({k[:3] for k in have})
+    shift = pick(shifts) if shifts and rng.random() < 0.9 else ("2026年8月9日", line, "1直")
+    if act == "保存":
+        month = pick([7, 8, 8, 8])
+        key = pick(have) if have and rng.random() < 0.5 else (f"2026年{month}月{pick([1, 2, 2, 3])}日", line, pick(["1直", "2直", "3直", "日勤", "4直"]), pick([1, 1, 2]))
+        head, rows = nippou_page(rng, m, key)
+        given = {"head": dict(vars(head)), "rows": [dict(vars(r)) for r in rows], "by_screen": True, "test": pick([None] * 9 + [True])}
+        page_writer.save_page(repo, head, rows, by_screen=True, test=given["test"])
+        return {"act": act, "given": enc(given), "told": [head.saved_at, head.dirty, head.test]}
+    if act in ("写す", "取り込む"):
+        result = lambda r: {**r.as_dict(), "adopted": r.adopted, "shifts": [list(k) for k in r.shifts]}                                                     # noqa: E731
+        from nippou.services import local_backup
+        return {"act": act, "force": True, "line": line, "told": said(lambda: result(local_backup.flush(repo, force=True) if act == "写す" else local_backup.pull(repo, line)))}
+    if act == "送る":
+        keys = pick([None, None, None, shifts[:1], shifts[-3:], []])
+        stop, auto, by, via = rng.random() < 0.06, pick(["", "", "", push_history.VIA_AUTO_CLOSE]), pick(["", "", " 人3  さん "]), pick(["", "いまの直"])
+        says = [pick(["OK:3", "OK:3", "OK:3", "ERRCODE=-2147217900|ERRDESC=構文エラー", "ERRCODE=3000|ERRDESC=ほか"]) for _ in range(7)]
+        scripts, told = [], {}
+        fake = SimpleNamespace(run=lambda text: scripts.append(text) or runner._parse_output(says[(len(scripts) - 1) % 7]))
+
+        def work():
+            pressed = push_history.Pressed.auto(shift, via=auto) if auto else push_history.Pressed.now(repo, shift, via=via, by=by)
+            job_progress.start(job="push")
+            job_progress.step(phase="send")
+            if stop:
+                job_progress.request_stop()
+            with mock.patch.object(pusher, "run_with_retry", lambda build, runner=None: run_once(build, fake)):
+                got = push_flow.send(repo, keys)
+            told["送った"] = [got.succeeded, [[o.key, str(o.error), o.error.message] for o in got.failed], got.concurrency_warning, got.summaries, got.stopped, got.notices]
+            done = push_flow.after_push(repo, got, history=lambda: push_history.record_push(repo, pressed, got, shift))
+            texts, monthly = done.roll_lines()
+            told["あと"] = [done.lines(), done.second.as_dict(), texts, monthly.as_dict(), [r.as_dict() for r, _ in done.rolls]]
+            told["進み"] = job_progress.snapshot().as_dict()
+            job_progress.finish()
+            return told
+        run_once = runner.run_with_retry
+        return {"act": act, "keys": keys, "shift": shift, "stop": stop, "auto": auto, "by": by, "via": via, "says": says, "told": said(work), "scripts": scripts}
+    if act == "月":
+        from nippou.services import month_rollover
+        if rng.random() < 0.5:
+            hold = rng.random() < 0.5
+            return {"act": act, "hold": hold, "told": said(lambda: (lambda rolls: [*[v if isinstance(v, list) else v.as_dict() for v in push_flow.roll_lines(rolls)], [r.as_dict() for r, _ in rolls]])(push_flow.catch_up_months(repo, hold_pending=hold)))}
+        month = (2026, pick([7, 8]))
+        two = lambda r, e: [r.as_dict(), e.as_dict()]                                                                                                         # noqa: E731
+        return {"act": act, "month": month, "told": said(lambda: two(*month_rollover.redo(repo, m.config.SETTINGS.monthly_dir, month, second=lambda r: push_flow.guarded_second(lambda: m.second_output.after_rollover(repo, r)))))}
+    if act == "止めた":
+        some = rng.sample(shifts, min(len(shifts), 2))
+
+        def record():
+            reports = [shift_check.run(repo, *k, codes=["0", "1"]) for k in some]
+            rows = []
+            push_flow.keep_history(repo, lambda: rows.extend(push_history.record_blocked(repo, push_history.Pressed.now(repo, shift), reports)))
+            return [{**r, "id": "番号"} for r in rows]
+        return {"act": act, "keys": some, "shift": shift, "told": said(record)}
+    if act == "印":
+        return {"act": act, "shift": shift, "told": said(lambda: push_history.mark(repo, *shift).as_dict())}
+    if act == "読む":
+        return {"act": act, "told": [repo.standard_time_pending(), len(repo.push_history(unshared_only=True))]}
+    if act == "後から":
+        if not have:
+            return {"act": "読む", "told": [repo.standard_time_pending(), len(repo.push_history(unshared_only=True))]}
+        key = pick(have)
+        note = pick(["", "紙 から"])
+        repo.conn.execute("INSERT OR REPLACE INTO backfill (report_date, line, shift, page, opened_at, terminal, note) VALUES (?,?,?,?,?,?,?)", (*key, "2026-08-03T07:08:09", "PC-9", note))
+        repo.conn.commit()
+        return {"act": act, "key": key, "note": note}
+    if act == "直の時間":
+        row = pick([["1", "07:00", "15:00", ""], ["2", "14:00", "22:50", "HVC"], ["4", "8:30", "17:15", "ＨＶＣ、機側"]])
+        repo.conn.execute("INSERT OR REPLACE INTO shift_config VALUES (?,?,?,?,?,?,?)", (row[0], row[1], row[2], "", row[3], pick([0, 30]), 0))
+        repo.conn.commit()
+        return {"act": act, "row": [list(r) for r in repo.conn.execute("SELECT * FROM shift_config WHERE shift_key=?", (row[0],))][0]}
+    path = root / "共有" / pick(["日報データ.sqlite3", "日報データ.sqlite3", "標準作業時間.sqlite3"])
+    if path.is_file():
+        path.write_bytes(b"broken" * 800) if path.read_bytes()[:6] != b"broken" else path.unlink()
+    return {"act": "共有こわす", "path": path.relative_to(root).as_posix()}
 
 
 def master_sheet(rng):
@@ -5936,7 +6067,7 @@ PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_送信.json": after_push}
 
 
 def text_of(data) -> str:

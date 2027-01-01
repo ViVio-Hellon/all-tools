@@ -128,6 +128,10 @@ impl Conf {
     pub fn access_dir(&self) -> PathBuf {
         self.dir_or("access_dir", "NIPPOU_ACCESS_DIR", &["NippouAccess"])
     }
+    /// 共有の置き場所が決めてあるか
+    pub fn access_placed(&self) -> bool {
+        !self.text("access_dir").is_empty() || (self.env)("NIPPOU_ACCESS_DIR").is_some_and(|t| !strip(&t).is_empty())
+    }
     pub fn reference_dir(&self) -> PathBuf {
         self.dir_or("gw_reference_dir", "NIPPOU_GW_REF_DIR", &["NippouGwRef"])
     }
