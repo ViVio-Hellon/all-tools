@@ -27,7 +27,7 @@ pub type Record = Map<String, J>;
 const KINDS: [(&str, char, &str); 6] = [("error", 'E', "エラー"), ("client", 'C', "画面のエラー"), ("warn", 'W', "警告"),
     ("refused", 'R', "断り"), ("op", 'O', "操作"), ("info", 'I', "記録")];
 const ALPHABET: &[u8] = b"234679ACDEFGHJKMNPQRTUVWXYZ";
-const STATUSES: [(&str, &str); 3] = [("open", "未着手"), ("doing", "対策中"), ("done", "対策済")];
+pub const STATUSES: [(&str, &str); 3] = [("open", "未着手"), ("doing", "対策中"), ("done", "対策済")];
 pub const WHY_COUNT: usize = 5;
 const NOTE_MAX: usize = 400;
 const SECRET_WORDS: [&str; 6] = ["password", "passwd", "token", "secret", "合言葉", "パスワード"];
@@ -42,12 +42,13 @@ fn kind_label(kind: &str) -> Option<&'static str> {
     KINDS.iter().find(|k| k.0 == kind).map(|k| k.2)
 }
 
+/// 絞り込みの範囲(鍵・名前・種類)。初めは先頭
+pub const SCOPES: [(&str, &str, &[&str]); 3] = [
+    ("errors", "エラーだけ", &["error", "client"]), ("problems", "エラー・警告・断り", &["error", "client", "warn", "refused"]), ("all", "操作も全部", &["error", "client", "warn", "refused", "op", "info"]),
+];
+
 fn scope(name: &str) -> &'static [&'static str] {
-    match name {
-        "problems" => &["error", "client", "warn", "refused"],
-        "all" => &["error", "client", "warn", "refused", "op", "info"],
-        _ => &["error", "client"],
-    }
+    SCOPES.iter().find(|s| s.0 == name).unwrap_or(&SCOPES[0]).2
 }
 
 // ------------------------------------------------------------------ Python の `dict.get` と真偽

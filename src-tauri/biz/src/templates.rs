@@ -62,6 +62,25 @@ pub fn quote(text: &str, keep: &[u8]) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Python の `str.format` と同じ読み方で、`{名前}` に値を入れる(`{{` `}}` は括弧そのもの)
+pub fn fill(page: &str, values: &[(&str, String)]) -> String {
+    let (mut out, mut rest) = (String::with_capacity(page.len()), page);
+    while let Some(at) = rest.find(['{', '}']) {
+        out += &rest[..at];
+        let here = &rest[at..];
+        rest = if here.starts_with("{{") || here.starts_with("}}") {
+            out += &here[..1];
+            &here[2..]
+        } else if let Some((name, after)) = here[1..].split_once('}') {
+            out += values.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v);
+            after
+        } else {
+            ""
+        };
+    }
+    out + rest
+}
+
 pub struct Pages {
     env: Environment<'static>,
 }

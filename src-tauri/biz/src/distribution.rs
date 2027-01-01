@@ -367,6 +367,34 @@ pub fn apply(at: &Places, bundle: &Bundle, settings: &Settings, overwrite: bool,
     out
 }
 
+/// 起動のとき。まとめた設定があれば、この端末で決めていない項目だけを読む
+pub fn apply_on_start(at: &Places, settings: &Settings, now: &str) -> Applied {
+    match read(at) {
+        Err(error) => Applied { error, ..Applied::default() },
+        Ok(None) => Applied::default(),
+        Ok(Some(bundle)) => {
+            let done = apply(at, &bundle, settings, false, now);
+            if !done.applied.is_empty() {
+                let kept = if done.kept.is_empty() { "なし".into() } else { done.kept.join(", ") };
+                log::info(NAME, &format!("配布設定を読み込みました: {}(すでにあったので読まなかったもの: {kept})", done.applied.join(", ")));
+            }
+            done
+        }
+    }
+}
+
+/// 何を読むかを、ログの1行にする
+pub fn describe(at: &Places) -> String {
+    match read(at) {
+        Err(error) => error,
+        Ok(None) => format!("配布設定はありません({})", at.folder().display()),
+        Ok(Some(b)) => {
+            let note = if b.legacy { "(前の版の置き場所)" } else if b.integrated { "(日報複合ツールの大設定がまとめたファイル)" } else { "" };
+            format!("配布設定を読みます: {}{note} (設定 {}件・音 {}件)", b.file.as_ref().unwrap_or(&b.source).display(), b.settings.len(), b.sounds.len())
+        }
+    }
+}
+
 fn copy_sounds(at: &Places, bundle: &Bundle) -> bool {
     let dest = &at.terminal_sound_dir;
     let go = || -> io::Result<()> {

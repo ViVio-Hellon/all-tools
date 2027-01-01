@@ -28,7 +28,7 @@ use crate::pynum::{digit, strip};
 use crate::pypath::join;
 use crate::pystr::head;
 use crate::save_out::{self, SaveOut};
-use crate::templates::{html_escape, quote, Pages};
+use crate::templates::{fill, html_escape, quote, Pages};
 use crate::ui_memory;
 
 const APP: &str = "kanban.app";
@@ -288,22 +288,7 @@ impl Kanban {
             ("order_js", js(STAGES.map(|(k, _)| k).to_vec().into())),
         ];
         let Some(page) = &self.doors.boot else { return format!("<!doctype html><meta charset=\"utf-8\"><title>{}</title><p>起動しています。</p>", values[0].1) };
-        // Python の `str.format` と同じ読み方(`{{` `}}` は括弧そのもの)
-        let (mut out, mut rest) = (String::with_capacity(page.len()), page.as_str());
-        while let Some(at) = rest.find(['{', '}']) {
-            out += &rest[..at];
-            let here = &rest[at..];
-            rest = if here.starts_with("{{") || here.starts_with("}}") {
-                out += &here[..1];
-                &here[2..]
-            } else if let Some((name, after)) = here[1..].split_once('}') {
-                out += values.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v);
-                after
-            } else {
-                ""
-            };
-        }
-        out + rest
+        fill(page, &values)
     }
 
     // ---------------------------------------------------------------- 断る順

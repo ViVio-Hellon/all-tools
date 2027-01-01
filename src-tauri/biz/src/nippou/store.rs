@@ -383,6 +383,21 @@ impl Store {
         self.all("SELECT page FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", [date, line, shift], |r| r.get(0))
     }
 
+    /// 表をそろえて開く。無ければ作る
+    pub fn make(path: &Path) -> Result<Self, OpenError> {
+        connection::connect(path, ensure_schema).map(|conn| Self { conn })
+    }
+
+    /// 直の、ページごとのテストの印
+    pub fn test_marks(&self, (date, line, shift): &Key) -> Done<Vec<bool>> {
+        self.all("SELECT test_mark FROM daily_header WHERE report_date=? AND line=? AND shift=?", [date, line, shift], |r| Ok(number(r, "test_mark")? != 0.0))
+    }
+
+    /// その直を確定(印刷)したか。日は `2026-01-31`
+    pub fn closed(&self, day: &str, line: &str, shift: &str) -> Done<bool> {
+        Ok(!self.all("SELECT 1 FROM print_status WHERE shift_name=? AND print_date=? AND line=?", [shift, day, line], |_| Ok(()))?.is_empty())
+    }
+
     /// 共有へ出していないページの直(ページの数だけ並ぶ)
     pub fn unsent_shifts(&self) -> Done<Vec<Key>> {
         self.all("SELECT * FROM daily_header WHERE dirty=1", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))
