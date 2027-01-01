@@ -29,18 +29,10 @@ def _place(line: str, own_line: str, own_repo: NippouRepository, *, local: bool 
     return {"line": line, "places": follower.homes(path), "copied": True, "shown": str(path)}
 
 
-def _fill() -> dict[str, Any]:
-    """足りない集計を作る決まり(``summary.refresh_shift`` が使うものと同じ)。"""
-    from . import agg_exclude
-
-    labels, rules = summary.stop_labels(), agg_exclude.load()
-    return {"stops": dict(labels), "problem": labels.problem, "workers": sorted(rules.workers), "teams": sorted(rules.teams), "roster": dict(rules.roster)}
-
-
 def _ask(what: str, given: dict[str, Any]) -> Optional[dict[str, Any]]:
     got = follower.ask(what, **given)
     if got is not None and got.get("lacking"):
-        got = follower.ask(what, **given, fill=_fill())
+        got = follower.ask(what, **given, fill=summary.fill_rules())
     return None if got is None else got.get("view")
 
 
@@ -91,7 +83,7 @@ def put_day(repo: NippouRepository, report_date: str, line: str, base_dir: Any) 
         place = {"line": line, "places": follower.homes(local_backup.path_for(line)), "copied": True}
     given = {**place, "date": report_date, "base": str(base_dir)}
     got = follower.order("csv_day", **given)
-    return follower.order("csv_day", **given, fill=_fill()) if got.get("lacking") else got
+    return follower.order("csv_day", **given, fill=summary.fill_rules()) if got.get("lacking") else got
 
 
 # ----------------------------------------------------------------------

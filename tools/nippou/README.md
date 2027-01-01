@@ -13371,6 +13371,17 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
 
+## 手元DB と控えへ書くのも exe が受け持つ (v4.64.0)
+
+- 窓から開いたときは、手元DB(`local.sqlite3`)の日報・集計・待ち・記録と、控え(LocalBackup)に書くのは、日報複合ツールの exe(Rust)だけ。
+  `db/repository.py` の書く所が `by_exe()` を見て、`by_exe_do()` で頼む。読むのと、表を用意する(`db/connection.py`)のは、こちら。
+- 控えとそろえる(`services/local_backup.py` の `flush` `pull` `import_shift`)のは、どのページをどちらへ写すか決めるのも、写すのも exe。
+  置き場所に届くかの見張り・やり直しの間合い・受け取ったあとの作り直し(係数・集計CSV)は、こちら。
+- **答えが届かないときは、Python で代わりに書かない。** `sqlite3.OperationalError` になり、前と同じ「保存できませんでした」が出る。
+- メモリーの中の写し(管理者が見るほかのラインの控え)と、「消した日報」の控えのファイルは、こちらで扱う。
+- 大設定「処理の切り替え」で日報を Python に戻すと、書くのも全部こちらに戻る。手元DB の形は同じなので、そのまま使える。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_hand.rs`(見本は `scripts/rust_golden.py`)。
+
 ## 日ごとの集計CSV を置くのも exe が受け持つ (v4.63.0)
 
 - 窓から開いたときは、1つ目・2つ目の出力先の3本と説明2つを、日報複合ツールの exe(Rust)が置く(`reporting/csv_export.write_daily_set` → `services/exe_view.put_day`)。

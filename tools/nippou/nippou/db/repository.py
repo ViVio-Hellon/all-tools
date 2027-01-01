@@ -69,6 +69,12 @@ def this_pc() -> str:
         return ""
 
 
+def _test_mode() -> bool:
+    from .. import test_mode
+
+    return bool(test_mode.is_active())
+
+
 #: 控えへ写す待ちの印に足す番号(`NippouRepository._backup_queued_at`)。入れるたびに1つ進む
 _BACKUP_QUEUE_SEQ = itertools.count(1)
 
@@ -79,6 +85,27 @@ class NippouRepository:
         #: このリポジトリで、控え(LocalBackup)へ写す待ちを入れたか。
         #: 入れたら要求の終わりに写しに行きます(`app/__init__._register_db`)
         self.backup_queued = False
+        self._home: Optional[str] = None
+
+    # ------------------------------------------------------------------
+    # 手元DB へ書くのは exe(Rust)。大設定で Python に戻したときと、ブラウザ版の単体だけ、ここで書く
+    # ------------------------------------------------------------------
+    def by_exe(self) -> bool:
+        """exe に書いてもらうか。メモリーの中の写し(ほかのラインの控え)は、ここで扱う。"""
+        from .. import follower
+
+        if self._home is None:
+            self._home = next((str(r[2] or "") for r in self.conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+        return bool(self._home) and follower.wanted()
+
+    def by_exe_do(self, act: str, *, what: str = "hand", **given):
+        """exe に1つ書いてもらう。書けなければ、Python が書けなかったときと同じ例外。"""
+        from .. import follower
+
+        try:
+            return follower.order(what, limit=follower.CALL_LIMIT_SEC if what == "hand" else None, act=act, places=follower.homes(self._home), **given)
+        except follower.ExeFailed as exc:
+            raise sqlite3.OperationalError(str(exc)) from exc
 
     _BACKUP_QUEUE_SQL = ("INSERT OR REPLACE INTO backup_pending"
                          " (report_date, line, shift, page, queued_at) VALUES (?, ?, ?, ?, ?)")
@@ -124,6 +151,11 @@ class NippouRepository:
         決めます: そのページがもうあればそのまま・同じ直にページがあればその印を継ぐ・
         直の最初のページならテストモードか。`test` を渡すとその値にします(共有から
         戻すときに、共有の印を写す)。"""
+        if self.by_exe():
+            got = self.by_exe_do("save", head=vars(header), rows=[vars(d) for d in details], test=test, mode=_test_mode(), pc=this_pc())
+            header.saved_at, header.dirty, header.test = got["saved_at"], got["dirty"], got["test"]
+            self.backup_queued = True
+            return
         header.saved_at = _now_iso()
         key = header.key()
 
@@ -288,6 +320,10 @@ class NippouRepository:
         作っていません。消せるのは**中身が無いことを確かめたぶん**だけ、
         という関門はサービスの側が持ちます。
         """
+        if self.by_exe():
+            found = self.by_exe_do("delete_page", keys=[(report_date, line, shift, page)])
+            self.backup_queued = self.backup_queued or found
+            return found
         key = (report_date, line, shift, page)
         found = self.conn.execute(
             "SELECT 1 FROM daily_header "
@@ -345,6 +381,8 @@ class NippouRepository:
 
         子(ロット行・停止)は外部キーの `ON DELETE CASCADE` で一緒に消えます。
         """
+        if self.by_exe():
+            return self.by_exe_do("drop_report", keys=[(work_date, line, shift)])
         with transaction(self.conn):
             self.conn.execute("PRAGMA foreign_keys = ON")
             found = self.conn.execute(
@@ -360,6 +398,9 @@ class NippouRepository:
                         "was_sent", "kept_file", "shared", "shared_at", "shared_detail")
 
     def add_removal(self, record: dict) -> None:
+        if self.by_exe():
+            self.by_exe_do("removal", rows=[{c: record.get(c, "" if c not in ("page", "rows", "test_mark", "was_sent") else 0) for c in self._REMOVAL_COLUMNS}])
+            return
         cols = self._REMOVAL_COLUMNS
         self.conn.execute(
             f"INSERT OR REPLACE INTO page_removal ({', '.join(cols)})"
@@ -389,6 +430,9 @@ class NippouRepository:
         return [dict(r) for r in self.conn.execute(sql, (*args, max(1, int(limit))))]
 
     def set_removal_shared(self, ids: Iterable[str], state: str, detail: str = "") -> None:
+        if self.by_exe():
+            self.by_exe_do("removal_state", ids=list(ids), state=state, detail=detail)
+            return
         rows = [(state, _now_iso() if state == "done" else "", detail, i) for i in ids]
         if not rows:
             return
@@ -890,6 +934,9 @@ class NippouRepository:
             "SELECT * FROM packing_report WHERE dirty=1").fetchall()]
 
     def mark_packing_report_synced(self, key: tuple[str, str, str]) -> None:
+        if self.by_exe():
+            self.by_exe_do("report_synced", date=key[0], line=key[1], shift=key[2])
+            return
         execute_with_retry(
             self.conn,
             "UPDATE packing_report SET dirty=0, synced_at=?,"
@@ -979,6 +1026,9 @@ class NippouRepository:
 
     def add_push_history(self, rows: list[dict]) -> None:
         """押した記録を足す。**消しも書き換えもしない**(履歴なので)。"""
+        if self.by_exe():
+            self.by_exe_do("history", rows=[{c: int(row.get(c) or 0) if c in ("pages", "failed_pages") else row.get(c, "") for c in self.PUSH_HISTORY_COLUMNS} for row in rows])
+            return
         if not rows:
             return
         cols = self.PUSH_HISTORY_COLUMNS
@@ -1006,6 +1056,9 @@ class NippouRepository:
         return [dict(r) for r in rows]
 
     def mark_push_history_shared(self, ids: list[str]) -> None:
+        if self.by_exe():
+            self.by_exe_do("history_shared", ids=list(ids))
+            return
         if not ids:
             return
         self.conn.executemany("UPDATE push_history SET shared=1 WHERE id=?",
@@ -1015,6 +1068,11 @@ class NippouRepository:
     # -- 控え(LocalBackup)へ写す待ち (`services/local_backup`) ---------------
     def queue_backup(self, keys: Iterable[tuple[str, str, str, int]]) -> None:
         """控えへ写す待ちに入れる(ページ単位。同じページは1つ)。"""
+        if self.by_exe():
+            keys = list(keys)
+            self.by_exe_do("queue", keys=keys)
+            self.backup_queued = self.backup_queued or bool(keys)
+            return
         rows = [(*k, self._backup_queued_at()) for k in keys]
         if not rows:
             return
@@ -1054,6 +1112,9 @@ class NippouRepository:
     # -- 標準作業時間へ写す待ち (`services/standard_time`) ------------------
     def queue_standard_time(self, keys: Iterable[tuple[str, str, str]]) -> None:
         """写す待ちに入れる `(報告日, ライン, 直)`。同じ直は1つ。"""
+        if self.by_exe():
+            self.by_exe_do("time_queue", keys=list(keys))
+            return
         rows = [(d, ln, s, datetime.now().isoformat(timespec="seconds"))
                 for d, ln, s in keys]
         if not rows:
@@ -1070,6 +1131,9 @@ class NippouRepository:
             " ORDER BY queued_at, rowid")]
 
     def clear_standard_time_pending(self, keys: Iterable[tuple[str, str, str]]) -> None:
+        if self.by_exe():
+            self.by_exe_do("time_unqueue", keys=list(keys))
+            return
         rows = list(keys)
         if not rows:
             return
@@ -1144,6 +1208,10 @@ class NippouRepository:
         次の保存はこの指紋と比べて、同じなら未送信に戻しません
         (`logic/fingerprint`)。
         """
+        if self.by_exe():
+            self.by_exe_do("synced", keys=[key])
+            self.backup_queued = True
+            return
         result = execute_with_retry(
             self.conn,
             "UPDATE daily_header SET dirty=0, synced_at=?, synced_hash=content_hash "
@@ -1162,6 +1230,9 @@ class NippouRepository:
             pass
 
     def log_sync(self, direction: str, table_name: str, status: str, detail: str = "") -> None:
+        if self.by_exe():
+            self.by_exe_do("log", direction=direction, table=table_name, status=status, detail=detail)
+            return
         result = insert_record(
             self.conn, "sync_log",
             {
@@ -1218,6 +1289,9 @@ class NippouRepository:
 
         `replace_shift_times` と同じく、マスタに無い行は消し、空なら何もしません。
         """
+        if self.by_exe():
+            self.by_exe_do("shift_rows", rows=[{"key": r.stored_key, "start": r.start, "end": r.end, "lines": "、".join(r.lines), "early": r.early, "overtime": r.overtime} for r in rows])
+            return
         rows = list(rows)
         if not rows:
             return
@@ -1290,6 +1364,9 @@ class NippouRepository:
     # 意味だけが変わったので、入っている行を捨てる理由がありません。
     # ------------------------------------------------------------------
     def mark_shift_closed(self, shift_name: str, print_date: date, line: str) -> None:
+        if self.by_exe():
+            self.by_exe_do("closed", date=print_date.isoformat(), line=line, shift=shift_name)
+            return
         result = execute_with_retry(
             self.conn,
             "INSERT INTO print_status (shift_name, print_date, line, printed_at) "
@@ -1318,6 +1395,9 @@ class NippouRepository:
     def record_handover(self, report_date: str, line: str, shift: str, *,
                         taken_by: str, findings: str = "") -> None:
         """前の直を引き継いだことを残す。**同じ直は上書き**(押し直し)。"""
+        if self.by_exe():
+            self.by_exe_do("handover", date=report_date, line=line, shift=shift, taken_by=taken_by, findings=findings)
+            return
         result = execute_with_retry(
             self.conn,
             "INSERT INTO shift_handover"
@@ -1342,6 +1422,9 @@ class NippouRepository:
     def record_backfill(self, report_date: str, line: str, shift: str, page: int,
                         *, terminal: str = "", note: str = "") -> None:
         """後から作り始めたことを残す。**同じ枠は上書き**(作りかけで戻って、また作る)。"""
+        if self.by_exe():
+            self.by_exe_do("backfill", date=report_date, line=line, shift=shift, page=int(page), terminal=terminal, note=note)
+            return
         result = execute_with_retry(
             self.conn,
             "INSERT INTO backfill (report_date, line, shift, page, opened_at, terminal, note)"

@@ -169,6 +169,25 @@ def _exists(path: Path) -> bool:
     return file_state(path, base=SETTINGS.local_backup_base)
 
 
+def _by_exe(repo: NippouRepository, what: str, lines: set[str], **given: Any) -> dict[str, Any]:
+    """手元DB と控えのあいだの写しは exe(Rust)がする。頼めなければ ``sqlite3.OperationalError``。"""
+    from .. import follower
+    from ..db.repository import this_pc
+
+    base = SETTINGS.local_backup_base
+    return repo.by_exe_do("", what=what, base=follower.homes(base), files={ln: str(path_for(ln).relative_to(base)) for ln in lines}, editing=editing(), pc=this_pc(), **given)
+
+
+def _take(result: "Result", got: dict[str, Any]) -> None:
+    from . import other_terminal
+
+    for name in ("written", "removed", "pulled", "adopted", "pending", "error"):
+        setattr(result, name, got[name])
+    result.shifts = [tuple(k) for k in got["shifts"]]
+    for key, pc, saved_at in got["replaced"]:
+        other_terminal.note_replaced(tuple(key), pc, saved_at)
+
+
 @contextmanager
 def reader(line: str) -> Iterator[Optional[NippouRepository]]:
     """そのラインの控えを**読むだけ**で開く。**確かめたうえで無ければ** None。
@@ -393,6 +412,18 @@ def flush(repo: NippouRepository, *, force: bool = False, wait: float = 0.0) -> 
             _retry_at = time.monotonic() + RETRY_AFTER_SEC
             result.error = _base_missing()
             return result
+        if repo.by_exe():
+            try:
+                got = _by_exe(repo, "backup_flush", {key[1] for key in pending})
+            except sqlite3.Error as exc:
+                log.warning("控えへ写せませんでした: %s", exc)
+                result.error = f"控えへ写せませんでした: {exc}"
+                return result
+            _take(result, got)
+            _settle_pulled(repo, {tuple(k) for k in got["shifts"]})
+            if not result.error:
+                _retry_at = 0.0
+            return result
         by_line: dict[str, list[PageKey]] = {}
         for key in pending:
             by_line.setdefault(key[1], []).append(key)
@@ -601,6 +632,12 @@ def pull(repo: NippouRepository, line: str) -> Result:
 
 
 def _pull(repo: NippouRepository, line: str, result: Result) -> Result:
+    if repo.by_exe():
+        got = _by_exe(repo, "backup_pull", {line}, line=line)
+        _take(result, got)
+        pulled, lost = ({tuple(k) for k in got[name]} for name in ("shifts", "lost"))
+        _settle_pulled(repo, pulled | lost, csv=(set() if got["first"] else pulled) | lost)
+        return result
     pulled: set[ShiftKey] = set()
     replaced: set[ShiftKey] = set()
     to_send: list[PageKey] = []
@@ -762,6 +799,11 @@ def list_shifts(line: str, limit: int = LIST_LIMIT) -> list[dict[str, Any]]:
 def import_shift(repo: NippouRepository, report_date: str, line: str, shift: str) -> Result:
     """控えのその直(全ページ)を手元へ入れる。**手元のほうが新しいページは触らない。**"""
     result = Result()
+    if repo.by_exe():
+        _take(result, _by_exe(repo, "backup_import", {line}, line=line, date=report_date, shift=shift))
+        result.pending = 0
+        _refresh(repo, set(result.shifts))
+        return result
     with reader(line) as backup:
         if backup is None:
             result.error = f"{line} の控えがありません({path_for(line)})"

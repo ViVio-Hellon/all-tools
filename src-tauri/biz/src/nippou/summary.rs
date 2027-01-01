@@ -1,6 +1,6 @@
 //! 直ごとの集計を読み、まとめる(元: `services/summary.py` `logic/packing_agg.py`)
 //!
-//! 集計を作って残すのは、日報(Python)のまま。ほかのラインの控えを見るときだけ、足りない直を**ここのメモリの中で**作る
+//! 作って残すのは `hand.rs`。ほかのラインの控えを見るときだけ、足りない直を**ここのメモリの中で**作る
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -11,7 +11,7 @@ use nippou_core::day::{Day, Exclude, Lot, Options, ShiftSummary};
 use nippou_core::stops::{Kind, Labels};
 use serde_json::Value as J;
 
-use super::store::{shift_key, Done, Kept, Store};
+use super::store::{shift_key, Done, Kept, Key, Store};
 use super::text;
 use crate::log;
 use crate::pynum::{strip, sum};
@@ -21,7 +21,7 @@ const NAME: &str = "nippou.services.summary";
 const LOOK_BACK_DAYS: u64 = 2;
 
 /// 控えで足りない集計を作るときの決まり(停止の名前・除く人)
-struct Fill {
+pub struct Fill {
     stops: Labels,
     /// 停止内訳を読めなかったわけ。読めなければ、前の集計の名前を使う
     problem: String,
@@ -29,7 +29,7 @@ struct Fill {
 }
 
 impl Fill {
-    fn read(given: &J) -> Self {
+    pub fn read(given: &J) -> Self {
         let map = |v: &J| v.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect::<HashMap<_, _>>();
         let set = |v: &J| v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
         Self {
@@ -114,46 +114,65 @@ impl Reading {
                 continue;
             }
             let fill = self.fill.as_ref().ok_or(Stop::Lacking)?;
-            let old = found.iter().position(|k| k.key() == key).map(|i| found.remove(i));
-            found.extend(self.build(fill, date, &key, old)?);
+            found.retain(|k| k.key() != key);
+            if let Made::Shift(made) = rebuilt(&self.store, fill, &key)? {
+                found.push(Kept { date, ..*made });
+            }
         }
         found.sort_by(|a, b| (a.date, shift_key(&a.sum.shift), &a.sum.report_date).cmp(&(b.date, shift_key(&b.sum.shift), &b.sum.report_date)));
         Ok(found)
-    }
-
-    /// 日報のページから、1直の集計を作る。テストの直・ページが全部除かれた直は無し
-    fn build(&self, fill: &Fill, date: Date, key: &(String, String, String), old: Option<Kept>) -> Done<Option<Kept>> {
-        let Some(pages) = self.store.shift_pages(key)? else { return Ok(None) };
-        let mut stops = fill.stops.clone();
-        if !fill.problem.is_empty() {
-            let mut kept = Labels::default();
-            for s in old.iter().flat_map(|k| &k.sum.lots).flat_map(|l| &l.stops) {
-                let code = strip(&s.code);
-                if !code.is_empty() && !s.reason.is_empty() && !kept.contains_key(code) {
-                    kept.insert(code.into(), s.reason.clone());
-                }
-            }
-            if !kept.is_empty() {
-                log::warn(NAME, &format!("停止内訳を読めなかったので、{}/{}/{} の集計は前の名前で作ります({})", key.0, key.1, key.2, fill.problem));
-            }
-            kept.extend(stops);
-            stops = kept;
-        }
-        let Some(mut one) = Day::new(&key.0, &key.1) else { return Ok(None) };
-        for page in pages {
-            one.put(page);
-        }
-        let made = one.summarize(&Options { stops, exclude: fill.exclude.clone(), ..Options::default() });
-        if made.excluded_pages > 0 {
-            log::info(NAME, &format!("集計から除きました {}/{}/{} {}枚", key.0, key.1, key.2, made.excluded_pages));
-        }
-        Ok(made.shifts.into_iter().next().map(|sum| Kept::new(date, sum)))
     }
 
     /// ロットごとの集計が見る期間の、はじめの日
     pub fn look_back(start: Date) -> Date {
         to_chrono(start).checked_sub_days(Days::new(LOOK_BACK_DAYS)).map_or(start, from_chrono)
     }
+}
+
+/// 作り直した集計
+pub enum Made {
+    /// テストの直(集計に入れない)
+    Test,
+    /// ページが無い・全部除かれた
+    Empty,
+    Shift(Box<Kept>),
+}
+
+/// 作業日が読めない直も同じに集計できるように、仮に置く日
+const ANY_DAY: (&str, Date) = ("2000年1月1日", Date { year: 2000, month: 1, day: 1 });
+
+/// 日報のページから、1直の集計を作る。停止の名前を読めなかったときは、残してある集計の名前を使う
+pub fn rebuilt(store: &Store, fill: &Fill, key: &Key) -> Done<Made> {
+    let Some(mut pages) = store.shift_pages(key)? else { return Ok(Made::Test) };
+    let mut stops = fill.stops.clone();
+    if !fill.problem.is_empty() {
+        let (old, mut kept) = (store.kept_shift(key)?, Labels::default());
+        for s in old.iter().flat_map(|(sum, _)| &sum.lots).flat_map(|l| &l.stops) {
+            let code = strip(&s.code);
+            if !code.is_empty() && !s.reason.is_empty() && !kept.contains_key(code) {
+                kept.insert(code.into(), s.reason.clone());
+            }
+        }
+        if !kept.is_empty() {
+            log::warn(NAME, &format!("停止内訳を読めなかったので、{}/{}/{} の集計は前の名前で作ります({})", key.0, key.1, key.2, fill.problem));
+        }
+        kept.extend(stops);
+        stops = kept;
+    }
+    let (text, date) = Date::parse(&key.0).map_or(ANY_DAY, |d| (key.0.as_str(), d));
+    let Some(mut one) = Day::new(text, &key.1) else { return Ok(Made::Empty) };
+    for mut page in pages.drain(..) {
+        page.report_date = text.into();
+        one.put(page);
+    }
+    let made = one.summarize(&Options { stops, exclude: fill.exclude.clone(), ..Options::default() });
+    if made.excluded_pages > 0 {
+        log::info(NAME, &format!("集計から除きました {}/{}/{} {}枚", key.0, key.1, key.2, made.excluded_pages));
+    }
+    Ok(made.shifts.into_iter().next().map_or(Made::Empty, |mut sum| {
+        sum.report_date.clone_from(&key.0);
+        Made::Shift(Box::new(Kept::new(date, sum)))
+    }))
 }
 
 // ------------------------------------------------------------------

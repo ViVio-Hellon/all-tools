@@ -4509,12 +4509,183 @@ def nippou_daily(rng, many):
     return {"schema": schema_of(m, MONTH_TABLES[1:4]), "scenes": scenes}
 
 
+# ==================================================================
+# 日5 手元DB へ書く・控え(LocalBackup)とそろえる
+# ==================================================================
+class HandAsked(Exception):
+    """exe に頼むところまで来た。"""
+
+
+HAND_SKIP = ("sqlite_sequence",)
+
+
+def hand_rows(path) -> dict:
+    """表ぜんぶ。写す待ちの印は、入れた時刻だけを見る(後ろの番号は動かすたびに違う)。"""
+    out = {k: v for k, v in sql_rows(path).items() if k not in HAND_SKIP}
+    if "backup_pending" in out:
+        out["backup_pending"][2] = [[*r[:4], r[4].split("#")[0]] for r in out["backup_pending"][2]]
+    return out
+
+
+def hand_step(rng, m, pcs, root):
+    """1つの操作。(頼む PC, することの名前, する関数)。"""
+    pc = rng.choice([0, 0, 1])
+    repo = pcs[pc]
+    have = repo.list_keys()
+    have.sort()
+    day = lambda: day_text(rng, date(2026, 8, rng.choice([1] * 9 + [2])))                                      # noqa: E731
+    fresh_key = lambda: (rng.choice([day()] * 9 + ["ついたち"]), rng.choice(["HVC"] * 9 + ["機側", "中:板"]), rng.choice(["1直"] * 5 + ["2直", "4直"]), rng.randint(1, 2))  # noqa: E731
+    key = rng.choice(have) if have and rng.random() < 0.7 else fresh_key()
+    backup = m.local_backup
+    line = rng.choice(["HVC"] * 9 + ["機側", "中:板"])
+    act = rng.choice(["save"] * 6 + ["again"] * 3 + ["synced"] * 3 + ["refresh"] * 4 + ["flush"] * 7 + ["pull"] * 7 + ["import"] * 2 + ["delete"] * 2 + ["small"] * 5)
+    if act == "save":
+        head, rows = nippou_page(rng, m, key)
+        if rng.random() < 0.1 and rows:
+            rows[0].mai, rows[0].tim = 50, 7.5
+        return pc, act, lambda: repo.save(head, rows, test=rng_test), lambda _got: [head.saved_at, head.dirty, head.test]
+    if act == "again":
+        found = repo.load(*key)
+        if found is None:
+            return hand_step(rng, m, pcs, root)
+        head, rows = found
+        if rng.random() < 0.5:
+            head.count = rng.choice(["1", "2"])
+        return pc, act, lambda: repo.save(head, rows), lambda _got: [head.saved_at, head.dirty, head.test]
+    if act == "synced":
+        return pc, act, lambda: repo.mark_synced(key), lambda _got: None
+    if act == "delete":
+        return pc, act, lambda: repo.delete_page(*key), lambda got: got
+    if act == "refresh":
+        labels = m.summary.StopLabels(STOPS)
+        if rng.random() < 0.3:
+            labels = m.summary.StopLabels({})
+            labels.problem = "読めません"
+        return pc, act, lambda: m.summary._refresh_shift(repo, *key[:3], labels=labels), lambda got: [got is not None]
+    if act == "flush":
+        return pc, act, lambda: backup.flush(repo, force=True), hand_told
+    if act == "pull":
+        return pc, act, lambda: backup.pull(repo, line), hand_told
+    if act == "import":
+        return pc, act, lambda: backup.import_shift(repo, key[0], key[1], key[2]), hand_told
+    shift, no = key[:3], rng.randint(1, 3)
+    return (pc, *rng.choice([
+        ("drop_report", lambda: repo.delete_packing_report(*shift), lambda got: got),
+        ("report_synced", lambda: repo.mark_packing_report_synced(shift), lambda _g: None),
+        ("removal", lambda: repo.add_removal({"id": f"消{no}", "report_date": key[0], "line": key[1], "shift": key[2], "page": key[3], "removed_at": "2026", "rows": 2, "content_hash": hash_of(repo, key)}), lambda _g: None),
+        ("removal_state", lambda: repo.set_removal_shared([f"消{no}", "無い"], rng_state, "わけ"), lambda _g: None),
+        ("history", lambda: repo.add_push_history([{"id": f"押{no}", "pressed_at": "2026", "report_date": key[0], "line": key[1], "shift": key[2], "pages": "3", "worker": "人1", "result": "送れた"}]), lambda _g: None),
+        ("history_shared", lambda: repo.mark_push_history_shared([f"押{no}"]), lambda _g: None),
+        ("queue", lambda: repo.queue_backup([key, fresh_one]), lambda _g: None),
+        ("time_queue", lambda: repo.queue_standard_time([shift]), lambda _g: None),
+        ("time_unqueue", lambda: repo.clear_standard_time_pending([shift]), lambda _g: None),
+        ("log", lambda: repo.log_sync("push", "T_x", "success", "わけ"), lambda _g: None),
+        ("shift_rows", lambda: repo.replace_shift_rows(rows_of_shifts), lambda _g: None),
+        ("closed", lambda: repo.mark_shift_closed("1直", date(2026, 8, no), key[1]), lambda _g: None),
+        ("handover", lambda: repo.record_handover(*shift, taken_by="人1", findings=rng_state), lambda _g: None),
+        ("backfill", lambda: repo.record_backfill(*key, terminal="PC-1", note=rng_state), lambda _g: None),
+        ("owe", lambda: m.day_csv.owe(repo, key[0], key[1], "書けません"), lambda _g: None),
+        ("paid", lambda: m.day_csv.paid(repo, key[0], key[1]), lambda _g: None),
+    ])) if (rng_state := rng.choice(["done", "local", "pending"]), fresh_one := fresh_key(),
+            rows_of_shifts := [m.shift_rows.ShiftRow(k, "07:00", "15:00", where, 30, no) for k, where in rng.sample([("1", ()), ("2", ("HVC",)), ("昼", ("HVC", "機側")), ("4", ())], rng.randint(0, 3))]) else None
+
+
+def hash_of(repo, key) -> str:
+    row = repo.conn.execute("SELECT content_hash FROM daily_header WHERE report_date=? AND line=? AND shift=? AND page=?", key).fetchone()
+    return row[0] if row else ""
+
+
+def hand_told(result):
+    return {k: getattr(result, k) for k in ("written", "removed", "pulled", "adopted", "pending", "error")}
+
+
+def nippou_hand(rng, many):
+    global rng_test
+    m = nippou_parts()
+    for name, full in (("local_backup", "services.local_backup"), ("other_terminal", "services.other_terminal"), ("day_csv", "services.day_csv"), ("shift_rows", "logic.shift_rows"), ("follower", "follower")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    now = {"at": None, "pc": "PC-1", "editing": None, "ask": False, "mode": False}
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"])})
+    asked, settled, replaced = [], [], []
+
+    def order(what, limit=None, **given):
+        asked.append((what, given))
+        raise HandAsked
+
+    scenes, pages = [], m.repository.NippouRepository
+    for n in range(200 if many else 16):
+        root = fresh("hand")
+        (root / "控え").mkdir()
+        kind = ["ふつう", "ふつう", "前の版", "ふつう", "壊れ", "届かない", "ふつう", "空"][n % 8] if n % 2 else "ふつう"
+        pcs = [pages(m.connection.connect(root / f"手元{i}.db")) for i in (1, 2)]
+        rules = m.agg_exclude.Rules(workers={"人2"} if n % 3 == 0 else set())
+        path = root / "控え" / "LocalBackup" / "HVC" / "日報入力データ.sqlite3"
+        first = {}
+        now["at"] = datetime(2026, 8, 3, 8, 0, 0, 120)
+        with (mock.patch.object(m.repository, "datetime", stopped), mock.patch.object(m.repository, "this_pc", lambda: now["pc"]), mock.patch.object(m.other_terminal, "this_pc", lambda: now["pc"]),
+              mock.patch.object(m.repository, "_test_mode", lambda: now["mode"]), mock.patch("nippou.test_mode.is_active", lambda: now["mode"]), mock.patch("datetime.datetime", stopped),
+              mock.patch.object(m.agg_exclude, "load", lambda **_k: rules), mock.patch.object(type(m.local_backup.SETTINGS), "local_backup_base", property(lambda _s: root / "控え")),
+              mock.patch.object(m.local_backup, "editing", lambda: now["editing"]), mock.patch.object(m.local_backup, "_settle_pulled", lambda _r, shifts, csv=None: settled.append([sorted(shifts), sorted(shifts if csv is None else csv & shifts)])),
+              mock.patch.object(m.local_backup, "_refresh", lambda _r, shifts: settled.append([sorted(shifts), []])), mock.patch.object(m.other_terminal, "note_replaced", lambda *a: replaced.append(list(a))),
+              mock.patch.object(pages, "by_exe", lambda self: now["ask"]), mock.patch.object(m.follower, "order", order), mock.patch.object(m.follower, "homes", lambda p: [str(p)])):
+            if kind != "ふつう":
+                path.parent.mkdir(parents=True)
+            if kind == "前の版":
+                old = m.local_backup._open_write(path)
+                for _ in range(3):
+                    pages(old).save(*nippou_page(rng, m, (f"2026年8月{rng.randint(1, 2)}日", "HVC", "1直", rng.randint(1, 2))), test=False)
+                old.execute("DROP TABLE page_removal")
+                for column in ("saved_pc", "base_hash", "test_mark"):
+                    old.execute(f"ALTER TABLE daily_header DROP COLUMN {column}")
+                old.commit()
+                old.close()
+                first = hand_rows(path)
+            elif kind in ("壊れ", "空"):
+                path.write_bytes(b"x" * 5000 if kind == "壊れ" else b"")
+            last, steps = [hand_rows(root / "手元1.db"), hand_rows(root / "手元2.db"), first], []
+            for _ in range(rng.randint(20, 40) if many else 24):
+                # 時計は、たまに戻る
+                now["at"] += timedelta(seconds=rng.choice([0, 1, 60, 3600, -3600 if rng.random() < 0.3 else 5]), microseconds=7)
+                now["mode"], rng_test = rng.random() < 0.1, rng.choice([None, None, None, None, True, False])
+                pc, act, work, told = hand_step(rng, m, pcs, root)
+                now["pc"] = f"PC-{pc + 1}"
+                keys = sorted(pcs[pc].list_keys())
+                now["editing"] = rng.choice(keys) if keys and rng.random() < 0.2 else None
+                asked.clear(), settled.clear(), replaced.clear()
+                now["ask"] = True
+                try:
+                    work()
+                except HandAsked:
+                    pass
+                finally:
+                    now["ask"] = False
+                if len(asked) != 1:
+                    steps.append({"act": act, "calm": True})
+                    answer_ = said(lambda: told(work()))
+                else:
+                    asked[0][1].pop("places")
+                    given = json.loads(json.dumps(enc(no_place({k: v for k, v in asked[0][1].items()}, root))))
+                    settled.clear(), replaced.clear()
+                    answer_ = said(lambda: told(work()))
+                    steps.append({"act": act, "what": asked[0][0], "given": given, "pc": pc + 1, "now": now["at"].isoformat(), "told": no_place(answer_, root), "settled": enc(settled), "replaced": enc(replaced)})
+                after = [hand_rows(root / "手元1.db"), hand_rows(root / "手元2.db"), hand_rows(path) if kind not in ("壊れ", "空") else {}]
+                steps[-1]["after"] = [{k: v[2] if k in was else v for k, v in one.items() if was.get(k) != v} for one, was in zip(after, last)]
+                last = after
+        scenes.append({"kind": kind, "first": first, "steps": [s for s in steps if not s.get("calm") or any(s["after"])]})
+        for repo in pcs:
+            repo.conn.close()
+    conn = m.connection.connect(fresh("schema") / "手元.db")
+    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'") if r[0] not in HAND_SKIP]
+    conn.close()
+    return {"schema": schema_of(m, names), "scenes": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
+         "日5_手元.json": nippou_hand, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

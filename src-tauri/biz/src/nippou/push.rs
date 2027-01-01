@@ -16,7 +16,7 @@ use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Value as J};
 
 use super::shared_reports::{is_sqlite, table_name};
-use super::store::{Key, Outgoing, PageKey, Store, HISTORY};
+use super::store::{columns, Key, Outgoing, PageKey, Store, HISTORY};
 use super::summary::first_file;
 use super::text;
 use crate::access_bridge::{sql_literal, AccessError, Runner};
@@ -65,12 +65,6 @@ fn names(list: &[&str], with: &str) -> String {
 
 fn create(conn: &Connection, table: &str, columns: &[&str], key: &[&str]) -> Sql<()> {
     conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {} ({}, PRIMARY KEY ({}))", quote(table), names(columns, ", "), names(key, ", ")))
-}
-
-fn columns(conn: &Connection, table: &str) -> Sql<Vec<String>> {
-    let mut st = conn.prepare(&format!("PRAGMA table_info({})", quote(table)))?;
-    let found = st.query_map([], |r| r.get(1))?.collect();
-    found
 }
 
 /// 足りない列を、後ろに足す。足した列の名前。ページの列は足さない
@@ -250,7 +244,7 @@ fn once(to: &Target, what: &str, keys: &J, work: impl FnOnce(&Connection) -> Sql
     }
 }
 
-fn page_keys(list: &J) -> Vec<PageKey> {
+pub fn page_keys(list: &J) -> Vec<PageKey> {
     let part = |k: &J, i: usize| k[i].as_str().unwrap_or("").to_string();
     list.as_array().into_iter().flatten().map(|k| (part(k, 0), part(k, 1), part(k, 2), k[3].as_i64().unwrap_or(0))).collect()
 }

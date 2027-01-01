@@ -156,6 +156,9 @@ def owe(repo, report_date: str, line: str, error: str) -> None:
     from datetime import datetime
 
     try:
+        if repo.by_exe():
+            repo.by_exe_do("owe", date=str(report_date), line=str(line), error=str(error)[:500])
+            return
         with repo.conn:
             _owed_table(repo.conn)
             repo.conn.execute(
@@ -171,6 +174,9 @@ def owe(repo, report_date: str, line: str, error: str) -> None:
 def paid(repo, report_date: str, line: str) -> None:
     """その日の集計CSVを書けた(覚えていれば消す)。"""
     try:
+        if repo.by_exe():
+            repo.by_exe_do("paid", date=str(report_date), line=str(line))
+            return
         with repo.conn:
             _owed_table(repo.conn)
             repo.conn.execute(f"DELETE FROM {OWED_TABLE} WHERE report_date=? AND line=?",

@@ -172,6 +172,14 @@ def _as_detail(row: LotRow) -> PackingDetail:
             stop_minutes=s.stop_minutes, break_range=s.break_range) for s in row.stops])
 
 
+def fill_rules(labels: Optional[dict[str, str]] = None) -> dict:
+    """exe が集計を作る決まり(停止の名前・集計から除く人)。"""
+    from . import agg_exclude
+
+    labels, rules = stop_labels() if labels is None else labels, agg_exclude.load()
+    return {"stops": dict(labels), "problem": getattr(labels, "problem", ""), "workers": sorted(rules.workers), "teams": sorted(rules.teams), "roster": dict(rules.roster)}
+
+
 def refresh_shift(repo: NippouRepository, work_date: str, line: str,
                   shift: str, labels: Optional[dict[str, str]] = None
                   ) -> Optional[PackingReport]:
@@ -196,6 +204,9 @@ def _refresh_shift(repo: NippouRepository, work_date: str, line: str,
     集計管理・CSV・月の書き出し・紙の頭の集計・標準作業時間は、どれもこの集計を読むので、
     ここで外せば全部から外れます。共有の集計の表(`T_日報集計_<ライン>`)へも出ません。
     """
+    if repo.by_exe():
+        made, = repo.by_exe_do("refresh", keys=[(work_date, line, shift)], fill=fill_rules(labels))
+        return repo.load_packing_report(work_date, line, shift) if made else None
     if repo.is_test_shift(work_date, line, shift):
         if repo.delete_packing_report(work_date, line, shift):
             log.info("テストの直なので集計を消しました %s/%s/%s", work_date, line, shift)

@@ -26,13 +26,50 @@ pub type Done<T> = Result<T, String>;
 
 /// 手元DB の表(元: `db/schema.py` の `DDL`)
 const SCHEMA: &str = include_str!("../texts/nippou_schema.sql");
-/// あとから足した列(元: `db/schema.py` の `ADDED_COLUMNS` のうち、読むもの)
-const ADDED: [(&str, &str); 12] = [
-    ("daily_detail", "hiki_no TEXT"), ("daily_detail", "box_course TEXT"), ("daily_detail", "reason TEXT"), ("daily_detail", "break_range TEXT"),
-    ("packing_stop_detail", "break_range TEXT"), ("packing_report", "other_stop_total REAL"),
-    ("daily_detail", "s4 TEXT"), ("daily_detail", "th4 TEXT"), ("daily_detail", "s5 TEXT"), ("daily_detail", "th5 TEXT"),
-    ("daily_header", "content_hash TEXT"), ("daily_header", "test_mark INTEGER NOT NULL DEFAULT 0"),
+/// あとから足した列(元: `db/schema.py` の `ADDED_COLUMNS`)
+const ADDED: [(&str, &str); 20] = [
+    ("daily_detail", "hiki_no TEXT"), ("daily_detail", "box_course TEXT"), ("daily_detail", "reason TEXT"), ("daily_detail", "break_range TEXT"), ("packing_stop_detail", "break_range TEXT"),
+    ("packing_report", "other_stop_total REAL"), ("daily_detail", "s4 TEXT"), ("daily_detail", "th4 TEXT"), ("daily_detail", "s5 TEXT"), ("daily_detail", "th5 TEXT"),
+    ("daily_header", "content_hash TEXT"), ("daily_header", "synced_hash TEXT"), ("packing_report", "content_hash TEXT"), ("packing_report", "synced_hash TEXT"), ("daily_header", "saved_pc TEXT"),
+    ("daily_header", "base_hash TEXT"), ("daily_header", "test_mark INTEGER NOT NULL DEFAULT 0"), ("shift_config", "target_lines TEXT"), ("shift_config", "early_min INTEGER"), ("shift_config", "overtime_min INTEGER"),
 ];
+
+/// 表をそろえる(元: `db/schema.py` の `ensure_schema`)。無い表・無い列を足し、前のライン名を正規へ直す
+pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    for (table, column) in ADDED {
+        let name = column.split(' ').next().unwrap_or("");
+        if !columns(conn, table)?.iter().any(|c| c == name) {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
+        }
+    }
+    conn.execute_batch("DROP TABLE IF EXISTS daily_summary; DROP TABLE IF EXISTS daily_stop_summary")?;
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 1 {
+        return Ok(());
+    }
+    let keyed: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+    conn.pragma_update(None, "foreign_keys", 0)?;
+    let renamed = (|| {
+        let tx = conn.unchecked_transaction()?;
+        let tables: Vec<String> = tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for table in tables {
+            for column in columns(&tx, &table)?.iter().filter(|c| matches!(c.as_str(), "line" | "line_name")) {
+                for d in line_names::DEFINITIONS.iter().filter(|d| d.official != d.old) {
+                    tx.execute(&format!("UPDATE OR IGNORE \"{table}\" SET \"{column}\"=? WHERE \"{column}\"=?"), [d.official, d.old])?;
+                }
+            }
+        }
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()
+    })();
+    conn.pragma_update(None, "foreign_keys", keyed)?;
+    renamed
+}
+
+/// 表の列の名前
+pub fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT name FROM pragma_table_info(?)")?.query_map([table], |r| r.get(0))?.collect()
+}
 
 const SHIFTS: [&str; 4] = ["1直", "2直", "3直", "日勤"];
 
@@ -102,22 +139,7 @@ fn copy_of(path: &Path) -> Result<Connection, OpenError> {
     let from = connection::connect_readonly(path, Duration::from_secs(10))?;
     let mut conn = Connection::open_in_memory()?;
     Backup::new(&from, &mut conn)?.step(-1)?;
-    conn.execute_batch(SCHEMA)?;
-    for (table, column) in ADDED {
-        let name = column.split(' ').next().unwrap_or("");
-        let there: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?", [table, name], |r| r.get(0))?;
-        if there == 0 {
-            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
-        }
-    }
-    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
-        conn.pragma_update(None, "foreign_keys", 0)?;
-        for d in line_names::DEFINITIONS.iter().filter(|d| d.official != d.old) {
-            for (table, column) in [("daily_header", "line"), ("daily_detail", "line"), ("packing_report", "line_name")] {
-                conn.execute(&format!("UPDATE OR IGNORE {table} SET {column}=? WHERE {column}=?"), [d.official, d.old])?;
-            }
-        }
-    }
+    ensure_schema(&conn)?;
     Ok(conn)
 }
 
@@ -246,6 +268,11 @@ impl Store {
     /// ほかのラインの控えを、読むだけで開く(写さない)
     pub fn look(path: &Path) -> Done<Self> {
         connection::connect_readonly(path, Duration::from_secs(10)).map(|conn| Self { conn }).map_err(|e| e.to_string())
+    }
+
+    /// 手元DB そのもの。書くのは `hand.rs` と `month.rs` だけ
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     /// 期間の、そのラインのページの見出し

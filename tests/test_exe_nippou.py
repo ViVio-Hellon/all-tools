@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV・手元DB と控えへの保存 は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -362,6 +362,83 @@ class NippouTests(_exe.ExeCase):
         self.assertEqual(sum("2026年12月" in str(r) for r in by[1][head]), 6)
         self.assertEqual((by[8], "共有の日報データ" in by[9]), (200, True), by[9])
         self.assertEqual((len(by[10]["done"]), count(by[5], head) - count(by[11], head)), (2, 2), "頼んだ2ページだけ消す")
+
+
+    def hands(self, name: str, python: bool) -> list:
+        """手元DB へ書く: 直す・打ちかけ・直の全部を作り直す・直を消す。控えへ写す・ほかの PC のページを受け取る。"""
+        self.open(name, python, "_nippou_push.py")
+        try:
+            out = [self.hand()]
+            self.assertTrue(self.raw("/api/settings/admin", {"enable": True, "password": desk_data.KEY})["admin"])
+            key = {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1}
+            sheet = lambda lot: {"rows": {"1": {"LOT": lot, "KEN": "10", "CON": "10", "KZ": "07", "KH": "00", "SZ": "10", "SH": "00"}}, "header": {"worker": "乙"}, "checks": {}}  # noqa: E731
+            out.append(self.raw("/api/settings/recall", key)["message"])
+            for body in (sheet("E0001"), {**sheet("E0002"), "draft": True}):
+                found = self.raw("/api/entry/save", body)
+                out.append([found.get(k) for k in ("saved", "message", "skipped", "error")])
+                self.settled()                     # 1回ずつ写す(続けて直すと、1回にまとまることがある)
+            out += [self.raw("/api/settings/rebuild-all", {}).get("message"), self.settled(), self.kept()]
+            found = self.raw("/api/settings/removal?" + urlencode({"day": "2026-12-02"}))
+            gone = self.raw("/api/settings/removal/delete", {"items": found["pages"][:1]})
+            told = re.sub(r"\d{8}-\d{6}", "<毎回>", self.steady(gone["message"]))
+            out += [told, self.settled(), self.kept()]
+            # 閉じているあいだに、ほかの PC が直した・足した・消した → 次に開いたとき、受け取る
+            self._end(self.run_)
+            conn = sqlite3.connect(next(self.place.rglob("LocalBackup/HVC/日報入力データ.sqlite3")))
+            page = "WHERE report_date='2026年12月3日' AND line='HVC' AND shift='2直'"
+            with conn:
+                conn.execute(f"UPDATE daily_header SET worker='丙', saved_at='2099-01-01T00:00:00', saved_pc='PC-2', content_hash='よそ' {page}")
+                conn.execute(f"UPDATE daily_detail SET lot='F0001' {page} AND row_no=1")
+                conn.execute("INSERT INTO page_removal (id, report_date, line, shift, page, removed_at, terminal, rows, content_hash) SELECT 'よそ', report_date, line, shift, page, '2099', 'PC-2', 1, content_hash FROM daily_header WHERE report_date='2026年12月1日' AND line='HVC' AND shift='1直'")
+                conn.execute("DELETE FROM daily_header WHERE report_date='2026年12月1日' AND line='HVC' AND shift='1直'")
+            conn.close()
+            self.launch()
+            self.waited(lambda: "'丙'" in str(self.hand()["packing_report"]), "ほかの PC のページが入らない")
+            out += [self.settled(), self.kept()]
+            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            return out
+        finally:
+            self._end(self.run_)
+
+    def settled(self) -> dict:
+        """控えへ写し終わるのを待って、手元DB を読む。"""
+        def done():
+            conn = sqlite3.connect(self.local)
+            try:
+                return not conn.execute("SELECT COUNT(*) FROM backup_pending").fetchone()[0]
+            finally:
+                conn.close()
+        self.waited(done, "控えへ写し終わらない")
+        return self.hand()
+
+    def hand(self) -> dict:
+        return self.tables(self.local)
+
+    def kept(self) -> dict:
+        return {p.parent.name: self.tables(p) for p in sorted(self.place.rglob("LocalBackup/*/日報入力データ.sqlite3"))}
+
+    def tables(self, path: Path) -> dict:
+        conn = sqlite3.connect(path)
+        try:
+            made = {name: [[re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(#[\w-]+)?|\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\d{8}-\d{6}(?=_)", "<毎回>", self.steady(str(v))) for v in row]
+                           for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')]
+                    for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' ORDER BY name").fetchall()}
+            return {**made, "page_removal": [r[1:] for r in made["page_removal"]]}         # 番号は毎回違う
+        finally:
+            conn.close()
+
+    def test_手元へ書くのと控えが_Rust_と_Python_で同じ(self) -> None:
+        by_python, by_rust = self.hands("p", True), self.hands("r", False)
+        for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
+            if want != got and isinstance(want, dict):
+                want, got = ({k: v for k, v in a.items() if b.get(k) != v} for a, b in ((want, got), (got, want)))
+            self.assertEqual(want, got, number)
+        told, last = [x for x in by_python if not isinstance(x, dict)], by_python[-2]
+        self.assertEqual([x[0] for x in told[1:3]], [True, True], told)
+        self.assertIn("1ページを消しました", told[-1])
+        self.assertIn("E0002", str(last["daily_detail"]))
+        self.assertIn("F0001", str(last["packing_report_detail"]), "受け取った直の集計も作り直す")
+        self.assertEqual([r[:3] for r in last["daily_header"] if r[0] in ("2026年12月1日", "2026年12月2日")], [["2026年12月1日", "HVC", "2直"], ["2026年12月2日", "HVC", "1直"]], "消した直は、どちらの PC でも戻らない")
 
 
 if __name__ == "__main__":

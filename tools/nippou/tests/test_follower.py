@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import threading
 import unittest
@@ -37,6 +38,12 @@ class ExeCase(RepoCase):
         self.addCleanup(follower.stop)
         self.told: list = []
         self.answers: list = []
+        repo = type(self.repo)
+        self.by_exe = repo.by_exe
+        plain = mock.patch.object(repo, "by_exe", lambda _self: self.writes)      # 手元DB へ書くのまで頼むのは、その試験だけ
+        plain.start()
+        self.addCleanup(plain.stop)
+        self.writes = False
 
     def exe(self, name: str, **values) -> None:
         self.told.append((values["do"], values["given"]))
@@ -133,6 +140,40 @@ class FollowerTests(ExeCase):
             settings.access_backend, settings.gw_material_master_path = "odbc", Path("x.accdb")
             self.assertIsNone(exe_desk.gw("names", {}), "ODBC に切り替えた PC")
         self.assertEqual(len(self.told), told)
+
+    def test_手元DB_へ書く(self) -> None:
+        """書くのは exe だけ。答えが届かなければ書けなかったことにして、Python では書かない。"""
+        from nippou.db import models
+        from nippou.services import local_backup, summary
+
+        self.save("2026年8月1日")
+        follower.start(self.exe)
+        self.assertTrue(self.by_exe(self.repo))
+        self.writes = True
+        key = ("2026年8月1日", "L-1", "1直", 1)
+        before = list(self.repo.conn.iterdump())
+        head = models.HeaderRecord(*key, worker="人2")
+        self.answers = [{"value": {"saved_at": "いま", "dirty": True, "test": False}}, {"error": "途中で止まりました"}, {"value": [False]}, {"error": "途中で止まりました"}]
+        self.repo.save(head, [])
+        self.assertEqual((head.saved_at, head.dirty), ("いま", True))
+        with self.assertRaisesRegex(sqlite3.OperationalError, "途中で止まりました"):
+            self.repo.save(head, [])
+        self.assertIsNone(summary.refresh_shift(self.repo, *key[:3]))
+        with self.assertRaises(sqlite3.OperationalError):
+            self.repo.delete_page(*key)
+        self.assertEqual([(what, given["act"]) for what, given in self.told], [("hand", "save"), ("hand", "save"), ("hand", "refresh"), ("hand", "delete_page")])
+        self.assertEqual(list(self.repo.conn.iterdump()), before)
+        self.told.clear()
+        done = {n: 0 for n in ("written", "removed", "pulled", "adopted", "pending")} | {"error": "", "shifts": [], "lost": [], "replaced": [], "first": False}
+        self.answers = [{"value": {**done, "pulled": 1, "shifts": [list(key[:3])]}}]
+        with mock.patch.object(local_backup, "reachable", lambda: True), mock.patch.object(local_backup, "_settle_pulled") as settled:
+            self.assertEqual(local_backup.pull(self.repo, "L-1").pulled, 1)
+        self.assertEqual((self.told[0][0], self.told[0][1]["line"]), ("backup_pull", "L-1"))
+        self.assertEqual(settled.call_args.args[1], {key[:3]})
+        # メモリーの中の写しは、頼まない
+        memory = type(self.repo)(sqlite3.connect(":memory:"))
+        self.assertFalse(self.by_exe(memory))
+        memory.conn.close()
 
     def test_日ごとの集計CSV(self) -> None:
         """置くのは exe。答えが届かなければ失敗にして、Python では書かない(覚えておいて、あとで書き直す)。"""

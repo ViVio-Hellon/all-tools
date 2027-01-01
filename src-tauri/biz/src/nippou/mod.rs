@@ -1,13 +1,15 @@
 //! 日報(元: `tools/nippou/nippou/`)
 //!
-//! 手元DB は、まだ日報(Python)と分け合っている。ここが書くのは、`month.rs` の「月の書き出しを済ませた」覚えだけ
+//! 手元DB に書くのは、ここだけ(`hand.rs` `month.rs`)。表を用意するのと、読むのは、まだ日報(Python)もする
 
 mod agg;
+mod backup;
 mod code99;
 mod daily;
 mod dashboard;
 mod formula;
 mod gw;
+mod hand;
 mod lots;
 pub mod month;
 mod operator;
@@ -41,6 +43,10 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "month_check" => month::check_for(given, now),
         "month_plan" => month::plan(given, now),
         "month_run" => month::run_for(given, now),
+        "hand" => hand::answer(given, now),
+        "backup_flush" => backup::flush(given, now),
+        "backup_pull" => backup::pull(given, now),
+        "backup_import" => backup::import(given, now),
         "csv_day" => daily::answer(given),
         "agg" => view::agg(given, now),
         "graph" => view::graph(given, now),

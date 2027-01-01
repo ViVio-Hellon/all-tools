@@ -7,6 +7,7 @@ exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜)
     VC長さ計算と、梱包資材の重さ(GW)の計算・マスタへの書き込み・記録(``services/exe_desk.py``)
     直の紙(印刷)・下見・出力先に残す紙・保存した直と控えの一覧(``services/exe_paper.py``)
     日ごとの集計CSV を置く(``reporting/csv_export.py``)
+    手元DB へ書く(``db/repository.py``)・控えとそろえる(``services/local_backup.py``)
     共有の日報データ・標準作業時間へ書く・共有から消す(``access_bridge/exe_backend.py``)
 
     ここ … 画面の鍵・送り元を確かめ、操作の記録を残す。ログに書くのも、ここ
@@ -73,7 +74,7 @@ def start(teller: Callable[..., None], gone: Callable[[], bool] = lambda: False)
     # 本体のログは、まだ用意できていない(起動の足跡に残す)
     note = get_launch_logger("follower", filename="guard.log")
     if _active:
-        note.info("月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV は exe(Rust)が受け持ちます")
+        note.info("月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV・手元DB と控えへの保存 は exe(Rust)が受け持ちます")
     elif os.environ.get(ENV):
         note.info("大設定の「処理の切り替え」により、日報の処理は Python で動きます")
     _ready.set()
