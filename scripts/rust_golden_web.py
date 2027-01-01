@@ -4,11 +4,13 @@
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import importlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -33,6 +35,7 @@ class Scene:
         self.now = {"at": datetime(2026, 8, 4, 9, 0, n % 60, 120), "mono": 1000.0}
         self.says = ["OK:3"]
         self.scripts = []
+        self.envs, self.watch, self.times = {}, [], {}                                                   # 環境変数・ほかに見るDB・ファイルの日時
         self.plant = {}                                                                                 # 前からあるファイル
         ref = self.root / "家" / "NippouGwRef"
         ref.mkdir(parents=True)
@@ -71,8 +74,10 @@ class Scene:
         g, root = self.g, self.root
         for name, statements in self.made.items():
             g.make_db(root / "家" / "NippouGwRef" / name, statements)
+        for name, at in self.times.items():
+            os.utime(root / name, (at, at))
         g.plant(root, {"PC1/runtime/user_config.json": json.dumps(self.conf, ensure_ascii=False).replace(g.PLACE, str(root)), **self.plant})
-        envs = {"HOME": str(root / "家"), "USERPROFILE": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1"), "NIPPOU_DIST_DIR": str(root / "配布設定"), "ALLTOOLS_LOCAL_DIR": str(root / "複合"), "COMPUTERNAME": PC}
+        envs = {"HOME": str(root / "家"), "USERPROFILE": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1"), "NIPPOU_DIST_DIR": str(root / "配布設定"), "ALLTOOLS_LOCAL_DIR": str(root / "複合"), "COMPUTERNAME": PC, **self.envs}
         now = self.now
         stopped = type("stop", (type,), {"__instancecheck__": lambda cls, x: isinstance(x, datetime)})("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"] if tz is None else now["at"].replace(tzinfo=timezone.utc))})
         today = type("stop", (type,), {"__instancecheck__": lambda cls, x: isinstance(x, date)})("today", (date,), {"today": classmethod(lambda cls: now["at"].date())})
@@ -144,6 +149,9 @@ class Scene:
         out = {"PC1": g.hand_rows(self.hand)}
         for row in out["PC1"].get("push_history", [0, 0, []])[2]:
             row[0] = "番号"
+        for name in self.watch:
+            if (root / name).exists():
+                out[name] = g.hand_rows(root / name)
         for p in sorted((root / "控え").rglob("*.sqlite3")) + sorted((root / "共有").glob("*.sqlite3")):
             out[p.relative_to(root).as_posix()] = g.send_rows(p) if p.parent.name == "共有" else g.hand_rows(p) if p.read_bytes()[:6] not in (b"", b"broken") else {}
         return out
@@ -151,7 +159,8 @@ class Scene:
     def files(self):
         full, root = bool(os.environ.get("GOLDEN_FULL")), self.root
         found = [p for top in ("出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work", "控え") for p in sorted((root / top).rglob("*")) if p.is_file() and ".sqlite3" not in p.name and ".lock" not in p.name]
-        return {p.relative_to(root).as_posix(): self.g.no_place(p.read_bytes().decode("utf-8", "replace"), root) if full or p.suffix == ".json" else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
+        plain = lambda p: self.hide(p.read_bytes().decode("utf-8", "replace")) if "GW計算記録" in p.name else self.g.no_place(p.read_bytes().decode("utf-8", "replace"), root)        # noqa: E731
+        return {p.relative_to(root).as_posix(): plain(p) if full or p.suffix == ".json" or "GW計算記録" in p.name else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
 
     def sql(self, statements):
         """手元DB を直に書きかえる(前からあったデータ)。"""
@@ -166,17 +175,28 @@ class Scene:
     def told(self, got):
         g, kind = self.g, got.headers.get("Content-Type", "")
         if "json" in kind:
-            return g.no_place(json.loads(json.dumps(got.get_json())), self.root)
+            return self.hide_all(json.loads(json.dumps(got.get_json())))
         text = got.get_data(as_text=True) if kind.startswith("text/") else hashlib.sha256(got.get_data()).hexdigest()
         if "html" in kind:
             text = self.hide(text)
             return text if os.environ.get("GOLDEN_FULL") else {"長さ": len(text), "印": hashlib.sha256(text.encode()).hexdigest()[:16]}
         return text
 
+    def hide_all(self, v, name=""):
+        if isinstance(v, dict):
+            return {self.hide(k): self.hide_all(x, k) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self.hide_all(x) for x in v]
+        return self.hide(v) if isinstance(v, str) else 0 if name == "size" and type(v) is int else v
+
     def hide(self, text):
         conf = self.app.config
         label = importlib.import_module("nippou.app_config").version_label()
-        return self.g.no_place(text.replace(conf["STATIC_STAMP"], "<印>").replace(label, "<版>").replace(conf["VERSION"], "<版>"), self.root)
+        whole = json.loads((self.g.ROOT / "config" / "app.json").read_text(encoding="utf-8"))["version"]
+        text = text.replace(conf["STATIC_STAMP"], "<印>").replace(label, "<版>").replace(conf["VERSION"], "<版>").replace(whole, "<全体の版>")
+        for wild, calm in ((r"\b\d{16,}-\d+", "<日時の印>"), (r'("size": ?)\d+', r"\g<1>0"), (r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b", "<エラー番号>")):
+            text = re.sub(wild, calm, text)
+        return self.g.no_place(text, self.root)
 
     def send(self, method, path, body=None, *, query=None, after=None, heads=None):
         """1つの要求。答えの中身を返す。"""
@@ -210,7 +230,7 @@ class Scene:
 
     def result(self):
         g = self.g
-        return {"masters": {name: [[sql, *map(g.enc, values)] for sql, *values in one] for name, one in self.made.items()}, "conf": self.conf, **({"plant": self.plant} if self.plant else {}), "steps": json.loads(json.dumps(g.no_place(self.steps, self.root)))}
+        return {"masters": {name: [[sql, *map(g.enc, values)] for sql, *values in one] for name, one in self.made.items()}, "conf": self.conf, **({"plant": self.plant} if self.plant else {}), **({"envs": self.envs} if self.envs else {}), **({"watch": self.watch} if self.watch else {}), **({"times": self.times} if self.times else {}), "steps": json.loads(json.dumps(g.no_place(self.steps, self.root)))}
 
 
 # ---------------------------------------------------------------- 前からあるデータ
@@ -462,6 +482,95 @@ def agg(sc, count):
             sc.send("GET", "/api/graph/review")
         else:
             sc.admin(rng.random() < 0.7)
+
+
+# ---------------------------------------------------------------- GW計算・VC計算・鍵・テストモード
+KEY = "かぎ-1"
+
+
+def calc_before(sc):
+    """資材の重さ・VC計算マスタ・この試験だけの鍵。"""
+    g, rng, n = sc.g, sc.rng, sc.n
+    sheet = sc.made["梱包資材マスタ.sqlite3"]
+    if n % 7 != 5:
+        kept = [m for m in g.GW_MATERIALS if rng.random() < (0.97 if n % 7 else 0.8)]
+        sheet += [['CREATE TABLE "資材重量" ("番号", "梱包資材名", "単位質量", "係数")'], *(['INSERT INTO "資材重量" VALUES (?,?,?,?)', i, m, rng.choice([0.5, "0.123", 1, 0.0875]), rng.choice([1, 1.05, "1.1"])] for i, m in enumerate(kept))]
+        sheet += [['CREATE TABLE "VC重量" ("品名", "単位質量", "係数")'], *(['INSERT INTO "VC重量" VALUES (?,?,?)', f, 0 if f == "重さ無し" else rng.choice([0.06, "0.0455"]), rng.choice([1, 1, 1.2])] for f in g.GW_FILMS)]
+    if n % 11 == 10:
+        del sc.made["SIKAODR.sqlite3"]
+    if n % 4 == 2:                                                                                       # 前からあるもう1つの名前
+        sc.made["vc_master.sqlite3"] = [["CREATE TABLE 一時 (値)"]]
+    if n % 8 == 6:
+        sc.made["VC計算マスタ.sqlite3"] = [["CREATE TABLE 一時 (値)"]]
+    if n % 5 == 3:
+        sc.conf["vc_master_dir"] = f"{g.PLACE}/無いフォルダ"
+    if n % 3 != 2:
+        sc.conf["admin_password"] = hashed(KEY)
+    if n % 3:
+        sc.conf["gw_record_format"] = ["both", "jsonl"][n % 2]
+    if n % 6 == 5:
+        del sc.conf["report_output_dir"]
+    sc.envs = {"USERNAME": "使う人"}
+    sc.watch = [f"家/NippouGwRef/{name}.sqlite3" for name in ("VC計算マスタ", "vc_master")]
+    sc.times = {"家/NippouGwRef/梱包資材マスタ.sqlite3": 1782864009 + n}
+
+
+def hashed(word):
+    """この試験だけの鍵(繰り返しは少なく)。"""
+    return "$".join(["pbkdf2", "10", base64.b64encode(b"salt").decode(), base64.b64encode(hashlib.pbkdf2_hmac("sha256", word.encode(), b"salt", 10)).decode()])
+
+
+def calc(sc, count):
+    rng, pick, g = sc.rng, sc.rng.choice, sc.g
+    seeds = importlib.import_module("nippou.vc.seed")
+    names, blocks = [p[1] for p in seeds.PRODUCTS], [b[1] for b in seeds.QUICK_BLOCKS]
+    given = lambda: pick([{}, {"password": KEY}, {"password": "ちがう"}, {"password": None}, *[{"password": KEY}] * 6])              # noqa: E731
+    for page in ("/gw", "/vc", "/gw/records"):
+        sc.send("GET", page)
+    for _ in range(count):
+        act = pick(["page", "page", "gw", "gw", "gw", "gw", "print", "print", "lot", "lot", "order", "vc", "vc", "vc", "vc", "vc", "unlock", "test", "admin", "line"])
+        if act == "page":
+            path, query = pick([("/gw", {}), ("/vc", {}), ("/vc", {"window": "quick"}), ("/vc", {"window": "x"}), ("/gw/records", {}), ("/gw/records", {}), ("/api/gw/master", {}), ("/api/test-mode", {})])
+            sc.send("GET", path, query=query)
+        elif act == "gw":
+            sc.send("POST", "/api/gw/calculate", calm(g.gw_payload(rng)) if rng.random() < 0.5 else whole_sheet(sc))
+        elif act == "print":
+            sc.send("GET", "/report/gw", query=calm(g.gw_args(rng)) if rng.random() < 0.5 else {k: str(v) for k, v in whole_sheet(sc).items()})
+        elif act == "lot":
+            sc.send("POST", "/api/gw/lot", {"lot_no": pick([*sc.lots, *sc.lots, "ｎ７１３１ｔ０", "a-123456789", "", "無い", None, "Z9"])})
+        elif act == "order":
+            sc.send("POST", "/api/gw/order", {"order_no": pick([*g.GW_ORDERS, " J001 ", "", "J9", None]), **pick([{}, {"vertical_bands": pick([0, 1, "2", "x", None])}])})
+        elif act == "vc":
+            what, body = g.vc_ask(rng, names, blocks)
+            if what in ("state", "quick", "settings"):
+                sc.send("GET", f"/api/vc/{what}")
+            else:
+                if what not in ("select", "inside", "run"):
+                    body |= given()
+                elif rng.random() < 0.05:
+                    body["fields"] = pick([[1], "x", 3])
+                sc.send("POST", f"/api/vc/{what}", body)
+        elif act == "unlock":
+            sc.send("POST", "/api/master/unlock", pick([{}, {"enable": False}, {"enable": True, **given()}, {"enable": True, "password": KEY}]))
+        elif act == "test":
+            sc.send("POST", "/api/test-mode", pick([{}, {"enable": False}, {"enable": True, **given()}, {"enable": True, "password": KEY}]))
+        elif act == "line":
+            sc.send("POST", "/api/entry/line", {"line": pick([sc.line, "HVC"]), "maru_sub": "2"})
+        else:
+            sc.admin(rng.random() < 0.5)
+
+
+def whole_sheet(sc):
+    """そろっている計算票。"""
+    pick = sc.rng.choice
+    return {"thickness_mm": pick([1.5, 0.8, "3"]), "width_mm": pick([1000, 1219]), "length_mm": pick([2000, 2438.5]), "count": pick([1, 100, 250]), "vertical_bands": pick([0, 1, 2]), "horizontal_bands": pick([0, 3]),
+            "pack_height_mm": pick([500, 20000]), "pallet_weight_kg": pick([35, "12.5"]), "stack_pattern": pick([1, 2, 3]), "band_kind": pick(["", "シール無", "PETバンド"]), "lot_no": pick(sc.lots),
+            **pick([{}, {"packs": 3}, {"dunplate": True, "interleaf": True, "band": True}])}
+
+
+def calm(body):
+    """けた外れの数は、計算の見本(日4_GW)で見ている。"""
+    return {k: 1 if str(v) in ("1e400", "nan", "inf") else v for k, v in body.items()}
 
 
 LINES = ["機側", "L-1", "AIM", "機側", "HVC", "中板", "トット"]

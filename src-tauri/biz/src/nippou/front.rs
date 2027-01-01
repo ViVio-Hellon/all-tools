@@ -76,6 +76,10 @@ pub struct Nippou {
     pub(super) cues: Gate,
     /// 直の終わりの確かめを済ませた直
     pub(super) reviewed: super::graph_doors::Reviewed,
+    /// GW計算の記録を書けなかったわけ(手元・共有)
+    pub(super) gw_problems: Mutex<[String; 2]>,
+    /// VC計算マスタを、ほかの画面が直した回数
+    pub(super) vc_edits: std::sync::atomic::AtomicI64,
     pub(super) shifts: ShiftWatch,
     /// 前の直のお知らせを、もう見せた直
     pub(super) told: Mutex<BTreeSet<Key>>,
@@ -161,6 +165,8 @@ impl Nippou {
             awake,
             cues: Gate::default(),
             reviewed: Default::default(),
+            gw_problems: Mutex::default(),
+            vc_edits: Default::default(),
             shifts: ShiftWatch::default(),
             told: Mutex::default(),
             writing: Mutex::new(()),

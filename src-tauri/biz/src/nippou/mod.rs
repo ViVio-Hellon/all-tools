@@ -4,6 +4,7 @@
 
 mod agg;
 mod agg_doors;
+mod calc_doors;
 mod backup;
 pub mod close;
 mod code99;

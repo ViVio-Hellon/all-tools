@@ -3,7 +3,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use alltools_biz::access_bridge::Done;
 use alltools_biz::http::{Answer, Ask};
@@ -13,6 +13,7 @@ use alltools_biz::nippou::desk::Now;
 use alltools_biz::nippou::front::Nippou;
 use common::local::*;
 use common::*;
+use regex::Regex;
 use rusqlite::Connection;
 use serde_json::{json, Value as J};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,11 @@ fn 入力画面の道が全件同じ() {
 }
 
 #[test]
+fn 計算の画面の道が全件同じ() {
+    run("日8_画面_計算.json");
+}
+
+#[test]
 fn 集計の画面の道が全件同じ() {
     run("日8_画面_集計.json");
 }
@@ -43,14 +49,28 @@ fn mark(bytes: &[u8]) -> String {
 /// 版が上がるたびに変わるものを伏せる
 fn hide(text: &str, me: &Nippou, root: &Path) -> J {
     let (stamp, label, version) = me.names();
-    placed(&json!(text.replace(&stamp, "<印>").replace(&label, "<版>").replace(&version, "<版>")), root)
+    static WHOLE: LazyLock<String> = LazyLock::new(|| s(&serde_json::from_str::<J>(&std::fs::read_to_string(repo().join("config/app.json")).unwrap()).unwrap()["version"]).into());
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""size": \d+"#).unwrap());
+    static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{16,}-\d+").unwrap());
+    let text = text.replace(&stamp, "<印>").replace(&label, "<版>").replace(&version, "<版>").replace(&*WHOLE, "<全体の版>");
+    static FAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b").unwrap());
+    placed(&json!(FAULT.replace_all(&MARK.replace_all(&SIZE.replace_all(&text, "\"size\": 0"), "<日時の印>"), "<エラー番号>")), root)
+}
+
+fn hide_all(v: &J, me: &Nippou, root: &Path) -> J {
+    match v {
+        J::Object(o) => o.iter().map(|(k, x)| (s(&hide(k, me, root)).to_string(), if k == "size" && x.is_i64() { json!(0) } else { hide_all(x, me, root) })).collect::<serde_json::Map<_, _>>().into(),
+        J::Array(a) => a.iter().map(|x| hide_all(x, me, root)).collect(),
+        J::String(t) => hide(t, me, root),
+        v => v.clone(),
+    }
 }
 
 fn told(a: &Answer, me: &Nippou, root: &Path) -> J {
     let kind = a.headers.iter().find(|(k, _)| k == "Content-Type").map_or("", |(_, v)| v.as_str());
     let text = || String::from_utf8(a.body.clone()).unwrap();
     if kind.contains("json") {
-        return placed(&enc_all(&serde_json::from_str(&text()).unwrap()), root);
+        return placed(&enc_all(&hide_all(&serde_json::from_str(&text()).unwrap(), me, root)), root);
     }
     if kind.contains("html") {
         let page = json!(s(&hide(&text(), me, root)).replace('\\', "/"));
@@ -59,11 +79,13 @@ fn told(a: &Answer, me: &Nippou, root: &Path) -> J {
     if kind.starts_with("text/") { placed(&json!(text()), root) } else { json!(hex(&Sha256::digest(&a.body))) }
 }
 
-fn put_files(root: &Path) -> BTreeMap<String, J> {
+fn put_files(root: &Path, me: &Nippou) -> BTreeMap<String, J> {
     let tops: Vec<&str> = TOPS.into_iter().chain(["控え"]).collect();
     let mut out: BTreeMap<String, J> = files_if(root, &tops, |name| !name.contains(".sqlite3") && !name.contains(".lock"));
     for (name, v) in &mut out {
-        if name.ends_with(".json") {
+        if name.contains("GW計算記録") {
+            *v = json!(s(&hide(&String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap()), me, root)).replace('\\', "/"));
+        } else if name.ends_with(".json") {
             *v = placed(&json!(String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap())), root);
         }
     }
@@ -71,8 +93,9 @@ fn put_files(root: &Path) -> BTreeMap<String, J> {
 }
 
 /// 見るDB。名前 → 場所
-fn places(root: &Path) -> BTreeMap<String, PathBuf> {
+fn places(root: &Path, watch: &J) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::from([("PC1".to_string(), root.join("PC1/data/nippou_local.sqlite3"))]);
+    out.extend(watch.as_array().into_iter().flatten().map(|n| (s(n).to_string(), root.join(s(n)))).filter(|(_, p)| p.exists()));
     let mut dirs = vec![root.join("控え"), root.join("共有")];
     while let Some(dir) = dirs.pop() {
         for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
@@ -126,6 +149,14 @@ fn run(name: &str) {
             std::env::set_var(key, value);
         }
         std::env::set_var("COMPUTERNAME", "PC-1");
+        std::env::remove_var("USERNAME");
+        for (key, value) in scene["envs"].as_object().into_iter().flatten() {
+            std::env::set_var(key, s(value));
+        }
+        for (name, at) in scene["times"].as_object().into_iter().flatten() {
+            let file = std::fs::OpenOptions::new().write(true).open(root.join(name)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at.as_u64().unwrap())).unwrap();
+        }
         let now = Arc::new(Mutex::new(Now::default()));
         let (says, scripts) = (Arc::new(Mutex::new(Vec::<J>::new())), Arc::new(Mutex::new(Vec::<String>::new())));
         let setup = Setup {
@@ -143,8 +174,8 @@ fn run(name: &str) {
         for (i, x) in list(&scene["steps"]).iter().enumerate() {
             match s(&x["act"]) {
                 "SQL" => {
-                    sql(&places(root)["PC1"], &x["sql"]);
-                    want = places(root).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
+                    sql(&places(root, &J::Null)["PC1"], &x["sql"]);
+                    want = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), dump(path))).collect();
                     continue;
                 }
                 "権限" => {
@@ -158,7 +189,7 @@ fn run(name: &str) {
                 _ => {}
             }
             if before.is_empty() {
-                before = put_files(root);
+                before = put_files(root, &me);
             }
             let mono = x["mono"].as_f64().unwrap();
             *now.lock().unwrap() = Now { at: s(&x["now"]).parse().unwrap(), mono, awake: mono };
@@ -169,7 +200,7 @@ fn run(name: &str) {
             if x.get("body").is_some() {
                 heads.push(("Content-Type".into(), "application/json".into()));
             }
-            let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), s(v).to_string())).collect();
+            let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), alltools_biz::pyjson::py_str(v))).collect();
             let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(Vec::new, |b| b.to_string().into_bytes()) };
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sink = heard.clone();
@@ -181,7 +212,8 @@ fn run(name: &str) {
             let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました"))
                 .map(|l| json!([l[0], l[1], s(&hide(s(&l[2]), &me, root)).split('\n').next()])).collect();
             // コイルのマスタが読めないわけは、Python は2行、Rust は1行にまとめて残す
-            let coil = |all: &J| -> J { list(all).iter().filter(|l| !(s(&l[2]).starts_with("コイル縦横") || s(&l[2]).starts_with("コイル割り数を読めません"))).cloned().collect() };
+            // 思わぬエラーの1行は、Rust では記録のファイルへ直に書く(答えの番号で引ける)
+            let coil = |all: &J| -> J { list(all).iter().filter(|l| !(l[0] == "nippou.app.events" || s(&l[2]).starts_with("コイル縦横") || s(&l[2]).starts_with("コイル割り数を読めません"))).cloned().collect() };
             d.same(|| at() + " 記録", &once(&calm(&coil(&x["logs"]))), &once(&calm(&coil(&json!(heard)))));
             d.same(|| at() + " 台本", &x["scripts"], &placed(&json!(*scripts.lock().unwrap()), root));
             for (name, tables) in x["db"].as_object().into_iter().flatten() {
@@ -190,9 +222,9 @@ fn run(name: &str) {
                     one[table] = if rows[0].is_string() { rows[2].clone() } else { rows.clone() };
                 }
             }
-            let found: BTreeMap<String, J> = places(root).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
+            let found: BTreeMap<String, J> = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
             d.same(|| at() + " DB", &calm(&json!(want)), &calm(&json!(found)));
-            let after = put_files(root);
+            let after = put_files(root, &me);
             let changed: BTreeMap<&String, J> = after.keys().chain(before.keys()).filter(|k| after.get(*k) != before.get(*k)).map(|k| (k, after.get(k).cloned().unwrap_or(J::Null))).collect();
             d.same(|| at() + " ファイル", &x["files"], &json!(changed));
             before = after;

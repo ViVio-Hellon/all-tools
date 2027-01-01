@@ -1,0 +1,50 @@
+{
+ "export_rules": [
+  {
+   "customer": "ﾅﾒｶﾜｱﾙﾐ(ｶ",
+   "delivery": "KIZAN CHUANFU",
+   "band_kind": "PETバンド",
+   "interleaf": true,
+   "vertical_bands": 1,
+   "note": "2017.11.29 新輸出形態"
+  },
+  {
+   "customer": "ﾆﾂｹｲｻﾝｷﾞﾖｳ(ｶ :ｷﾕｳｼﾖｳｼﾞｸﾞﾁ",
+   "delivery": "ﾁﾕｳｺﾞｸ",
+   "band_kind": "PETバンド",
+   "interleaf": true,
+   "vertical_bands": 1,
+   "note": ""
+  },
+  {
+   "customer": "ﾆﾂｹｲｻﾝｷﾞﾖｳ(ｶ :ｷﾕｳｼﾖｳｼﾞｸﾞﾁ",
+   "delivery": "ﾀｲﾜﾝ",
+   "band_kind": "PETバンド",
+   "interleaf": true,
+   "vertical_bands": 1,
+   "note": ""
+  },
+  {
+   "customer": "ﾆﾂﾃﾂｽﾐｷﾝﾌﾞﾂｻﾝ(ｶ)ｷﾉｳﾏﾃﾘｱﾙﾌﾞ",
+   "delivery": "ﾀｲﾜﾝ",
+   "band_kind": "PETバンド",
+   "interleaf": true,
+   "vertical_bands": 1,
+   "note": ""
+  },
+  {
+   "customer": "ｲｲﾀﾞｹｲｷﾝ(ｶ",
+   "delivery": "ﾀｲﾜﾝ",
+   "band_kind": "PETバンド",
+   "interleaf": false,
+   "vertical_bands": 1,
+   "note": ""
+  }
+ ],
+ "pet_customers": [
+  "ﾅﾒｶﾜｱﾙﾐ(ｶ"
+ ],
+ "pet_pack_specs": [
+  "7P0106"
+ ]
+}

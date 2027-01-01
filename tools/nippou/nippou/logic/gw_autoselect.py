@@ -22,7 +22,9 @@ VBA では取引先ごとの `Select Case` が入れ子で並んでいて、条�
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 # バンドの種別。資材重量マスタを引くときの名前は
@@ -49,26 +51,20 @@ class ExportRule:
     note: str = ""
 
 
+# 表の中身は config/gw_rules.json(exe の中の日報も、同じファイルを読む)
+_RULES = json.loads((Path(__file__).resolve().parents[2] / "config" / "gw_rules.json").read_text(encoding="utf-8"))
 # 取引先・納入先で決まる輸出形態 (VBA ``バンド選択`` の `Select Case` 群)。
 #
 # 名前は Access に入っている**半角カナのまま**です。見た目で書き換えると
 # 一致しなくなります(ﾅﾒｶﾜｱﾙﾐ(ｶ の閉じ括弧が無いのも原文どおり)。
-EXPORT_RULES: tuple[ExportRule, ...] = (
-    ExportRule("ﾅﾒｶﾜｱﾙﾐ(ｶ", "KIZAN CHUANFU", BAND_PET, True, 1,
-               "2017.11.29 新輸出形態"),
-    ExportRule("ﾆﾂｹｲｻﾝｷﾞﾖｳ(ｶ :ｷﾕｳｼﾖｳｼﾞｸﾞﾁ", "ﾁﾕｳｺﾞｸ", BAND_PET, True, 1),
-    ExportRule("ﾆﾂｹｲｻﾝｷﾞﾖｳ(ｶ :ｷﾕｳｼﾖｳｼﾞｸﾞﾁ", "ﾀｲﾜﾝ", BAND_PET, True, 1),
-    ExportRule("ﾆﾂﾃﾂｽﾐｷﾝﾌﾞﾂｻﾝ(ｶ)ｷﾉｳﾏﾃﾘｱﾙﾌﾞ", "ﾀｲﾜﾝ", BAND_PET, True, 1),
-    # **ここだけ合紙を「使わない」に倒す。** VBA のコメントも「無し指定」
-    ExportRule("ｲｲﾀﾞｹｲｷﾝ(ｶ", "ﾀｲﾜﾝ", BAND_PET, False, 1),
-)
+EXPORT_RULES: tuple[ExportRule, ...] = tuple(ExportRule(**row) for row in _RULES["export_rules"])
 
 # 取引先がこれなら、納入先を問わずPETバンド (VBA の最初の `If`)
-PET_CUSTOMERS: tuple[str, ...] = ("ﾅﾒｶﾜｱﾙﾐ(ｶ",)
+PET_CUSTOMERS: tuple[str, ...] = tuple(_RULES["pet_customers"])
 
 # この包装仕様NOなら PETバンド + 縦バンド1本
 # (VBA ``If SH.Cells(a, R_PackN) = "7P0106"``)
-PET_PACK_SPECS: tuple[str, ...] = ("7P0106",)
+PET_PACK_SPECS: tuple[str, ...] = tuple(_RULES["pet_pack_specs"])
 
 # 「合紙を使う」を表す値。Access には文字の "1" で入っている
 INTERLEAF_ON = "1"

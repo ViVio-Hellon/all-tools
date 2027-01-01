@@ -37,6 +37,15 @@ fn read(path: &Path) -> Result<Map<String, J>, String> {
     }
 }
 
+/// 日報複合ツールの版(`<日報複合ツール>/config/app.json`)。読めなければ空
+pub fn whole_version(bundle: &Path) -> String {
+    let config = bundle.join("config");
+    if !config.join("tools.json").is_file() {
+        return String::new();
+    }
+    read(&config.join("app.json")).ok().and_then(|all| all.get("version").map(py_str)).unwrap_or_default()
+}
+
 impl AppConf {
     pub fn load(path: &Path, fallback: &J) -> Self {
         let base = fallback.as_object().cloned().unwrap_or_default();

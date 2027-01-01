@@ -17,6 +17,7 @@ use std::time::Duration;
 use chrono::NaiveDateTime;
 use serde_json::{json, Map, Value as J};
 
+pub use self::auto::BANDS;
 use self::masters::{get, rate, Places, Rate};
 use self::record::{Book, Entry, Kept};
 use self::weigh::{Dims, Film, Problem, Weights, BAND, KEYS, LABELS};

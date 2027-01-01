@@ -155,6 +155,9 @@ impl Doors {
         let mut pages = Pages::new(&app.join("templates"), "").ascii();
         // 部品の宛先の印は、画面ごと(`?_r=` で取り直したときだけ違う)
         pages.env().add_function("url_for", |state: &State, endpoint: String, more: Kwargs| -> Result<String, Error> {
+            if let Some(page) = [("gw.index", "/gw"), ("gw.records", "/gw/records")].iter().find(|p| p.0 == endpoint) {
+                return Ok(page.1.into());
+            }
             if endpoint != "static" {
                 return Err(Error::new(ErrorKind::InvalidOperation, format!("知らない宛先です: {endpoint}")));
             }
@@ -372,7 +375,7 @@ impl Nippou {
 
     fn route(&self, req: &mut Req) -> Out {
         let (path, method) = (req.ask.path.as_str(), if req.ask.method == "HEAD" { "GET" } else { &req.ask.method });
-        let all = || [WAYS, super::small_doors::WAYS, super::entry_doors::WAYS, super::agg_doors::WAYS, super::graph_doors::WAYS].into_iter().flatten();
+        let all = || [WAYS, super::small_doors::WAYS, super::entry_doors::WAYS, super::agg_doors::WAYS, super::graph_doors::WAYS, super::calc_doors::WAYS].into_iter().flatten();
         let found: Vec<(&Way, Vec<String>)> = all().filter_map(|w| Some((w, fits(w.1, path)?))).collect();
         // 替わるところの無い道が先
         let least = found.iter().map(|f| f.1.len()).min();

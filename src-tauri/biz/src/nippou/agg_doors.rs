@@ -114,9 +114,9 @@ pub(super) fn month_start(day: NaiveDate) -> NaiveDate {
 }
 
 /// ファイルの名前に使えない字を除く
-fn safe_name(name: &str, default: &str) -> String {
+pub(super) fn safe_name(name: &str, default: &str, most: usize) -> String {
     let kept: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
-    let kept: String = strip(&kept).chars().take(80).collect();
+    let kept: String = strip(&kept).chars().take(most).collect();
     if kept.is_empty() { default.into() } else { kept }
 }
 
@@ -269,7 +269,7 @@ impl Nippou {
             "code99_months" => "内訳番号99_月ごと",
             other => other,
         };
-        self.conf.report_dir().join(format!("集計_{name}_{start}_{end}_{}.csv", safe_name(line, "Unknown")))
+        self.conf.report_dir().join(format!("集計_{name}_{start}_{end}_{}.csv", safe_name(line, "Unknown", 80)))
     }
 
     /// 画面の表ぜんぶを CSV に
@@ -386,7 +386,7 @@ impl Nippou {
         let (name, failed, file) = match what {
             "standard" => {
                 let head = match group.as_str() { "worker" => "_作業者ごと", "operator" => "_オペレーター構成ごと", _ => "" };
-                ("standard_time_csv", "標準作業時間のCSVを書けませんでした", format!("標準作業時間{head}_{today}_{}.csv", safe_name(line, "Unknown")))
+                ("standard_time_csv", "標準作業時間のCSVを書けませんでした", format!("標準作業時間{head}_{today}_{}.csv", safe_name(line, "Unknown", 80)))
             }
             "works" => {
                 let c = &v["condition"];
@@ -394,9 +394,9 @@ impl Nippou {
                 note = note.strip_suffix("・大きく超過だけ").unwrap_or(note);
                 let parts: Vec<String> = ["purpose_code", "packing_spec_no", "size"].map(|n| text(c, n).replace(',', "・")).into_iter().filter(|t| !t.is_empty()).collect();
                 let cond = parts.join(if c["join"] == "or" { "_又は_" } else { "_" });
-                ("standard_time_works_csv", "同条件の作業のCSVを書けませんでした", format!("同条件作業_{today}_{}_{}.csv", safe_name(line, "-"), safe_name(&cond, "-")))
+                ("standard_time_works_csv", "同条件の作業のCSVを書けませんでした", format!("同条件作業_{today}_{}_{}.csv", safe_name(line, "-", 80), safe_name(&cond, "-", 80)))
             }
-            _ => ("standard_time_power_csv", "梱包力のCSVを書けませんでした", format!("梱包力_{}ごと_{today}_{}.csv", safe_name(text(v, "group_label"), "-"), safe_name(line, "-"))),
+            _ => ("standard_time_power_csv", "梱包力のCSVを書けませんでした", format!("梱包力_{}ごと_{today}_{}.csv", safe_name(text(v, "group_label"), "-", 80), safe_name(line, "-", 80))),
         };
         let path = self.conf.standard_out_dir().join(file);
         Ok(match write_table(table, &path) {

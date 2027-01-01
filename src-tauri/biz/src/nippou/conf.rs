@@ -84,6 +84,11 @@ impl Conf {
         self.named("NIPPOU_APP_DIR")
     }
 
+    /// 手元のデータのフォルダ
+    pub fn app_home(&self) -> PathBuf {
+        self.app_dir().unwrap_or_else(|| self.local.join("data"))
+    }
+
     /// この端末の値 → 配布設定の値
     pub fn get(&self, key: &str) -> Option<J> {
         let data = self.user.load_all();
@@ -237,7 +242,7 @@ impl Conf {
     }
 
     pub fn sqlite_path(&self) -> PathBuf {
-        self.app_dir().unwrap_or_else(|| self.local.join("data")).join("nippou_local.sqlite3")
+        self.app_home().join("nippou_local.sqlite3")
     }
     pub fn access_db_name(&self) -> String {
         Some(self.text("access_db_filename")).filter(|t| !t.is_empty()).unwrap_or_else(|| "日報データ.sqlite3".into())
