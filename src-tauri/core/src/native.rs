@@ -62,7 +62,7 @@ pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo:
             return None;
         }
         let default_shared = places::config_text(&root, "shared_db_default");
-        Some(make(Setup { dir: dir.clone(), bundle: root.clone(), token, view: view.clone(), demo, alltools_local, alltools_settings, default_shared,
+        Some(make(Setup { dir: dir.clone(), bundle: root.clone(), token, view: view.clone(), demo, alltools_local, alltools_settings, default_shared, exe: std::env::current_exe().map_or_else(|_| String::new(), |p| p.display().to_string()),
                           claim: Arc::new(claim), tell }))
     });
     bridge.set_maker(maker);

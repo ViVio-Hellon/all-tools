@@ -12,7 +12,7 @@ use crate::pyos::{abspath, file_name};
 use crate::pypath::{normpath, path_text};
 use crate::remote_stop::Env;
 use crate::source_db::SUFFIXES;
-use crate::user_settings::{self, Settings};
+use crate::user_settings::{self, Origin, Settings};
 
 /// 場所の設定の鍵(並びも `config.PATH_KEYS` と同じ)
 pub const PATH_KEYS: [&str; 24] = [
@@ -100,6 +100,12 @@ impl Conf {
         self.get(key).as_ref().and_then(J::as_str).map_or_else(String::new, |t| strip(t).into())
     }
 
+    /// その設定がどこから来たか(`site` = 配布設定、`terminal` = この端末、空 = 決めていない)
+    pub fn origin(&self, key: &str) -> &'static str {
+        let (data, shared) = (self.user.load_all(), distribution::value(&self.dist, key));
+        match user_settings::origin(data.get(key), shared.as_ref()) { Origin::None => "", Origin::Terminal => "terminal", Origin::Site => "site" }
+    }
+
     /// 字の設定を、書いてあるとおりに(空白も残す)
     pub fn text_as_is(&self, key: &str) -> String {
         self.get(key).filter(truthy).as_ref().map_or_else(String::new, py_str)
@@ -113,7 +119,7 @@ impl Conf {
         self.user.save_many(values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).inspect_err(|e| crate::log::warn("nippou.user_settings", e))
     }
 
-    fn expand(&self, text: &str) -> PathBuf {
+    pub fn expand(&self, text: &str) -> PathBuf {
         let home = text.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', std::path::MAIN_SEPARATOR]));
         path_text(&home.map_or_else(|| text.to_string(), |rest| format!("{}{rest}", self.home.display()))).into()
     }
@@ -224,9 +230,62 @@ impl Conf {
         paths.swap_remove(at)
     }
 
+    pub fn transmission_dir(&self) -> PathBuf {
+        self.in_reference("transmission_master_dir")
+    }
+    /// 場所の設定が、実際に指している所。使っていなければ `.`
+    pub fn place_of(&self, key: &str) -> PathBuf {
+        let second = |name: &str| self.wip2_path(name);
+        match key {
+            "access_dir" => Some(self.access_dir()),
+            "gw_reference_dir" => Some(self.reference_dir()),
+            "wip_master_dir" => Some(self.wip_dir()),
+            "wip_master_dir_2" => self.wip_dir2(),
+            "coil_master_dir" => Some(self.coil_dir()),
+            "coil_master_file" => self.coil_paths().into_iter().next(),
+            "material_master_dir" => Some(self.material_dir()),
+            "transmission_master_dir" => Some(self.transmission_dir()),
+            "sound_dir" => Some(self.sound_dir()),
+            "monthly_dir" => Some(self.monthly_dir()),
+            "report_output_dir" => Some(self.report_dir()),
+            "report_output_dir_2" => self.report_dir2(),
+            "standard_time_output_dir" => Some(self.standard_out_dir()),
+            "vc_master_dir" => Some(self.vc_dir()),
+            "log_dir" => Some(self.log_dir()),
+            "local_backup_dir" => Some(self.backup_root()),
+            "flash_report_dir" => self.flash_dir(),
+            "access_db_filename" => Some(self.access_db()),
+            "line_target_file" => Some(self.line_target()),
+            "stop_reason_file" => Some(self.stop_reason_csv()),
+            "wip_master_2_lot_file" => second(LOT),
+            "wip_master_2_hiki_file" => second(HIKI),
+            "wip_master_2_order_file" => second(ORDER),
+            _ => second(COIL),
+        }.unwrap_or_else(|| ".".into())
+    }
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+    /// 参照マスタの写しの置き場所
+    pub fn copies(&self) -> PathBuf {
+        self.local.join("cache").join("source")
+    }
+    /// VC計算マスタの控え
+    pub fn vc_snapshot(&self) -> PathBuf {
+        self.app_home().join("cache").join("vc_master_snapshot.json")
+    }
+    /// 出力先を決めていないときの、集計CSV・印刷用HTMLの置き場所
+    pub fn default_report_dir(&self) -> PathBuf {
+        self.app_dir().map_or_else(|| self.local.join("work"), |d| d.join("reports"))
+    }
+    /// Access とのつなぎ方
+    pub fn backend(&self) -> String {
+        (self.env)("NIPPOU_ACCESS_BACKEND").unwrap_or_else(|| "vbscript".into())
+    }
+
     /// 「伝送用ファイル」(停止内訳・直の時刻・アクセス権限)
     pub fn transmission(&self) -> PathBuf {
-        pick_source(&self.in_reference("transmission_master_dir"), "伝送用ファイル.sqlite3")
+        pick_source(&self.transmission_dir(), "伝送用ファイル.sqlite3")
     }
     pub fn material(&self) -> PathBuf {
         pick_source(&self.material_dir(), "梱包資材マスタ.sqlite3")
@@ -282,7 +341,7 @@ impl Conf {
         self.set_dir("log_dir").unwrap_or_else(|| self.default_log_dir())
     }
     pub fn report_dir(&self) -> PathBuf {
-        self.set_dir("report_output_dir").unwrap_or_else(|| self.app_dir().map_or_else(|| self.local.join("work"), |d| d.join("reports")))
+        self.set_dir("report_output_dir").unwrap_or_else(|| self.default_report_dir())
     }
     pub fn report_dir2(&self) -> Option<PathBuf> {
         self.set_dir("report_output_dir_2")

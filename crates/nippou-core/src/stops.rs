@@ -183,6 +183,8 @@ pub struct Reason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsvProblem {
     pub line: usize,
+    /// その行に書いてあったこと(前後の空白は落とす)
+    pub text: String,
     /// その行を使わない(`true`)か、使うが知らせる(`false`)か
     pub skipped: bool,
     pub reason: String,
@@ -195,6 +197,8 @@ pub type Reasons = [Vec<Reason>; 3];
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReasonCsv {
     pub reasons: Reasons,
+    /// `reasons` と同じ並びの、備考の欄
+    pub notes: [Vec<String>; 3],
     pub problems: Vec<CsvProblem>,
 }
 
@@ -276,6 +280,7 @@ pub fn parse_csv(raw: &[u8]) -> ReasonCsv {
         let mut say = |skipped, reason: String| {
             found.problems.push(CsvProblem {
                 line,
+                text: start.to_string(),
                 skipped,
                 reason,
             })
@@ -340,6 +345,7 @@ pub fn parse_csv(raw: &[u8]) -> ReasonCsv {
                 ),
             );
         }
+        found.notes[category as usize].push(cells.get(3).cloned().unwrap_or_default());
         found.reasons[category as usize].push(Reason {
             code: code.clone(),
             label: label.clone(),
@@ -449,6 +455,13 @@ mod tests {
         assert_eq!(cells("\"a\"x,\"b"), ["ax", "b"]);
         assert_eq!(cells("1\tb\tc"), ["1", "b", "c"]);
         assert_eq!(cells("1\tb,c"), ["1\tb", "c"]);
+    }
+
+    #[test]
+    fn 備考と_直す行の中身も返す() {
+        let found = parse_csv("1,0,休憩,\"a,b\"\n 9,x,y \n2,タ,待ち\n".as_bytes());
+        assert_eq!(found.notes, [vec!["a,b".to_string()], vec![String::new()], vec![]]);
+        assert_eq!((found.problems[0].line, found.problems[0].text.as_str()), (2, "9,x,y"));
     }
 
     #[test]

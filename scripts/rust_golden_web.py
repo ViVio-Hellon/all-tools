@@ -8,9 +8,12 @@ import base64
 import contextlib
 import hashlib
 import importlib
+import io
 import json
 import os
+import platform
 import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -18,6 +21,8 @@ import datetime as datetime_module
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
+
+from werkzeug.datastructures import MultiDict
 
 TOKEN = "合言葉".encode().hex()
 PC = "PC-1"
@@ -76,8 +81,8 @@ class Scene:
             g.make_db(root / "家" / "NippouGwRef" / name, statements)
         for name, at in self.times.items():
             os.utime(root / name, (at, at))
-        g.plant(root, {"PC1/runtime/user_config.json": json.dumps(self.conf, ensure_ascii=False).replace(g.PLACE, str(root)), **self.plant})
-        envs = {"HOME": str(root / "家"), "USERPROFILE": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1"), "NIPPOU_DIST_DIR": str(root / "配布設定"), "ALLTOOLS_LOCAL_DIR": str(root / "複合"), "COMPUTERNAME": PC, **self.envs}
+        g.plant(root, {"PC1/runtime/user_config.json": json.dumps(self.conf, ensure_ascii=False).replace(g.PLACE, str(root)), **{name: self.here(name, text) for name, text in self.plant.items()}})
+        envs = {"HOME": str(root / "家"), "USERPROFILE": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "PC1"), "NIPPOU_DIST_DIR": str(root / "配布設定"), "ALLTOOLS_LOCAL_DIR": str(root / "複合"), "COMPUTERNAME": PC, **{k: self.here(k, v) for k, v in self.envs.items()}}
         now = self.now
         stopped = type("stop", (type,), {"__instancecheck__": lambda cls, x: isinstance(x, datetime)})("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"] if tz is None else now["at"].replace(tzinfo=timezone.utc))})
         today = type("stop", (type,), {"__instancecheck__": lambda cls, x: isinstance(x, date)})("today", (date,), {"today": classmethod(lambda cls: now["at"].date())})
@@ -107,7 +112,7 @@ class Scene:
             heard_page = lambda sender, template, context, **_: setattr(self, "view", context.get("view"))    # noqa: E731
             with contextlib.ExitStack() as stack, g.heard() as self.logs, load("flask").template_rendered.connected_to(heard_page, self.app):
                 put(time, "monotonic", lambda: now["mono"]), put(time, "sleep", lambda s: None), put(time, "time", lambda: now["at"].replace(tzinfo=timezone.utc).timestamp())
-                put(os, "getpid", lambda: 1)
+                put(os, "getpid", lambda: 1), put(platform, "node", lambda: PC)
                 put(datetime_module, "datetime", stopped), put(datetime_module, "date", today)                 # 関数の中で読み込むもの
                 put(load("nippou.awake_clock"), "now", lambda: now["mono"])
                 for name, module in list(sys.modules.items()):
@@ -158,9 +163,9 @@ class Scene:
 
     def files(self):
         full, root = bool(os.environ.get("GOLDEN_FULL")), self.root
-        found = [p for top in ("出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work", "控え") for p in sorted((root / top).rglob("*")) if p.is_file() and ".sqlite3" not in p.name and ".lock" not in p.name]
-        plain = lambda p: self.hide(p.read_bytes().decode("utf-8", "replace")) if "GW計算記録" in p.name else self.g.no_place(p.read_bytes().decode("utf-8", "replace"), root)        # noqa: E731
-        return {p.relative_to(root).as_posix(): plain(p) if full or p.suffix == ".json" or "GW計算記録" in p.name else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
+        found = [p for top in ("出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work", "控え", "家", "無い", "配った先") for p in sorted((root / top).rglob("*")) if p.is_file() and not any(word in p.name for word in (".sqlite3", ".lock", "_動作記録_", "_出来事_"))]
+        plain = lambda p: self.hide(p.read_bytes().decode("utf-8", "replace"))        # noqa: E731
+        return {p.relative_to(root).as_posix(): plain(p) if full or p.suffix == ".json" or "GW計算記録" in p.name or p.name == "はじめに読む.txt" else hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in found}
 
     def sql(self, statements):
         """手元DB を直に書きかえる(前からあったデータ)。"""
@@ -175,12 +180,28 @@ class Scene:
     def told(self, got):
         g, kind = self.g, got.headers.get("Content-Type", "")
         if "json" in kind:
-            return self.hide_all(json.loads(json.dumps(got.get_json())))
+            return self.brief(self.hide_all(self.near(got.request, json.loads(json.dumps(got.get_json())))))
         text = got.get_data(as_text=True) if kind.startswith("text/") else hashlib.sha256(got.get_data()).hexdigest()
         if "html" in kind:
             text = self.hide(text)
             return text if os.environ.get("GOLDEN_FULL") else {"長さ": len(text), "印": hashlib.sha256(text.encode()).hexdigest()[:16]}
         return text
+
+    @staticmethod
+    def brief(told):
+        """設定の全部の中身は長いので、まとまりごとの印にする(`GOLDEN_FULL` で中身そのもの)。"""
+        if not (isinstance(told, dict) and "path_map" in told) or os.environ.get("GOLDEN_FULL"):
+            return told
+        text = {k: re.sub(r"\[(Errno|WinError) \d+\] [^:]*:", "[断り]:", json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))) for k, v in told.items()}
+        return {k: {"長さ": len(text[k]), "印": hashlib.sha256(text[k].encode()).hexdigest()[:16]} if len(text[k]) > 200 else v for k, v in told.items()}
+
+    def near(self, asked, told):
+        """フォルダを選ぶ窓。PC ごとに違う所(試験の場所より上・ドライブ)は見ない。"""
+        if asked.path != "/api/fs/list":
+            return told
+        if not asked.args.get("path", "").strip():
+            return {k: told[k] for k in ("path", "exists", "error")}
+        return {**told, "drives": bool(told["drives"]), "crumbs": [c for c in told["crumbs"] if c["path"].startswith(str(self.root) + os.sep)]}
 
     def hide_all(self, v, name=""):
         if isinstance(v, dict):
@@ -194,29 +215,67 @@ class Scene:
         label = importlib.import_module("nippou.app_config").version_label()
         whole = json.loads((self.g.ROOT / "config" / "app.json").read_text(encoding="utf-8"))["version"]
         text = text.replace(conf["STATIC_STAMP"], "<印>").replace(label, "<版>").replace(conf["VERSION"], "<版>").replace(whole, "<全体の版>")
-        for wild, calm in ((r"\b\d{16,}-\d+", "<日時の印>"), (r'("size": ?)\d+', r"\g<1>0"), (r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b", "<エラー番号>")):
+        for wild, calm in ((r"\b\d{16,}-\d+", "<日時の印>"), (r'("size": ?)\d+', r"\g<1>0"), (r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b", "<エラー番号>"), (r"pbkdf2\$200000\$[^$]+\$[\w+/=]+", "<撹拌した値>"), (r"(cache[/\\]+source[/\\]+[^/\\\"<]*_)[0-9a-f]{8}\b", r"\g<1>道の印"), (r"\b\d+ K?B\b", "n B")):
             text = re.sub(wild, calm, text)
+        text = re.sub(r"\b20\d\d([-/])\d\d\1\d\d \d\d:\d\d(:\d\d)?\b", lambda m: "<いま>" if abs(datetime.strptime(m[0][:16].replace("/", "-"), "%Y-%m-%d %H:%M") - datetime.now()) < timedelta(days=2) else m[0], text)          # 動かした時に書いたファイルの日時
+        text = text.replace(str(self.g.ROOT), "<一式>")
         return self.g.no_place(text, self.root)
 
-    def send(self, method, path, body=None, *, query=None, after=None, heads=None):
-        """1つの要求。答えの中身を返す。"""
+    def send(self, method, path, body=None, *, query=None, after=None, heads=None, parts=None):
+        """1つの要求。答えの中身を返す。`parts` は記入欄([名前, ファイル名か None, 中身])。道の中の `<場所>` は、その場所にして送る。"""
         rng, now = self.rng, self.now
         now["at"] += after if after is not None else timedelta(seconds=rng.choice([1, 5, 61]), microseconds=7)
         now["mono"] += (after.total_seconds() if after is not None and after.total_seconds() > 0 else rng.choice([1.0, 5.0, 61.0]))
         self.says = [rng.choice(["OK:3", "OK:3", "OK:3", "OK:3", "ERRCODE=-2147217900|ERRDESC=構文エラー", "ERRCODE=3000|ERRDESC=ほか"]) for _ in range(5)]
         self.scripts.clear(), self.logs.clear()
+        for own in self.root.rglob(f"*_出来事_*_{PC}.jsonl"):          # 自分で書いた分(ログの出力パスを変えたあとだけ書く)で、エラーの数の札が変わらないように
+            own.unlink()
         before, files = getattr(self, "last", None) or self.look(), getattr(self, "placed", None) or self.files()
-        got = self.client.open(path, method=method, json=body if method != "GET" else None, query_string=query or {}, headers={"Host": "127.0.0.1", "X-Tool-Token": TOKEN, "X-Tab": "た1", **(heads or {})})
+        put = lambda v: json.loads(json.dumps(v).replace(json.dumps(self.g.PLACE)[1:-1], json.dumps(str(self.root))[1:-1]))          # noqa: E731
+        asked = {"data": self.form(parts), "content_type": "multipart/form-data"} if parts is not None else {"json": put(body) if method != "GET" else None}
+        got = self.client.open(path, method=method, **asked, query_string=put(query or {}), headers={"Host": "127.0.0.1", "X-Tool-Token": TOKEN, "X-Tab": "た1", **(heads or {})})
         answer = self.told(got)
         got.close()
         self.last, self.placed = self.look(), self.files()
         g = self.g
-        self.steps.append({"act": method, "path": path, **({"query": query} if query else {}), **({"body": json.loads(json.dumps(body))} if method != "GET" else {}), **({"heads": heads} if heads else {}), "now": now["at"].isoformat(), "mono": now["mono"], "says": self.says,
+        self.steps.append({"act": method, "path": path, **({"query": query} if query else {}), **({"parts": [[name, file, base64.b64encode(data).decode()] for name, file, data in parts]} if parts is not None else {"body": json.loads(json.dumps(body))} if method != "GET" else {}), **({"heads": heads} if heads else {}), "now": now["at"].isoformat(), "mono": now["mono"], "says": self.says,
                            "status": got.status_code, "kind": got.headers.get("Content-Type"), "told": g.enc(answer), "scripts": g.no_place(list(self.scripts), self.root),
-                           "logs": g.no_place([[name, level, self.hide(text).split("\n")[0]] for name, level, text in self.logs if level != "DEBUG" and name not in g.FLOW_QUIET], self.root),
+                           "logs": g.no_place(self.heard(), self.root),
                            "db": {name: {k: v[2] if k in before.get(name, {}) else v for k, v in one.items() if before.get(name, {}).get(k) != v} for name, one in self.last.items() if one != before.get(name)},
                            "files": {k: self.placed.get(k) for k in sorted({*self.placed, *files}) if self.placed.get(k) != files.get(k)}})
         return got.get_json() if "json" in (got.headers.get("Content-Type") or "") else self.view
+
+    def heard(self):
+        """この要求のあいだの記録。配布設定を読めない知らせは、読むたびに出る(読む回数は答えではない)ので、先頭に1つだけ。"""
+        all_ = [[name, level, self.hide(text).split("\n")[0]] for name, level, text in self.logs if level != "DEBUG" and name not in self.g.FLOW_QUIET]
+        again = [x for x in all_ if x[2].endswith("(無いものとして続行)")]
+        return [list(x) for x in sorted({tuple(x) for x in again})] + [x for x in all_ if x not in again]
+
+    @staticmethod
+    def form(parts):
+        """記入欄の中身。同じ名前がいくつあってもよい。"""
+        out = MultiDict()
+        for name, file, data in parts:
+            out.add(name, data.decode() if file is None else (io.BytesIO(data), file))
+        return out
+
+    def here(self, name, text):
+        """置くファイルの中の `<場所>` を、その場所にする。"""
+        return text.replace(self.g.PLACE, json.dumps(str(self.root))[1:-1] if name.endswith(".json") else str(self.root))
+
+    def put(self, files):
+        """ファイルを置く・消す(None)・フォルダにする(True)。ほかの人が直したことにする。"""
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+            elif text is True:
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(self.here(name, text).encode())
+        self.steps.append({"act": "置く", "put": files})
+        self.last, self.placed = self.look(), self.files()
 
     def admin(self, on):
         """管理者モードを、合言葉なしで切り替える。"""
@@ -718,6 +777,133 @@ def removal(sc, count):
         else:
             view = sc.send("GET", "/")
             sc.send("POST", "/api/entry/save", typed(sc, view))
+
+
+# ---------------------------------------------------------------- 設定(場所・配布・目標・停止内訳)
+SOUNDS = ["印刷忘れにご注意.wav", "本日の梱包結果なのだ.wav", "ほか.mp3", "B.WAV", "a.ogg", "読む.txt"]
+GOALS = ["機側,120\r\nAIM,50\r\n", "# 覚え\n機側\t1,200\n\nL-1 35.5\n機側,90\nだれか,7\nHVC,x\nNS1,-1\n中板1,3\nAIM\n", "", "\ufeffLVC;80\nＬＳ；７０\n"]
+STOPS = ["1,5,点検\n2,ナ,待ち\n", "分類,内訳番号,内訳,備考\n1,0,休憩,\"a,b\"\n管理ロス,99\n設備停止,ア,片仮名\n2,タ,別\n3,a\n4,z,なし\n1,,無い\n1,0,同じ\n3,Ｂ,\"つ\"\"り\"\n", "# 何も\n", "3\tb\t運ぶ\t備考\n3\t7\t数字\n"]
+
+
+def given(rng, n, *, items=12, format=1, at="2026-08-01 10:00"):
+    """配布設定の中身。"""
+    from nippou import distribution
+    place = "<場所>"
+    have = {"gw_reference_dir": f"{place}/家/NippouGwRef", "report_output_dir": f"{place}/配った先", "access_dir": f"{place}/家/共有", "terminal_line": "HVC", "admin_password": hashed("配った鍵"), "time_split_shift_enabled": False, "sound_file_saved": "a.ogg", "sound_file_error": "B.WAV",
+            "log_dir": "", "wip_master_dir_2": f"{place}/家/下", "line_target_file": f"{place}/家/NippouGwRef/ライン毎目標.csv", "知らない": 1}
+    settings = {k: have[k] for k in rng.sample(sorted(have), min(items, len(have)))}
+    assert set(settings) - {"知らない"} <= distribution.SETTING_KEYS
+    return {"format": format, "created_at": at, "created_on": "PC-9", "version": "1", "settings": settings}
+
+
+def settings_places_before(sc):
+    g, rng, n = sc.g, sc.rng, sc.n
+    calc_before(sc)
+    sc.conf["admin_password"] = hashed(KEY)
+    sc.plant |= {f"{top}/nippou/前.txt": "" for top in ("PC1/logs", *(["記録"] if n % 5 == 1 else []))}          # ログのフォルダは、起動のときにできている
+    if n % 3 == 0:
+        sc.plant |= {f"{'記録' if n % 5 == 1 else 'PC1/logs'}/nippou/nippou_出来事_2026-08-04_PC-2.jsonl": "".join(json.dumps({"id": f"{k[0].upper()}0804-0700-A{i}", "at": f"2026-08-04T07:00:0{i}.000", "kind": k, "terminal": "PC-2", "message": "だめ"}, ensure_ascii=False) + "\n" for i, k in enumerate(rng.choices(["error", "warning", "op"], k=5)))}
+    sheet = sc.made["梱包資材マスタ.sqlite3"]
+    if n % 3 != 2:
+        sheet += [['CREATE TABLE "アクセス権限" ("管理番号" INTEGER PRIMARY KEY, "ログインID" TEXT, "PC名" TEXT, "権限" TEXT, "有効" INTEGER)'],
+                  *(['INSERT INTO "アクセス権限" VALUES (?,?,?,?,?)', *row] for row in [[1, "使う人", PC, ["Administrator", "AIM", "中板3,mode:fullaccess"][n // 3 % 3], 1], [2, "", "", "NS", 1], [3, "ほか", "PC-9", "機側", 0]])]
+    if n % 4 != 3:
+        sc.plant |= {f"家/NippouApp/sounds/{name}": "音" for name in rng.sample(SOUNDS, rng.choice([3, 6]))} | {"家/NippouApp/sounds/下/c.wav": "音"}
+    if n % 3 != 1:
+        sc.plant |= {"家/NippouGwRef/ライン毎目標.csv": GOALS[n % 4], "家/NippouGwRef/停止内訳.csv": STOPS[n // 2 % 4]}
+    if n % 5 == 1:
+        sc.conf |= {"wip_master_dir_2": f"{g.PLACE}/家/下", "wip_master_2_lot_file": "SIKALOT2.sqlite3", "gw_reference_dir": f"{g.PLACE}/家/NippouGwRef", "log_dir": f"{g.PLACE}/記録", "stop_reason_file": f"{g.PLACE}/家/下/停止内訳.csv"}
+    if n % 5 == 2:
+        sc.conf |= {"material_master_dir": "下/無い", "sound_file_saved": "ほか.mp3", "sound_file_print_reminder": "鳴らさない", "sound_file_daily_result": "無い.wav", "line_target_file": "目標.csv", "access_db_filename": "日報データ.accdb"}
+    if n % 5 == 3:
+        del sc.conf["access_dir"], sc.conf["local_backup_dir"]
+        sc.conf["report_output_dir"] = "~/出力"
+    kind = ["無し", "ある", "音も", "こわれた", "ほかの形", "まとめ", "音だけ", "空"][n % 8]
+    if kind in ("ある", "音も"):
+        sc.plant["配布設定/設定.json"] = json.dumps(given(rng, n), ensure_ascii=False)
+    if kind in ("音も", "音だけ"):
+        sc.plant |= {"配布設定/音/a.ogg": "音1", "配布設定/音/保存.wav": "音2"}
+    if kind in ("こわれた", "ほかの形"):
+        sc.plant["配布設定/設定.json"] = "{" if kind == "こわれた" else json.dumps(given(rng, n, format=2), ensure_ascii=False)
+    if kind == "まとめ":
+        sc.envs["ALLTOOLS_DISTRIBUTION_DIR"] = f"{g.PLACE}/まとめ"
+        sc.plant["まとめ/日報複合ツール.json"] = json.dumps({"tools": {"nippou": given(rng, n, at="2026-08-02 09:00")}}, ensure_ascii=False)
+    if kind == "空":
+        sc.plant["配布設定/読む.txt"] = "x"
+
+
+def settings_places(sc, count):
+    """設定の画面・場所・配布設定・パスワード・フォルダを選ぶ窓・目標・停止内訳・直の時刻・権限。"""
+    from nippou import distribution
+    rng, pick, place = sc.rng, sc.rng.choice, sc.g.PLACE
+    config = importlib.import_module("nippou.config")
+    names = [item.key for item in distribution.ITEMS]
+    key = {"now": KEY}
+    page = lambda: sc.send("GET", "/settings")                                                             # noqa: E731
+    page()
+    sc.admin(sc.n % 3 != 2)
+    sc.send("GET", "/api/settings/state")
+    sc.rights() if sc.n % 2 else None
+    dirs = [f"{place}/家/NippouGwRef", f"{place}/家/下", f"{place}/無い", f'"{place}/控え"', "~/家の中", "", "  ", f"{place}/出力1/", "~"]
+    files = ["SIKALOT2.sqlite3", "日報データ.accdb", "x.txt", "a/b.sqlite3", "a\\b.db", "", "LS4LOT.SQLITE3", '"c.db"', "名前"]
+    fixed = [f"{place}/家/下", f"{place}/家/下/目標.csv", "目標.csv", "目標.xlsx", "", f"{place}/無い", f"{place}/家/下/"]
+
+    def choose(k):
+        if k in ("line_target_file", "stop_reason_file"):
+            return pick(fixed)
+        return pick(files if k.endswith(("_file", "_filename")) else dirs + ["相対/下"] * k.startswith(("wip", "coil", "material", "transmission", "sound")))
+
+    def bag(goods):
+        return [["file", *pick([["目標 1.csv", pick(goods).encode(pick(["utf-8", "utf-8-sig", "cp932"]), "ignore")]] * 6 + [["空.csv", b" \r\n"], ["へん.csv", b"\xff\xfe\x81"], ["", b""]])]] if rng.random() < 0.93 else [["ほか", "a.csv", b"1"]]
+    ways = ["paths"] * 9 + ["sounds"] * 2 + ["page"] * 5 + ["state"] * 2 + ["recheck", "export", "export", "export", "export", "reapply", "reapply", "remove", "word", "word", "word", "browse", "browse", "browse", "goal", "goal", "goal-up", "goal-up", "goal-up", "goal-in",
+                                                                     "stop", "stop", "stop-up", "stop-up", "stop-up", "shift", "rights", "admin", "admin", "put", "put"]
+    for _ in range(count):
+        act, lock = pick(ways), pick([{}, {"password": key["now"]}, {"password": key["now"]}, {"password": "ちがう"}])
+        if act == "page":
+            page()
+        elif act == "state":
+            sc.send("GET", "/api/settings/state")
+        elif act == "paths":
+            some = rng.sample(config.PATH_KEYS, pick([1, 1, 1, 2, 3]))
+            sc.send("POST", "/api/settings/paths", {**{k: choose(k) for k in some}, **lock, **pick([{}, {}, {"知らない": "x"}])})
+        elif act == "sounds":
+            sc.send("POST", "/api/settings/paths", pick([{f"sound_file_{k}": pick(["鳴らさない", "ほか.mp3", "x.exe", "a/b.wav", "", "B.WAV"]) for k in rng.sample(["saved", "error", "print_reminder", "pack_over"], 2)}] * 5 + [{}, None, [1]]))
+        elif act == "recheck":
+            sc.send("POST", "/api/settings/paths/recheck", {})
+        elif act == "export":
+            sc.send("POST", "/api/settings/distribution/export", {**lock, **pick([{"items": rng.sample(names, 8), "files": pick([[], [], ["sounds"]])}] * 6 + [{"items": names, "files": ["sounds"]}, {"items": ["terminal_line", "admin_password"]}, {"items": [], "files": []}, {"items": ["無い"]}, {"items": "x"}, {"items": [1]}, {"items": ["coil_master_file"]}])})
+        elif act == "reapply":
+            sc.send("POST", "/api/settings/distribution/reapply", lock)
+        elif act == "remove":
+            sc.send("POST", "/api/settings/distribution/remove", lock)
+        elif act == "word":
+            new = pick(["新しい鍵", "かぎ-2", KEY, "abc", ""])
+            body = pick([{"current": key["now"], "new": new, "confirm": new}] * 3 + [{"current": "ちがう", "new": new, "confirm": new}, {"current": key["now"], "new": new, "confirm": "x"}, {"reset": True, "current": key["now"]}, {"reset": True}])
+            got = sc.send("POST", "/api/settings/admin-password", body)
+            if "error" not in got:
+                key["now"] = body.get("new") or "配った鍵"
+        elif act == "browse":
+            sc.send("GET", "/api/fs/list", query=pick([{}, {"path": place + "/家"}, {"path": place + "/家/NippouGwRef"}, {"path": place + "/家/NippouGwRef/"}, {"path": place + "/無い"}, {"path": place + "/家/NippouGwRef/ライン毎目標.csv"}, {"path": "~"}, {"path": f' "{place}/PC1" '}, {"path": place + "/家/いっぱい"}]))
+        elif act == "goal":
+            sc.send("POST", "/api/settings/line-targets/" + pick(["template", "reload"]), {})
+        elif act == "goal-up":
+            sc.send("POST", "/api/settings/line-targets/upload", parts=bag(GOALS) + pick([[], [["apply", None, b"1"]], [["apply", None, b"1"]]]))
+        elif act == "goal-in":
+            sc.send("POST", "/api/settings/line-targets/import", {})
+        elif act == "stop":
+            sc.send("POST", "/api/settings/stop-reasons/" + pick(["template", "reload"]), {})
+        elif act == "stop-up":
+            sc.send("POST", "/api/settings/stop-reasons/upload", parts=bag(STOPS) + pick([[], [["apply", None, b"1"]], [["apply", None, b"1"]]]))
+        elif act == "shift":
+            sc.send("POST", "/api/settings/sync-shift", {})
+        elif act == "rights":
+            sc.send("POST", "/api/settings/access-rights", {})
+        elif act == "admin":
+            sc.admin(rng.random() < 0.7)
+        else:
+            sc.put(pick([{"家/NippouGwRef/停止内訳.csv": pick(STOPS)}, {"家/NippouGwRef/停止内訳.csv": ""}, {"家/NippouGwRef/ライン毎目標.csv": pick(GOALS)}, {"家/NippouGwRef/ライン毎目標.csv": None}, {"家/下": True, "無い": True}, {"家/NippouApp/sounds": None},
+                         {"家/下/停止内訳.csv": STOPS[1], "家/下/ライン毎目標.csv": GOALS[1]}, {"配布設定/設定.json": json.dumps(given(rng, 0, items=8), ensure_ascii=False)}, {"配布設定": None}, {f"家/いっぱい/{i:03}.sqlite3": "x" for i in range(310)}, {"家/いっぱい/b/c.txt": "x", "家/いっぱい/A.db": "x", "家/いっぱい/x.ACCDB": "xy"},
+                         {"PC1/logs/nippou/nippou_出来事_20260804_PC-9.jsonl": '{"id": "E1", "at": "2026-08-04T08:00:00", "kind": "error", "message": "x", "terminal": "PC-9"}\n'}]))
 
 
 LINES = ["機側", "L-1", "AIM", "機側", "HVC", "中板", "トット"]

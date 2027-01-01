@@ -1,0 +1,689 @@
+{
+ "fields": [
+  {
+   "key": "access_dir",
+   "label": "共有の日報管理のパス",
+   "note": "「共有へ保存」がここへ書きに行きます。みんなが見る日報データ(日報管理)を置くフォルダです",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "access_db_filename",
+   "label": "日報データのファイル名",
+   "note": "拡張子で書き先が決まります。.sqlite3 なら Windows もドライバも要らず、無ければ初回の保存で作られます(既定: 日報データ.sqlite3)",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": true,
+   "second": false,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "gw_reference_dir",
+   "label": "参照用マスタの参照パス",
+   "note": "下の3つ(仕掛・梱包資材マスタ・伝送用ファイル)を空にしておくと、このフォルダを見ます。ライン毎目標・停止内訳・VC計算マスタの既定の置き場所でもあります",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "wip_master_dir",
+   "label": "仕掛ロット・引当・受注の置き場所(第1パス)",
+   "note": "仕掛ロット(SIKALOT)・仕掛引当(SIKAHIKI)・仕掛受注(SIKAODR)があるフォルダ。ファイル名は決まった名前です(既定: 参照用マスタと同じフォルダ)",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "coil_master_dir",
+   "label": "コイル割り数(LS4LOT)の置き場所(第1パス)",
+   "note": "コイル割り数があるフォルダ。仕掛ロット・引当・受注とは別に決められます(空なら仕掛ロット・引当・受注の置き場所と同じ)。機側・NS1 のときだけ読みます",
+   "tab": "paths",
+   "empty": "空なら仕掛ロット・引当・受注の置き場所と同じ",
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "coil_master_file",
+   "label": "コイル割り数のファイル名(第1パス)",
+   "note": "第1パスで探すコイル割り数のファイル名。空なら LS4LOT.sqlite3。名前が LS4LOT なら当工程設計_縦割数・横割数を、LS4LOT でなければ BOX実績_作業開始_日付 が今の年月の行のBOX設計_縦割数・横割数を読みます(docs/仕掛ファイルとカラム.md)。sqlite3 だけを読みます(名前を .accdb にしても、同じ名前の .sqlite3 を読みます)",
+   "tab": "paths",
+   "empty": "空なら LS4LOT.sqlite3",
+   "optional": true,
+   "fixed": null,
+   "read": true,
+   "file": true,
+   "second": false,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "wip_master_dir_2",
+   "label": "仕掛の置き場所(第2パス)",
+   "note": "ロット番号から引くとき、第1パスに仕掛のファイル(SIKALOT・SIKAHIKI・SIKAODR・LS4LOT)が無い・壊れている・ファイルはあるがそのロット(引当・受注)が無いときに、ここを見ます。第1パスの SIKALOT に BOX最終実績の寸法が無いときは、ここの BOX設計の寸法を使います。4つとも下の欄でファイル名を決められます。空なら見ません。仕掛は sqlite3 だけを読みます(名前を .accdb にしても、同じ名前の .sqlite3 を読みます)",
+   "tab": "paths",
+   "empty": "空なら2つ目は見ません",
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": true,
+   "name_only": false
+  },
+  {
+   "key": "wip_master_2_lot_file",
+   "label": "仕掛ロットのファイル名(2つ目)",
+   "note": "2つ目の置き場所で探す仕掛ロットのファイル名(例: SIKALOT2.sqlite3)。空なら1つ目と同じ SIKALOT。名前を変えても、中身の要る列はそろえておいてください",
+   "tab": "paths",
+   "empty": "空なら1つ目と同じ SIKALOT",
+   "optional": true,
+   "fixed": null,
+   "read": true,
+   "file": true,
+   "second": true,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "wip_master_2_hiki_file",
+   "label": "仕掛引当のファイル名(2つ目)",
+   "note": "2つ目の置き場所で探す仕掛引当のファイル名。空なら1つ目と同じ SIKAHIKI",
+   "tab": "paths",
+   "empty": "空なら1つ目と同じ SIKAHIKI",
+   "optional": true,
+   "fixed": null,
+   "read": true,
+   "file": true,
+   "second": true,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "wip_master_2_order_file",
+   "label": "仕掛受注のファイル名(2つ目)",
+   "note": "2つ目の置き場所で探す仕掛受注のファイル名。空なら1つ目と同じ SIKAODR",
+   "tab": "paths",
+   "empty": "空なら1つ目と同じ SIKAODR",
+   "optional": true,
+   "fixed": null,
+   "read": true,
+   "file": true,
+   "second": true,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "wip_master_2_coil_file",
+   "label": "コイル割り数のファイル名(2つ目)",
+   "note": "2つ目の置き場所で探すコイル割り数のファイル名。空なら第1パスのコイル割り数と同じ名前。読む列は名前で決まります(LS4LOT かどうか。第1パスと同じ決まり)",
+   "tab": "paths",
+   "empty": "空なら第1パスと同じ名前",
+   "optional": true,
+   "fixed": null,
+   "read": true,
+   "file": true,
+   "second": true,
+   "off": false,
+   "name_only": true
+  },
+  {
+   "key": "material_master_dir",
+   "label": "梱包資材マスタの置き場所",
+   "note": "梱包資材マスタがあるフォルダ(既定: 参照用マスタと同じフォルダ)。コイル割り数(LS4LOT)は、第1パス・第2パスに無いときだけここを見ます(前の置き場所)",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "transmission_master_dir",
+   "label": "伝送用ファイルの置き場所",
+   "note": "伝送用ファイル(停止理由内訳・直の境界時刻)があるフォルダ(既定: 参照用マスタと同じフォルダ)",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "sound_dir",
+   "label": "音声ファイルの参照パス",
+   "note": "印刷の催促などで鳴らす音。無くても動きます",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "monthly_dir",
+   "label": "月別書き出しの出力パス",
+   "note": "月が替わったとき、1か月ぶんを ライン名/yyyy.mm の下へ書き出します(既定: 日報データと同じフォルダの「自動集計」)",
+   "tab": "paths",
+   "empty": null,
+   "optional": false,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "report_output_dir",
+   "label": "集計CSV・印刷用HTMLの出力パス",
+   "note": "「集計CSVを出力」で書き出す先。この下に ライン名/集計(印刷)/年月/日 のフォルダを作ります。共有のフォルダを指せば、出したCSVをそのまま他の人が開けます(既定: この端末の作業用フォルダ)",
+   "tab": "paths",
+   "empty": null,
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "report_output_dir_2",
+   "label": "集計CSVの出力パス(2つ目)",
+   "note": "「共有へ保存」で送れたときに、送った日の集計CSV(3本)と月別の書き出し(この下の「自動集計」)をここへ出します。空なら出しません。見る人とアクセス権で分けたいときに(例: 1つ目は現場の共有、2つ目は管理の人だけが入れるフォルダ)。印刷用HTMLは出しません",
+   "tab": "paths",
+   "empty": "空なら出しません",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": true,
+   "name_only": false
+  },
+  {
+   "key": "standard_time_output_dir",
+   "label": "標準作業時間CSVの出力パス",
+   "note": "標準作業時間の画面の「CSVに出す」(標準の表・同条件の作業)で書き出す先。このフォルダの直下に 標準作業時間_日付_ライン.csv / 同条件作業_日付_…csv を出します(空なら集計CSV・印刷用HTMLの出力パスと同じ)",
+   "tab": "paths",
+   "empty": "空なら集計CSVと同じ先",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "log_dir",
+   "label": "ログの出力パス",
+   "note": "動いた記録(nippou_動作記録_端末.log)と、エラー・操作の記録(nippou_出来事_日付_端末.jsonl)・なぜなぜ分析・起動の記録(nippou_起動_端末.log / nippou_起動監視_端末.log。次の起動から)を書く先。このパスの下にツールの名前の nippou フォルダを作り、その中へ書きます(名前も nippou_ で始まるので、ほかのツールのログと混ざりません)。共有のフォルダを指せば、どの端末で起きたエラーも設定・管理者の「ログ」の面で1つの一覧に並びます(ファイル名に端末の名前が入るので混ざりません)。前の版がこのパスの直下に書いた 出来事_….jsonl・なぜなぜ_….jsonl も一覧に出ます(nippou.log はそのまま残し、もう書きません)。届かないときはこの端末の logs\\nippou へ書きます(既定: この端末の logs\\nippou)",
+   "tab": "paths",
+   "empty": "空ならこの端末の logs",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "local_backup_dir",
+   "label": "日報入力データの控えの置き場所",
+   "note": "保存のたびに、手元と同じページをこの下の LocalBackup\\ライン名\\ へも書きます(手元と両方)。手元に無いページはここから戻します。アクセス権限の表で Administrator のPCは、ここにある全ラインの日報を「記録を見る」で見て直せます(既定: 共有の日報管理のパスと同じフォルダ)",
+   "tab": "paths",
+   "empty": "空なら共有の日報管理のパスと同じフォルダ",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "flash_report_dir",
+   "label": "ライン速報の置き場所",
+   "note": "保存のたびに、このラインの今の直の枚数・今日の合計・目標との差を <ライン>.json に書きます(事務所のモニターが全ラインのぶんを読みます)。集計から除く作業者は数えません(空なら書きません)",
+   "tab": "paths",
+   "empty": "空なら書きません",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "line_target_file",
+   "label": "ライン毎目標の置き場所",
+   "note": "グラフの45度線に使う目標枚数のCSV(ライン毎目標.csv)を置くフォルダ。共有のフォルダを指せば、全端末が同じ目標を読みます(既定: 参照用マスタと同じフォルダ)",
+   "tab": "paths",
+   "empty": null,
+   "optional": true,
+   "fixed": "ライン毎目標.csv",
+   "read": true,
+   "file": true,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "stop_reason_file",
+   "label": "停止内訳の置き場所",
+   "note": "停止理由の一覧のCSV(停止内訳.csv)を置くフォルダ。あれば伝送用ファイルの表より先に読みます(分類ごと)。共有のフォルダを指せば、全端末が同じ一覧を使います(既定: 参照用マスタと同じフォルダ)",
+   "tab": "paths",
+   "empty": null,
+   "optional": true,
+   "fixed": "停止内訳.csv",
+   "read": true,
+   "file": true,
+   "second": false,
+   "off": false,
+   "name_only": false
+  },
+  {
+   "key": "vc_master_dir",
+   "label": "VC計算マスタの置き場所",
+   "note": "VC長さ計算のマスタを置くフォルダ。VC計算マスタ.sqlite3 があればそれ、無ければ vc-calculator の vc_master.sqlite3 を読みます(どちらも無ければ初めて使うときに VC計算マスタ.sqlite3 を作ります)。vc-calculator と同じフォルダを指せば、2つのツールで1つのマスタを使えます(既定: 参照用マスタと同じフォルダ)",
+   "tab": "paths",
+   "empty": "空なら参照用マスタと同じフォルダ",
+   "optional": true,
+   "fixed": null,
+   "read": false,
+   "file": false,
+   "second": false,
+   "off": false,
+   "name_only": false
+  }
+ ],
+ "tabs": [
+  {
+   "key": "output",
+   "label": "保存と出力",
+   "note": "共有の日報管理へ保存・月替わりの書き出し・GW計算の記録の形式",
+   "lock": "GW計算の記録の形式を変えるとき"
+  },
+  {
+   "key": "master",
+   "label": "マスタ",
+   "note": "参照するファイルの状態と中身・ライン毎目標(45度線)・停止内訳・直の境界時刻",
+   "lock": "マスタの中身を直すとき"
+  },
+  {
+   "key": "sound",
+   "label": "音",
+   "note": "出来事ごとに何を鳴らすか(鳴らさない/音声ファイル)",
+   "lock": ""
+  },
+  {
+   "key": "data",
+   "label": "取り込みと直し",
+   "note": "過去の日報を取り込む・3直へ戻す・当直をDBから復旧・集計を作り直す・中身の無いページを片付ける・直を消す(テストデータ・試しに打った分)・ライン名のコンバート・日報データ.accdb から写す",
+   "lock": "取り込み・3直へ戻す・復旧・ページを消す・直を消す・コンバート・写す"
+  },
+  {
+   "key": "paths",
+   "label": "参照設定",
+   "note": "読みに行くフォルダと、書き出すフォルダ。パスはここだけで決めます",
+   "lock": "パスを変えるとき(どれでも)"
+  },
+  {
+   "key": "terminal",
+   "label": "この端末と配布",
+   "note": "管理者モード・テストモード・時間を割り振る・この端末のライン・この端末に残すファイル・配布設定・版と置き場所",
+   "lock": "時間を割り振るの設定・この端末のラインを変えるとき・配布設定を書き出すとき"
+  },
+  {
+   "key": "logs",
+   "label": "ログ",
+   "note": "エラーと操作の記録・1件ずつのなぜなぜ分析・CSV",
+   "lock": ""
+  }
+ ],
+ "default_tab": "output",
+ "groups": [
+  [
+   "read",
+   "読みに行く先",
+   [
+    "gw_reference_dir",
+    "wip_master_dir",
+    "coil_master_dir",
+    "coil_master_file",
+    "wip_master_dir_2",
+    "wip_master_2_lot_file",
+    "wip_master_2_hiki_file",
+    "wip_master_2_order_file",
+    "wip_master_2_coil_file",
+    "material_master_dir",
+    "transmission_master_dir",
+    "sound_dir",
+    "line_target_file",
+    "stop_reason_file",
+    "vc_master_dir"
+   ]
+  ],
+  [
+   "write",
+   "書き出す先",
+   [
+    "access_dir",
+    "monthly_dir",
+    "report_output_dir",
+    "report_output_dir_2",
+    "standard_time_output_dir",
+    "log_dir",
+    "local_backup_dir",
+    "flash_report_dir"
+   ]
+  ]
+ ],
+ "keys": {
+  "access_dir": "access_dir",
+  "access_db_file": "access_db_filename",
+  "reference_dir": "gw_reference_dir",
+  "wip_dir": "wip_master_dir",
+  "wip_dir_2": "wip_master_dir_2",
+  "wip2_lot_file": "wip_master_2_lot_file",
+  "wip2_hiki_file": "wip_master_2_hiki_file",
+  "wip2_order_file": "wip_master_2_order_file",
+  "wip2_coil_file": "wip_master_2_coil_file",
+  "coil_dir": "coil_master_dir",
+  "coil_file": "coil_master_file",
+  "material_dir": "material_master_dir",
+  "transmission_dir": "transmission_master_dir",
+  "sound_dir": "sound_dir",
+  "monthly_dir": "monthly_dir",
+  "report_out_dir": "report_output_dir",
+  "report_out_dir_2": "report_output_dir_2",
+  "standard_time_out_dir": "standard_time_output_dir",
+  "line_target_file": "line_target_file",
+  "stop_reason_file": "stop_reason_file",
+  "vc_master_dir": "vc_master_dir",
+  "log_dir": "log_dir",
+  "local_backup_dir": "local_backup_dir",
+  "flash_report_dir": "flash_report_dir"
+ },
+ "file_tab": {
+  "access_db": "output",
+  "lot": "master",
+  "hiki": "master",
+  "order": "master",
+  "material": "master",
+  "coil": "master",
+  "transmission": "master",
+  "vc": "master"
+ },
+ "created_on_use": [
+  "vc"
+ ],
+ "local": [
+  {
+   "label": "手元の日報",
+   "holds": "打った日報(自動保存・保存(確定))・集計・共有へ未送信の印・共有保存の履歴",
+   "note": "保存のたびに控え(LocalBackup)へも同じページを書き、手元に無いページは起動のときに控えから戻します。控えに届いていないあいだは、ここにしかありません(下の「控え」に、まだ写せていないページの数が出ます)。PCを替える・初期化する前に、控えに届いていることか、共有へ保存を済ませてください",
+   "important": true
+  },
+  {
+   "label": "この端末の設定",
+   "holds": "この端末のライン・参照設定のパス・音のファイル名・管理者パスワード(撹拌して)",
+   "note": "ほかのPCへ同じ設定を持っていくには、下の「配布設定」で書き出します。消すと既定(と配布設定)に戻ります",
+   "important": false
+  },
+  {
+   "label": "参照マスタの写し",
+   "holds": "共有の参照マスタ(SIKALOT・伝送用ファイル など)を写したもの",
+   "note": "消しても、次に読むときに共有から写し直します",
+   "important": false
+  },
+  {
+   "label": "VC計算マスタの控え",
+   "holds": "最後に読めた VC計算マスタの中身",
+   "note": "マスタに届かないときだけ使います。消してもかまいません",
+   "important": false
+  },
+  {
+   "label": "集計CSV・印刷用HTML(既定の出力先)",
+   "holds": "参照設定で出力先を決めていないときの、集計CSVと印刷用HTML",
+   "note": "ほかのPCからは見えません。参照設定で共有のフォルダを指すと、みんなが開けます",
+   "important": false
+  },
+  {
+   "label": "配られた音声",
+   "holds": "配布設定で配られた音声ファイルを写したもの",
+   "note": "音の置き場所を決めていない端末だけが使います",
+   "important": false
+  },
+  {
+   "label": "ログ",
+   "holds": "動いた記録とエラーの記録(困ったときに見るもの。この下の nippou フォルダの nippou_動作記録_端末.log / nippou_出来事_日付_端末.jsonl)・起動の記録(nippou_起動_端末.log / nippou_起動監視_端末.log)",
+   "note": "参照設定で「ログの出力パス」を決めると、起動の記録も含めてそちらの nippou フォルダへ書きます。設定した先に書けないときはここの nippou フォルダへ書きます。前の版の起動の記録(この直下の launcher.log / guard.log)はもう書きません。消してもかまいませんが、なぜなぜの手がかりが消えます",
+   "important": false
+  },
+  {
+   "label": "多重起動の印",
+   "holds": "動いているあいだだけあるファイル(2つ目が立たないように)",
+   "note": "止まれば消えます。残っていても次の起動が片付けます",
+   "important": false
+  }
+ ],
+ "shared": [
+  {
+   "label": "日報データ(共有)",
+   "holds": "「共有へ保存」で送った日報・直ごとの集計・共有保存の履歴",
+   "note": "共有の日報管理のパス"
+  },
+  {
+   "label": "日報入力データの控え(LocalBackup)",
+   "holds": "保存のたびに書く、各端末の日報(ライン名のフォルダごと)。Administrator が「記録を見る」で全ラインを見て直す",
+   "note": "日報入力データの控えの置き場所"
+  },
+  {
+   "label": "標準作業時間",
+   "holds": "送った直の実績(標準作業時間の画面が読む)",
+   "note": "共有の日報管理のパス"
+  },
+  {
+   "label": "仕掛ロット・引当・受注(第1パス)",
+   "holds": "SIKALOT / SIKAHIKI / SIKAODR",
+   "note": "仕掛ロット・引当・受注の置き場所(第1パス)"
+  },
+  {
+   "label": "コイル割り数(第1パス)",
+   "holds": "LS4LOT(機側・NS1 のときだけ読む)",
+   "note": "コイル割り数(LS4LOT)の置き場所(第1パス)"
+  },
+  {
+   "label": "仕掛(第2パス)",
+   "holds": "第1パスで見つからない・読めないときに見る(BOX設計の寸法も)。4つとも名前を決められる",
+   "note": "仕掛の置き場所(第2パス)"
+  },
+  {
+   "label": "梱包資材マスタ",
+   "holds": "梱包資材マスタ(LS4LOT は第1パス・第2パスに無いときだけ)",
+   "note": "梱包資材マスタの置き場所"
+  },
+  {
+   "label": "伝送用ファイル",
+   "holds": "停止理由内訳・直の境界時刻",
+   "note": "伝送用ファイルの置き場所"
+  },
+  {
+   "label": "VC計算マスタ",
+   "holds": "VC長さ計算の品種・定尺・早見表",
+   "note": "VC計算マスタの置き場所"
+  },
+  {
+   "label": "ライン毎目標",
+   "holds": "45度線の目標枚数",
+   "note": "ライン毎目標の置き場所"
+  },
+  {
+   "label": "停止内訳",
+   "holds": "停止理由の一覧(あれば伝送用ファイルより先)",
+   "note": "停止内訳の置き場所"
+  },
+  {
+   "label": "月別の書き出し",
+   "holds": "月替わりの1か月ぶん",
+   "note": "月別書き出しの出力パス"
+  },
+  {
+   "label": "集計CSV・印刷用HTML",
+   "holds": "保存(確定)のたびに書く集計CSV",
+   "note": "集計CSV・印刷用HTMLの出力パス"
+  },
+  {
+   "label": "集計CSV(2つ目)",
+   "holds": "共有へ保存のときに出す集計CSV",
+   "note": "集計CSVの出力パス(2つ目)"
+  },
+  {
+   "label": "音声ファイル",
+   "holds": "催促などで鳴らす音",
+   "note": "音声ファイルの参照パス"
+  }
+ ],
+ "stop_groups": [
+  {
+   "category": "設備停止",
+   "number": "1",
+   "call": "管理ロス",
+   "table": "作業停止時間内訳_1",
+   "kind": "数字"
+  },
+  {
+   "category": "不稼働",
+   "number": "2",
+   "call": "突発・待ち",
+   "table": "作業停止時間内訳_2",
+   "kind": "片仮名"
+  },
+  {
+   "category": "ハンドリング",
+   "number": "3",
+   "call": "ハンドリング",
+   "table": "作業停止時間内訳_3",
+   "kind": "英字"
+  }
+ ],
+ "stop_note": [
+  "停止内訳(停止理由の一覧)。日報入力の停止理由・全停入力・集計の名前に使います。",
+  "このファイルをメモ帳で直せば、次に日報入力を開いたときから効きます。",
+  "書き方: 分類,内訳番号,内訳,備考   行頭 # は覚え書き。",
+  "分類 … 1=管理ロス(記号は数字) 2=突発・待ち(記号は片仮名) 3=ハンドリング(記号は英字)",
+  "内訳番号 … 日報に残る記号。昔の日報と同じ記号を使ってください(変えると昔の日報の停止が「内訳にない記号」になります)",
+  "内訳 … 理由の名前。空にできるのは 1 の 99 だけです(集計の内訳の欄も空のまま入ります)",
+  "1 の 99 は集計で管理ロスに数えず「その他停止」に数えます(止まっていた時間には入ります)",
+  "分類ごとに、ここに行があればここを使い、1行も無い分類は伝送用ファイルの表を使います。"
+ ],
+ "stop_header": [
+  "分類",
+  "内訳番号",
+  "内訳",
+  "備考"
+ ],
+ "target_note": "ライン毎の目標枚数(1日あたりの枚数)。グラフの45度線に使います。\nこのファイルをメモ帳で直せば、次にグラフを開いたときから効きます。\n書き方: ライン名,目標   行頭 # は覚え書き。\nライン名は日報ツールの呼び名で書いてください。",
+ "rename_kinds": [
+  "写す",
+  "写し直す",
+  "写し済み",
+  "このツールの分",
+  "このツールで消した",
+  "VBA で消した"
+ ],
+ "copy_kinds": [
+  "足す",
+  "新しくする",
+  "そのまま",
+  "共有を残す"
+ ],
+ "launchers": [
+  "Start.vbs",
+  "start.bat"
+ ],
+ "readme": "日報管理ツール 配布設定\n\n作成: <日時>(<PC>)\n\nこのフォルダに入っているもの\n\n置き場所\n  起動用の Start.vbs / start.bat と同じフォルダに置いたままにしてください。\n\n配った先で起きること\n  起動したときにこのフォルダを読み込みます。\n  その端末にすでにある設定は、読み込みません(上書きしない)。\n  音声ファイルは、音の置き場所を決めていない端末だけ、その端末の中へ写して使います。\n  揃えたいときは、設定画面の「この端末と配布」→「配布設定を読み込み直す」。\n  この端末のラインは、入れていなければ配った先で1度だけ決めてください\n  (決めるまでは日報入力の画面に知らせが出ます)。\n\n消してよいか\n  読み込んだあとの端末は、このフォルダが無くても同じ設定で動きます。\n  あとから配る端末のために、配るもとのフォルダには残してください。\n",
+ "labels": {
+  "access_db_filename": "日報データのファイル名",
+  "access_dir": "共有の日報管理のパス",
+  "admin_password": "管理者パスワード(撹拌して持ちます)",
+  "coil_master_dir": "コイル割り数(LS4LOT)の置き場所(第1パス)",
+  "coil_master_file": "コイル割り数のファイル名(第1パス)",
+  "flash_report_dir": "ライン速報の置き場所",
+  "gw_reference_dir": "参照用マスタの参照パス",
+  "line_target_file": "ライン毎目標の置き場所",
+  "local_backup_dir": "日報入力データの控えの置き場所",
+  "log_dir": "ログの出力パス",
+  "material_master_dir": "梱包資材マスタの置き場所",
+  "monthly_dir": "月別書き出しの出力パス",
+  "report_output_dir": "集計CSV・印刷用HTMLの出力パス",
+  "report_output_dir_2": "集計CSVの出力パス(2つ目)",
+  "sound_dir": "音声ファイルの参照パス",
+  "sound_file_auto_closed": "音: 直の残り5分(自動で確定)",
+  "sound_file_daily_result": "音: 本日の梱包結果",
+  "sound_file_error": "音: エラーが起きた",
+  "sound_file_negative_time": "音: 作業時間がマイナス",
+  "sound_file_pack_over": "音: 梱包数が検入枚数より多い",
+  "sound_file_print_reminder": "音: 直の残り15分(終わりの催促)",
+  "sound_file_pushed": "音: 共有へ保存した",
+  "sound_file_refused": "音: 断られた",
+  "sound_file_saved": "音: 保存した",
+  "sound_file_shift_started": "音: 直が始まった",
+  "sound_file_unknown_stop": "音: 停止内訳にない記号",
+  "standard_time_output_dir": "標準作業時間CSVの出力パス",
+  "stop_reason_file": "停止内訳の置き場所",
+  "terminal_line": "terminal_line",
+  "terminal_maru_sub": "terminal_maru_sub",
+  "time_split_lot_enabled": "time_split_lot_enabled",
+  "time_split_shift_enabled": "time_split_shift_enabled",
+  "transmission_master_dir": "伝送用ファイルの置き場所",
+  "vc_master_dir": "VC計算マスタの置き場所",
+  "wip_master_2_coil_file": "コイル割り数のファイル名(2つ目)",
+  "wip_master_2_hiki_file": "仕掛引当のファイル名(2つ目)",
+  "wip_master_2_lot_file": "仕掛ロットのファイル名(2つ目)",
+  "wip_master_2_order_file": "仕掛受注のファイル名(2つ目)",
+  "wip_master_dir": "仕掛ロット・引当・受注の置き場所(第1パス)",
+  "wip_master_dir_2": "仕掛の置き場所(第2パス)"
+ }
+}

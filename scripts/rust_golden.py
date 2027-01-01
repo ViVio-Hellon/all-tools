@@ -6207,13 +6207,34 @@ def master_texts(rng, many):
             "view_only": pairs(m.VIEW_ONLY_TABLES), "fixed_rows": pairs(m.FIXED_ROWS), "notes": m.TABLE_NOTES, "no_column": m.NO_ADD_COLUMN_FILES, "add_column_note": m.ADD_COLUMN_NOTE, "added_note": m.ADDED_COLUMN_NOTE, "default_why": m.DEFAULT_VIEW_ONLY}
 
 
+def settings_texts(rng, many):
+    """設定の、動かない中身(場所の名前と説明・面・表の書き方)。Rust は同じ中身の `biz/src/texts/nippou_settings.json` を読む。"""
+    with tool_modules("nippou"):
+        from nippou import config, distribution
+        from nippou.logic import accdb_copy, line_rename, stop_csv
+        from nippou.presenters import settings as s, storage
+        from nippou.services import targets
+        fields = [{"key": key, "label": label, "note": note, "tab": s.PATH_TAB.get(key, ""), "empty": s.EMPTY_TEXT.get(key), "optional": key in s.OPTIONAL_PATH_KEYS, "fixed": s.FIXED_NAME_KEYS.get(key), "read": key in s.READ_FILE_KEYS, "file": key in s.FILE_KEYS, "second": key in config.WIP2_FILE_KEYS,
+                   "off": key in s.OFF_WHEN_EMPTY_KEYS, "name_only": key in s.NAME_ONLY_KEYS} for key, label, note in s.PATH_FIELDS]
+        place = lambda all, *names: [{k: getattr(p, k) for k in ("label", "holds", "note", *names)} for p in all]              # noqa: E731
+        with mock.patch.object(storage, "_default_output", lambda: True):
+            local, shared = place(storage.local_places(), "important"), place(storage.shared_places())
+        values = [{}, {"access_dir": "Z:\\共有", "gw_reference_dir": "\\\\ｻｰﾊﾞ\\参照", "report_output_dir": " d:/出力", "admin_password": "x"}, {"access_dir": "C:\\共有", "gw_reference_dir": "~/参照", "log_dir": "~", "sound_dir": "", "coil_master_file": "E:\\x.sqlite3", "wip_master_2_lot_file": "あ.sqlite3", "line_target_file": "q:\\目標.csv"},
+                  {"access_dir": 5, "gw_reference_dir": True, "material_master_dir": "相対/下", "vc_master_dir": '"Y:\\VC"'}]
+        home = str(Path.home())
+        warned = [[v, [{**w, "text": w["text"].replace(home, PLACE)} for w in s.distribution_warnings(v)]] for v in values]
+    return {"fields": fields, "tabs": [vars(t) for t in s.TABS], "default_tab": s.DEFAULT_TAB, "groups": [[key, label, list(members)] for key, label, members in s.PATH_GROUPS], "keys": s.PATH_KEY_NAMES, "file_tab": s.FILE_TAB, "created_on_use": sorted(s.CREATED_ON_USE),
+            "local": local, "shared": shared, "stop_groups": [{"category": name, "number": no, "call": call, "table": table, "kind": stop_csv.CHAR_TYPE_WORDS[kind]} for no, name, table, call, kind in stop_csv.CATEGORIES], "stop_note": list(stop_csv.NOTE), "stop_header": list(stop_csv.HEADER), "target_note": targets.CSV_NOTE,
+            "rename_kinds": list(line_rename.KINDS), "copy_kinds": list(accdb_copy.KINDS), "launchers": list(distribution.LAUNCHERS), "readme": distribution._readme({"created_at": "<日時>", "created_on": "<PC>", "settings": {}}, []), "labels": {k: s.setting_label(k) for k in sorted(distribution.SETTING_KEYS)}, "warned": warned}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
          "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
-         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push, "日8_画面_字.json": entry_texts, "日8_画面_入力.json": screen_ways("入力", "entry"), "日8_画面_集計.json": screen_ways("集計", "agg"), "日8_画面_計算.json": screen_ways("計算", "calc"), "日8_画面_表の字.json": master_texts, "日8_画面_マスタ.json": screen_ways("マスタ", "master"), "日8_画面_削除.json": screen_ways("削除", "removal")}
+         "日8_置き場所.json": places, "日8_権限.json": rights, "日8_タブ.json": tabs, "日8_マスタ.json": masters, "日8_流れ.json": after_save, "日8_締め.json": shift_end, "日8_送信.json": after_push, "日8_画面_字.json": entry_texts, "日8_画面_入力.json": screen_ways("入力", "entry"), "日8_画面_集計.json": screen_ways("集計", "agg"), "日8_画面_計算.json": screen_ways("計算", "calc"), "日8_画面_表の字.json": master_texts, "日8_画面_マスタ.json": screen_ways("マスタ", "master"), "日8_画面_削除.json": screen_ways("削除", "removal"), "日8_画面_場所の字.json": settings_texts, "日8_画面_場所.json": screen_ways("場所", "settings_places")}
 
 
 def text_of(data) -> str:

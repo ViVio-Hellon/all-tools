@@ -17,7 +17,7 @@ fn 待機画面は_画面の色を選んでいない端末でも出る() {
     let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kanban = Kanban::new(Setup {
         dir: bundle.join("tools/kanban"), bundle, token: "合言葉".into(), view: "browser".into(), demo: false, alltools_local: place.0.join("all"), alltools_settings: place.0.join("all/設定.json"),
-        default_shared: "無い所".into(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| ()),
+        default_shared: "無い所".into(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| ()),
     });
     let page = || {
         let got = kanban.answer(&Ask::new("GET", "/", "", vec![], b""));

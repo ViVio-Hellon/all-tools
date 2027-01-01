@@ -43,6 +43,8 @@ pub struct Setup {
     pub alltools_settings: PathBuf,
     /// どこにも決めていないときの共有のフォルダ
     pub default_shared: String,
+    /// 日報複合ツールの exe(試験では空)
+    pub exe: String,
     pub claim: Claim,
     pub tell: Tell,
 }
@@ -59,7 +61,9 @@ pub trait Inside: Send + Sync {
 /// 環境変数の見え方。外枠が子の Python に渡していた値を重ねる
 pub fn env(setup: &Setup) -> crate::remote_stop::Env {
     let (local, bundle) = (setup.alltools_local.display().to_string(), setup.bundle.display().to_string());
+    let exe = Some(setup.exe.clone()).filter(|t| !t.is_empty());
     Arc::new(move |name| match name {
+        "ALLTOOLS_EXE" => exe.clone(),
         "ALLTOOLS_LOCAL_DIR" => Some(local.clone()),
         "ALLTOOLS_ROOT" => Some(bundle.clone()),
         name => std::env::var(name).ok(),

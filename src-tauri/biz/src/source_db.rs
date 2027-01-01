@@ -264,7 +264,9 @@ impl Copier {
         out.is_sqlite = looks_like_sqlite(path);
         out.sidecars = SIDECARS.iter().filter(|e| with_suffix(path, e).exists()).map(|e| e.trim_start_matches('-').into()).collect();
         let mut look = || -> Source<()> {
-            out.copied_to = self.local_copy(path)?.display().to_string();
+            let copy = self.local_copy(path)?;
+            out.copied_to = copy.display().to_string();
+            out.copied_at = std::fs::metadata(&copy).and_then(|m| m.modified()).map(|at| chrono::DateTime::<chrono::Local>::from(at).format("%Y/%m/%d %H:%M:%S").to_string()).unwrap_or_default();
             let conn = self.open(path)?;
             let fail = |e: String| format!("{} を読めません: {e}", file_name(path));
             out.journal = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|e| fail(error_text(&e)))?;
@@ -290,6 +292,8 @@ pub struct Probe {
     pub is_sqlite: bool,
     pub sidecars: Vec<String>,
     pub copied_to: String,
+    /// 写した元のファイルの日時(`年/月/日 時:分:秒`)
+    pub copied_at: String,
     pub journal: String,
     pub tables: Vec<String>,
     pub error: String,

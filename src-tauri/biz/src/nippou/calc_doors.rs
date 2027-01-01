@@ -30,7 +30,7 @@ const QUICK: &str = "quick";
 const SIZES: [(&str, &str, &str); 3] = [("thickness_mm", "板厚", "mm"), ("width_mm", "板幅", "mm"), ("length_mm", "板丈", "mm")];
 const PACKS: [(&str, &str, &str); 5] = [("count", "梱包締枚数", "枚"), ("vertical_bands", "縦バンド本数", "本(2本まで)"), ("horizontal_bands", "横バンド本数", "本"), ("pack_height_mm", "梱包高さ(パレット含)", "mm"), ("pallet_weight_kg", "パレット+蓋の重量", "kg")];
 const MATERIALS: [(&str, &str); 7] = [("dunplate", "ダンプレート"), ("outer_paper", "外装紙"), ("interleaf", "合紙"), ("band", "バンド"), ("poly_sheet", "ポリシート"), ("angle", "縦バンドアングル"), ("hardboard", "ハードボード")];
-const FORMATS: [(&str, &str); 3] = [("csv", "CSV(Excel で開ける)"), ("jsonl", "JSON Lines(ほかの仕組みで読むとき)"), ("both", "両方")];
+pub(super) const FORMATS: [(&str, &str); 3] = [("csv", "CSV(Excel で開ける)"), ("jsonl", "JSON Lines(ほかの仕組みで読むとき)"), ("both", "両方")];
 /// (鍵, 名前, 説明)
 const TABS: [(&str, &str, &str); 4] = [
     ("calc", "計算", "肉厚から VC長さと、定尺ごとの枚数を出す"), (QUICK, "早見表", "肉厚 → 長さの表(計算と同じ式)。印刷できる"), ("coil", "コイル・平板", "コイル・平板の重量・長さ(3D・グラフ・計算書)"),
@@ -166,7 +166,7 @@ impl Nippou {
     fn gw_local(&self) -> PathBuf {
         self.conf.local.join("data").join(FOLDER)
     }
-    fn gw_format(&self) -> (&'static str, &'static str) {
+    pub(super) fn gw_format(&self) -> (&'static str, &'static str) {
         let set = self.conf.text("gw_record_format").to_lowercase();
         *FORMATS.iter().find(|f| f.0 == set).unwrap_or(&FORMATS[0])
     }
@@ -285,5 +285,8 @@ impl Nippou {
 /// 設定を読めず、鍵を確かめられない
 pub(super) fn key_unread(from: &str, what: &str, why: &str) -> Answer {
     log::warn(from, &format!("{what}を断りました(設定ファイルを読めない): {why}"));
-    refuse(503, "settings_unreadable", &format!("この端末の設定ファイルを読めなかったので、管理者パスワードを確かめられませんでした。少し待ってからもう一度押してください({why})。"))
+    refuse(503, "settings_unreadable", &unread_text(why))
+}
+pub(super) fn unread_text(why: &str) -> String {
+    format!("この端末の設定ファイルを読めなかったので、管理者パスワードを確かめられませんでした。少し待ってからもう一度押してください({why})。")
 }

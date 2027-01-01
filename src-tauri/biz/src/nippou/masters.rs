@@ -16,7 +16,7 @@ use crate::access_bridge::{failed_to_read, import_table, is_sqlite, Runner, Text
 use crate::connection::file_state;
 use crate::event_log::split_lines;
 use crate::inspection::words::cp932;
-use crate::line_names::{self, DEFINITIONS};
+use crate::line_names::{self, DEFINITIONS, LINE_NAMES};
 use crate::log;
 use crate::numeric::is_numeric_str;
 use crate::pynum::{py_float, strip, Value};
@@ -47,6 +47,8 @@ pub struct Stops {
     pub reasons: Reasons,
     pub origins: [&'static str; 3],
     pub problems: Vec<CsvProblem>,
+    /// CSV にある行の数
+    pub csv_rows: [usize; 3],
     pub csv_path: String,
     pub csv_exists: bool,
     pub csv_error: String,
@@ -129,12 +131,33 @@ impl Targets {
             }
         }
     }
+    /// この上に、CSV の値を重ねる
+    pub fn under(mut self, csv: Self) -> Self {
+        if !csv.source.is_empty() {
+            self.source = csv.source;
+        }
+        for (name, value) in csv.values {
+            self.put(name, value, "CSV");
+        }
+        self.problems.extend(csv.problems);
+        self
+    }
+    pub fn origin_of(&self, line: &str) -> &'static str {
+        let line = goal_line(line);
+        self.origins.iter().find(|(n, _)| *n == line).map_or("", |o| o.1)
+    }
+    /// 目標の CSV の形。`note` は頭の覚え書き
+    pub fn csv(&self, note: &str) -> String {
+        let first = LINE_NAMES.iter().filter_map(|n| self.values.iter().find(|v| v.0 == *n));
+        let rest = self.values.iter().filter(|v| !LINE_NAMES.contains(&v.0.as_str()));
+        note.lines().map(|l| format!("# {l}")).chain(first.chain(rest).map(|(n, v)| format!("{n},{}", goal_text(*v)))).collect::<Vec<_>>().join("\n") + "\n"
+    }
     pub fn of(&self, line: &str) -> Option<f64> {
         let line = goal_line(line);
         self.values.iter().find(|(n, _)| *n == line).map(|(_, v)| *v).filter(|v| *v != 0.0)
     }
     /// `ライン,目標` の行を読む
-    fn parse(text: &str, source: String, from: &'static str) -> Self {
+    pub fn parse(text: &str, source: String, from: &'static str) -> Self {
         let (mut out, mut seen) = (Self { source, ..Self::default() }, HashMap::new());
         for (no, raw) in (1..).zip(split_lines(&text.replace("\r\n", "\n"))) {
             let line = strip(raw).trim_start_matches('\u{feff}');
@@ -192,6 +215,10 @@ fn goal_line(text: &str) -> String {
     let loosened = loose(&same);
     DEFINITIONS.iter().find(|d| loosened == loose(d.official) || loosened == d.old).map_or(loosened, |d| d.official.into())
 }
+/// 目標の枚数の字(整数なら小数点なし)
+pub fn goal_text(value: f64) -> String {
+    if value.fract() == 0.0 { format!("{value:.0}") } else { crate::pynum::repr(value) }
+}
 fn goal_number(text: &str) -> Option<f64> {
     py_float(&strip(&nfkc(text)).replace([',', '\u{3000}'], ""))
 }
@@ -244,7 +271,7 @@ impl Masters {
             None
         });
         let csv = raw.as_deref().map(parse_csv).unwrap_or_default();
-        (out.csv_exists, out.problems) = (raw.is_some(), csv.problems);
+        (out.csv_exists, out.problems, out.csv_rows) = (raw.is_some(), csv.problems, csv.reasons.each_ref().map(Vec::len));
         let failed = !out.csv_error.is_empty();
         let mut rows = Reasons::default();
         for (i, name) in Stops::NAMES.iter().enumerate() {
@@ -366,15 +393,8 @@ impl Masters {
 
     /// 目標の CSV と、マスタの「ライン毎目標」。CSV が勝つ
     pub fn targets(&self, conf: &Conf, copier: &Copier) -> Targets {
-        let (mut out, csv) = (self.master_targets(conf, copier), csv_targets(&conf.line_target()));
-        if !csv.source.is_empty() {
-            out.source = csv.source;
-        }
-        for (name, value) in csv.values {
-            out.put(name, value, "CSV");
-        }
-        out.problems.extend(csv.problems);
-        out
+        let csv = csv_targets(&conf.line_target());
+        self.master_targets(conf, copier).under(csv)
     }
 
     pub fn master_targets(&self, conf: &Conf, copier: &Copier) -> Targets {

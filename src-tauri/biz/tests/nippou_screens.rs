@@ -19,7 +19,7 @@ use serde_json::{json, Value as J};
 use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "e59088e8a880e89189";
-const TOPS: [&str; 8] = ["出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work"];
+const TOPS: [&str; 11] = ["出力1", "出力2", "速報", "月", "配布設定", "PC1/runtime", "PC1/data", "PC1/work", "家", "無い", "配った先"];
 
 #[test]
 fn 画面の字が見本と同じ() {
@@ -58,6 +58,19 @@ fn 集計の画面の道が全件同じ() {
     run("日8_画面_集計.json");
 }
 
+#[test]
+fn 場所の字が見本と同じ() {
+    let ours = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/texts/nippou_settings.json")).unwrap();
+    let mut python = golden("日8_画面_場所の字.json");
+    python.as_object_mut().unwrap().remove("warned");
+    assert_eq!(python, serde_json::from_str::<J>(&ours).unwrap(), "src/texts/nippou_settings.json を、見本と同じ中身に置き直してください(`warned` は除く)");
+}
+
+#[test]
+fn 設定の場所の道が全件同じ() {
+    run("日8_画面_場所.json");
+}
+
 fn mark(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes)[..8])
 }
@@ -66,11 +79,23 @@ fn mark(bytes: &[u8]) -> String {
 fn hide(text: &str, me: &Nippou, root: &Path) -> J {
     let (stamp, label, version) = me.names();
     static WHOLE: LazyLock<String> = LazyLock::new(|| s(&serde_json::from_str::<J>(&std::fs::read_to_string(repo().join("config/app.json")).unwrap()).unwrap()["version"]).into());
-    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""size": \d+"#).unwrap());
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"("size": ?)\d+"#).unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"pbkdf2\$200000\$[^$]+\$[\w+/=]+").unwrap());
+    static WRITTEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b20\d\d[-/]\d\d[-/]\d\d \d\d:\d\d(:\d\d)?\b").unwrap());
     static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{16,}-\d+").unwrap());
     let text = text.replace(&stamp, "<印>").replace(&label, "<版>").replace(&version, "<版>").replace(&*WHOLE, "<全体の版>");
     static FAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bE\d{4}-\d{4}-[0-9A-Z]{3}\b").unwrap());
-    placed(&json!(FAULT.replace_all(&MARK.replace_all(&SIZE.replace_all(&text, "\"size\": 0"), "<日時の印>"), "<エラー番号>")), root)
+    // 動かした時に書いたファイルの日時
+    let near = |t: &str| chrono::NaiveDateTime::parse_from_str(&t[..16].replace('/', "-"), "%Y-%m-%d %H:%M").is_ok_and(|at| (at - chrono::Local::now().naive_local()).num_hours().abs() < 48);
+    let text = WRITTEN.replace_all(&text, |c: &regex::Captures<'_>| if near(&c[0]) { "<いま>".to_string() } else { c[0].to_string() });
+    // 写しの名前の印は、置き場所の道から作る
+    static COPIED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(cache[/\\]+source[/\\]+[^/\\"<]*_)[0-9a-f]{8}\b"#).unwrap());
+    let text = COPIED.replace_all(&text, "${1}道の印");
+    // ファイルの大きさ。手元DB は、Python が表の定義に説明の文も残すので少し大きい。設定は、中の道の長さで変わる
+    static LARGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+ K?B\b").unwrap());
+    let text = LARGE.replace_all(&text, "n B");
+    let text = WORD.replace_all(&text, "<撹拌した値>").replace(&repo().display().to_string(), "<一式>");
+    placed(&json!(FAULT.replace_all(&MARK.replace_all(&SIZE.replace_all(&text, "${1}0"), "<日時の印>"), "<エラー番号>")), root)
 }
 
 fn hide_all(v: &J, me: &Nippou, root: &Path) -> J {
@@ -82,11 +107,44 @@ fn hide_all(v: &J, me: &Nippou, root: &Path) -> J {
     }
 }
 
-fn told(a: &Answer, me: &Nippou, root: &Path) -> J {
+/// フォルダを選ぶ窓。PC ごとに違う所(試験の場所より上・ドライブ)は見ない
+fn near(ask: &Ask, mut told: J, root: &Path) -> J {
+    if ask.path != "/api/fs/list" || told["drives"].is_null() {
+        return told;
+    }
+    if !ask.query.iter().any(|(k, v)| k == "path" && !v.trim().is_empty()) {
+        return json!({"path": told["path"], "exists": told["exists"], "error": told["error"]});
+    }
+    let top = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    told["drives"] = (!list(&told["drives"]).is_empty()).into();
+    told["crumbs"].as_array_mut().unwrap().retain(|c| s(&c["path"]).starts_with(&top));
+    told
+}
+
+/// 設定の全部の中身は長いので、まとまりごとの印にする
+fn brief(told: J) -> J {
+    if told.get("path_map").is_none() || std::env::var_os("GOLDEN_FULL").is_some() {
+        return told;
+    }
+    fn sorted(v: &J) -> J {
+        match v {
+            J::Object(o) => o.iter().map(|(k, x)| (k.clone(), sorted(x))).collect::<BTreeMap<_, _>>().into_iter().collect::<serde_json::Map<_, _>>().into(),
+            J::Array(a) => a.iter().map(sorted).collect(),
+            v => v.clone(),
+        }
+    }
+    static WHY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(Errno|WinError) \d+\] [^:]*:").unwrap());
+    told.as_object().unwrap().iter().map(|(k, v)| {
+        let text = WHY.replace_all(&sorted(v).to_string(), "[断り]:").into_owned();
+        (k.clone(), if text.chars().count() > 200 { json!({"長さ": text.chars().count(), "印": mark(text.as_bytes())}) } else { v.clone() })
+    }).collect::<serde_json::Map<_, _>>().into()
+}
+
+fn told(ask: &Ask, a: &Answer, me: &Nippou, root: &Path) -> J {
     let kind = a.headers.iter().find(|(k, _)| k == "Content-Type").map_or("", |(_, v)| v.as_str());
     let text = || String::from_utf8(a.body.clone()).unwrap();
     if kind.contains("json") {
-        return placed(&enc_all(&hide_all(&serde_json::from_str(&text()).unwrap(), me, root)), root);
+        return enc_all(&brief(no_place(&hide_all(&near(ask, serde_json::from_str(&text()).unwrap(), root), me, root), root)));
     }
     if kind.contains("html") {
         let page = json!(s(&hide(&text(), me, root)).replace('\\', "/"));
@@ -97,12 +155,12 @@ fn told(a: &Answer, me: &Nippou, root: &Path) -> J {
 
 fn put_files(root: &Path, me: &Nippou) -> BTreeMap<String, J> {
     let tops: Vec<&str> = TOPS.into_iter().chain(["控え"]).collect();
-    let mut out: BTreeMap<String, J> = files_if(root, &tops, |name| !name.contains(".sqlite3") && !name.contains(".lock"));
+    let mut out: BTreeMap<String, J> = files_if(root, &tops, |name| ![".sqlite3", ".lock", "_動作記録_", "_出来事_"].iter().any(|word| name.contains(word)));
     for (name, v) in &mut out {
-        if name.contains("GW計算記録") {
-            *v = json!(s(&hide(&String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap()), me, root)).replace('\\', "/"));
-        } else if name.ends_with(".json") {
-            *v = placed(&json!(String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap())), root);
+        if name.contains("GW計算記録") || name.ends_with(".json") || name.ends_with("はじめに読む.txt") {
+            let text = String::from_utf8_lossy(&std::fs::read(root.join(name)).unwrap()).into_owned();
+            let text = if name.ends_with(".json") { text.replace("\\\\", "/") } else { text };
+            *v = json!(s(&hide(&text, me, root)).replace('\\', "/"));
         }
     }
     out
@@ -142,6 +200,55 @@ fn sql(path: &Path, statements: &J) {
     all.commit().unwrap();
 }
 
+/// 置くファイルの中の `<場所>` を、その場所にする
+fn here(name: &str, text: &str, root: &Path) -> String {
+    let root = root.display().to_string();
+    text.replace("<場所>", &if name.ends_with(".json") { root.replace('\\', "\\\\") } else { root })
+}
+
+/// ファイルを置く・消す(null)・フォルダにする(true)
+fn place_files(root: &Path, files: &J) {
+    for (name, text) in files.as_object().into_iter().flatten() {
+        let path = root.join(name);
+        match text {
+            J::Null => drop(if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }),
+            J::Bool(_) => std::fs::create_dir_all(&path).unwrap(),
+            text => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, here(name, s(text), root)).unwrap();
+            }
+        }
+    }
+}
+
+/// 記入欄(`[名前, ファイル名か null, 中身]`)を、送る形に
+fn form(parts: &J) -> Vec<u8> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut out = Vec::new();
+    for p in list(parts) {
+        let file = p[1].as_str().map_or_else(String::new, |f| format!("; filename=\"{f}\"\r\nContent-Type: application/octet-stream"));
+        out.extend(format!("--区切り\r\nContent-Disposition: form-data; name=\"{}\"{file}\r\n\r\n", s(&p[0])).into_bytes());
+        out.extend(STANDARD.decode(s(&p[2])).unwrap());
+        out.extend(b"\r\n");
+    }
+    out.extend("--区切り--\r\n".as_bytes());
+    out
+}
+
+fn drop_own_events(dir: &Path) {
+    for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.is_dir() {
+            drop_own_events(&p);
+        } else if p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.contains("_出来事_") && n.ends_with("_PC-1.jsonl") }) {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+}
+
+fn went_on(l: &J) -> bool {
+    s(&l[2]).ends_with("(無いものとして続行)")
+}
+
 fn run(name: &str) {
     // 環境変数と、プログラムに1つの覚え(VC計算マスタの中身など)を使うので、1本ずつ
     static ONE: Mutex<()> = Mutex::new(());
@@ -159,18 +266,15 @@ fn run(name: &str) {
             make_db(&refs.join(file), statements);
         }
         std::fs::write(root.join("PC1/runtime/user_config.json"), scene["conf"].to_string().replace("<場所>", &root.display().to_string().replace('\\', "\\\\"))).unwrap();
-        for (file, body) in scene["plant"].as_object().into_iter().flatten() {
-            let path = root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, s(body)).unwrap();
-        }
+        place_files(root, &scene["plant"]);
         for (key, value) in [("HOME", &home), ("USERPROFILE", &home), ("NIPPOU_LOCAL_DIR", &root.join("PC1")), ("NIPPOU_DIST_DIR", &root.join("配布設定")), ("ALLTOOLS_LOCAL_DIR", &root.join("複合"))] {
             std::env::set_var(key, value);
         }
         std::env::set_var("COMPUTERNAME", "PC-1");
         std::env::remove_var("USERNAME");
+        std::env::remove_var("ALLTOOLS_DISTRIBUTION_DIR");
         for (key, value) in scene["envs"].as_object().into_iter().flatten() {
-            std::env::set_var(key, s(value));
+            std::env::set_var(key, here(key, s(value), root));
         }
         for (name, at) in scene["times"].as_object().into_iter().flatten() {
             let file = std::fs::OpenOptions::new().write(true).open(root.join(name)).unwrap();
@@ -180,7 +284,7 @@ fn run(name: &str) {
         let (says, scripts) = (Arc::new(Mutex::new(Vec::<J>::new())), Arc::new(Mutex::new(Vec::<String>::new())));
         let setup = Setup {
             dir: repo().join("tools/nippou"), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
-            default_shared: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
+            default_shared: String::new(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
         };
         let (at, (answers, kept)) = (now.clone(), (says.clone(), scripts.clone()));
         let me = Nippou::ready_at(setup, Box::new(move || *at.lock().unwrap()), Box::new(move |script, _| {
@@ -192,6 +296,7 @@ fn run(name: &str) {
         let mut before = BTreeMap::new();
         // 消した記録の番号は動かすたびに違う。答えに出た順に、見本の番号と対にする
         let mut ids: Vec<(String, String)> = Vec::new();
+        let mut went: [std::collections::BTreeSet<String>; 2] = Default::default();
         for (i, x) in list(&scene["steps"]).iter().enumerate() {
             match s(&x["act"]) {
                 "SQL" => {
@@ -207,11 +312,20 @@ fn run(name: &str) {
                     me.set_admin(x["on"] == true);
                     continue;
                 }
+                "置く" => {
+                    place_files(root, &x["put"]);
+                    before = put_files(root, &me);
+                    want = places(root, &scene["watch"]).iter().map(|(name, path)| (name.clone(), placed(&dump(path), root))).collect();
+                    continue;
+                }
                 _ => {}
             }
             if before.is_empty() {
                 before = put_files(root, &me);
             }
+            // 見本は出来事を書かない。エラーの数の札が変わらないように、自分で書いた分は消しておく
+            me.settle();
+            drop_own_events(root);
             let mono = x["mono"].as_f64().unwrap();
             *now.lock().unwrap() = Now { at: s(&x["now"]).parse().unwrap(), mono, awake: mono };
             *says.lock().unwrap() = x["says"].as_array().cloned().unwrap_or_default();
@@ -220,9 +334,11 @@ fn run(name: &str) {
             heads.extend(x["heads"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), s(v).to_string())));
             if x.get("body").is_some() {
                 heads.push(("Content-Type".into(), "application/json".into()));
+            } else if x.get("parts").is_some() {
+                heads.push(("Content-Type".into(), "multipart/form-data; boundary=区切り".into()));
             }
-            let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), alltools_biz::pyjson::py_str(v))).collect();
-            let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(Vec::new, |b| ids.iter().fold(b.to_string(), |t, (ours, theirs)| t.replace(theirs, ours)).into_bytes()) };
+            let query = x["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), here("", &alltools_biz::pyjson::py_str(v), root))).collect();
+            let ask = Ask { method: s(&x["act"]).into(), path: s(&x["path"]).into(), query, headers: heads, body: x.get("body").map_or_else(|| x.get("parts").map_or_else(Vec::new, form), |b| ids.iter().fold(here(".json", &b.to_string(), root), |t, (ours, theirs)| t.replace(theirs, ours)).into_bytes()) };
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sink = heard.clone();
             let a = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text]))), || me.answer(&ask));
@@ -233,13 +349,17 @@ fn run(name: &str) {
             let same_ids = |v: J| -> J { if ids.is_empty() { v } else { serde_json::from_str(&ids.iter().fold(v.to_string(), |t, (ours, theirs)| t.replace(ours, theirs))).unwrap() } };
             let at = || format!("場面{n} {i} {} {} {}", ask.method, ask.path, x["query"]);
             d.same(|| at() + " 番号", &json!([x["status"], x["kind"]]), &json!([a.status, a.headers.iter().find(|(k, _)| k == "Content-Type").map(|(_, v)| v)]));
-            d.same(at, &calm(&x["told"]), &calm(&same_ids(told(&a, &me, root))));
+            d.same(at, &calm(&x["told"]), &calm(&same_ids(told(&ask, &a, &me, root))));
             let quiet = ["nippou.access_bridge.importer", "nippou.services.agg_exclude"];
             let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました"))
                 .map(|l| json!([l[0], l[1], s(&hide(s(&l[2]), &me, root)).split('\n').next()])).collect();
+            // 配布設定を読めない知らせは、読むたびに出る(読む回数は答えではない)ので、場面の終わりにまとめて比べる
+            let (again, heard): (Vec<J>, Vec<J>) = heard.into_iter().partition(went_on);
+            went[1].extend(again.iter().map(J::to_string));
+            went[0].extend(list(&x["logs"]).iter().filter(|l| went_on(l)).map(J::to_string));
             // コイルのマスタが読めないわけは、Python は2行、Rust は1行にまとめて残す
             // 思わぬエラーの1行は、Rust では記録のファイルへ直に書く(答えの番号で引ける)
-            let coil = |all: &J| -> J { list(all).iter().filter(|l| !(l[0] == "nippou.app.events" || s(&l[2]).starts_with("コイル縦横") || s(&l[2]).starts_with("コイル割り数を読めません"))).cloned().collect() };
+            let coil = |all: &J| -> J { list(all).iter().filter(|l| !(went_on(l) || l[0] == "nippou.app.events" || s(&l[2]).starts_with("コイル縦横") || s(&l[2]).starts_with("コイル割り数を読めません"))).cloned().collect() };
             d.same(|| at() + " 記録", &once(&calm(&coil(&x["logs"]))), &once(&calm(&coil(&json!(heard)))));
             d.same(|| at() + " 台本", &x["scripts"], &placed(&json!(*scripts.lock().unwrap()), root));
             for (name, tables) in x["db"].as_object().into_iter().flatten() {
@@ -255,6 +375,7 @@ fn run(name: &str) {
             d.same(|| at() + " ファイル", &x["files"], &json!(changed));
             before = after;
         }
+        d.same(|| format!("場面{n} 読めなかった知らせ"), &json!(went[0]), &json!(went[1]));
     }
     d.end(name);
 }

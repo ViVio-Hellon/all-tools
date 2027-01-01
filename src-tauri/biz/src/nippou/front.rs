@@ -121,6 +121,11 @@ impl Nippou {
     pub fn set_admin(&self, on: bool) {
         held(&self.work).admin = on;
     }
+    /// 試験のため: 裏で書いている記録を、書き終えるまで待つ
+    #[doc(hidden)]
+    pub fn settle(&self) {
+        self.diary.flush(std::time::Duration::from_secs(5));
+    }
     /// 試験のため: 起動のときと同じに、アクセス権限を読む
     #[doc(hidden)]
     pub fn read_rights(&self) {
@@ -336,7 +341,7 @@ impl Nippou {
     /// 配布設定のうち、この端末で決めていない項目だけを当てる
     fn distribute(&self) {
         log::info(LAUNCH, &distribution::describe(&self.conf.dist));
-        let done = distribution::apply_on_start(&self.conf.dist, &self.conf.user, &super::hand::iso(self.now()));
+        let done = distribution::apply_on_start(&self.conf.dist, &self.conf.user, &self.now().format("%Y-%m-%d %H:%M").to_string());
         if !done.error.is_empty() {
             log::warn(LAUNCH, &done.as_text());
         } else if !(done.applied.is_empty() && done.kept.is_empty()) {

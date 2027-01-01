@@ -64,7 +64,7 @@ fn 権限とラインと直の時間が全件同じ() {
                 "読む" => rights.load(&c, &copier, &me).json(),
                 "当てる" => rights.apply(&c, &copier, &me, &mut w).json(),
                 "ライン" => {
-                    w.set_terminal_line(&c, &text("line"), &text("sub"));
+                    let _ = w.set_terminal_line(&c, &text("line"), &text("sub"));
                     J::Null
                 }
                 "呼出" => {

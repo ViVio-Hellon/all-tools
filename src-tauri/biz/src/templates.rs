@@ -114,6 +114,17 @@ impl Pages {
                 Ok(if found.is_undefined() { args.get(1).cloned().unwrap_or_else(|| Value::from(())) } else { found })
             }
             ("as_dict", ValueKind::Map) => Ok(v.clone()),
+            // 3桁ごとの区切り
+            ("format", ValueKind::String) if v.as_str() == Some("{:,}") => {
+                let digits = args.first().map_or_else(String::new, ToString::to_string);
+                Ok(digits.char_indices().fold(String::new(), |mut out, (i, c)| {
+                    if i > 0 && (digits.len() - i) % 3 == 0 && !out.ends_with('-') {
+                        out.push(',');
+                    }
+                    out.push(c);
+                    out
+                }).into())
+            }
             ("items", ValueKind::Map) => v.try_iter()?.map(|k| v.get_item(&k).map(|x| vec![k, x])).collect::<Result<Vec<_>, _>>().map(Value::from),
             _ => Err(Error::from(ErrorKind::UnknownMethod)),
         });

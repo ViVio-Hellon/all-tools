@@ -23,7 +23,7 @@ fn 待機画面から_開くまでと_断り方() {
     let heard = said.clone();
     let nippou = Nippou::new(Setup {
         dir: bundle.join("tools/nippou"), bundle, token: "合言葉".into(), view: "browser".into(), demo: false, alltools_local: place.0.join("all"), alltools_settings: place.0.join("all/設定.json"),
-        default_shared: "無い所".into(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(move |s| if matches!(s, Said::Quit) { *heard.lock().unwrap() += 1 }),
+        default_shared: "無い所".into(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(move |s| if matches!(s, Said::Quit) { *heard.lock().unwrap() += 1 }),
     });
     let ask = |method: &str, path: &str, token: bool, body: J| {
         let mut heads = vec![("Host".to_string(), "127.0.0.1:8000".to_string()), ("Content-Type".into(), "application/json".into()), ("X-Tab".into(), "たぶ".into())];

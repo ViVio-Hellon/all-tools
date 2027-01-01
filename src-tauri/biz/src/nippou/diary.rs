@@ -117,7 +117,7 @@ impl Diary {
         held(&self.events).take();
         let after = self.path();
         if before != after {
-            let told = format!("ログの書き先を移しました: {before} → {after}");
+            let told = format!("ログの書き先を移しました: {} → {after}", if before.is_empty() { "None" } else { &before });
             log::info("nippou.logging", &told);
             self.note(&told, json!({"label": "ログの出力パスを変えた"}), &Record::new());
         }

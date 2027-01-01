@@ -268,6 +268,13 @@ pub struct StopKinds {
     vc_labels: Vec<String>,
 }
 
+impl StopKinds {
+    /// 画面に出す、どの停止を段取り・VC交換と見たか
+    pub fn json(&self) -> J {
+        json!({"setup_labels": self.setup_labels, "vc_labels": self.vc_labels})
+    }
+}
+
 /// 停止内訳(記号・名前)から選ぶ
 pub fn stop_kinds<'a>(reasons: impl IntoIterator<Item = (&'a str, &'a str)>) -> StopKinds {
     let mut out = StopKinds::default();

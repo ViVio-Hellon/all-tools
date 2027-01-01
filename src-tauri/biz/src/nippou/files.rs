@@ -13,6 +13,7 @@ use crate::access_bridge::is_sqlite;
 use crate::connection::{connect_readonly, file_state};
 use crate::log;
 use crate::pyos;
+use crate::pypath::parent_text;
 use crate::source_db::{names, Copier};
 
 const NAME: &str = "nippou.presenters.settings";
@@ -32,6 +33,7 @@ pub struct FileView {
     pub size: u64,
     pub readable: bool,
     pub copied_to: String,
+    pub copied_at: String,
     pub tables: Vec<String>,
     pub error: String,
     pub writable: bool,
@@ -47,6 +49,13 @@ impl FileView {
     }
     pub fn is_write_target(&self) -> bool {
         self.key() == WRITE_TARGET
+    }
+    /// 画面に出す形
+    pub fn json(&self) -> J {
+        let about = |name: &str| text(&self.about, name);
+        json!({"key": self.key(), "label": about("label"), "path": self.shown(), "name": pyos::file_name(&self.path), "kind": self.kind, "exists": self.exists, "size": self.size, "readable": self.readable, "copied_to": self.copied_to,
+            "copied_at": self.copied_at, "tables": self.tables, "error": self.error, "is_write_target": self.is_write_target(), "writable": self.writable, "source_key": about("source_key"), "source_label": about("source_label"),
+            "directory": parent_text(&self.shown()), "uses": self.about["uses"], "recheck": self.recheck, "unreadable": self.unreadable, "checked_at": self.checked_at})
     }
     pub fn shown(&self) -> String {
         self.path.display().to_string()
@@ -116,7 +125,7 @@ fn view(conf: &Conf, copier: &Copier, about: &J, now: NaiveDateTime) -> FileView
     } else {
         let probe = copier.probe(&v.path);
         v.readable = probe.ok();
-        (v.copied_to, v.tables, v.error) = (probe.copied_to, probe.tables, probe.error);
+        (v.copied_to, v.copied_at, v.tables, v.error) = (probe.copied_to, probe.copied_at, probe.tables, probe.error);
     }
     v
 }
