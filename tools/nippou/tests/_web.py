@@ -52,6 +52,18 @@ def close_log_files_under(folder: Path) -> None:
                 handler.close()
 
 
+def drop_event_handlers() -> None:
+    """前の試験が付けた、出来事の記録の口を外す。
+
+    `nippou` は1件ごとに読み直すので、前の回の口(`event_log.EventHandler`)はロガーに残る。
+    残っていると、この試験の警告を**前の回の裏のスレッドが、この試験の一時フォルダへ書く**。
+    `tearDown` が待てるのはいまの回だけなので、消している最中に書かれて落ちることがあった。
+    """
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if type(h).__name__ == "EventHandler"]:
+        root.removeHandler(handler)
+
+
 @unittest.skipUnless(HAS_FLASK, SKIP_REASON)
 class WebTestCase(unittest.TestCase):
     """Flask のテストクライアントを1件ごとに作り直す。"""
@@ -98,6 +110,7 @@ class WebTestCase(unittest.TestCase):
 
         # `config.SETTINGS` は import 時に作られるので、環境変数を入れて
         # から読み込み直す
+        drop_event_handlers()
         for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
             del sys.modules[name]
 

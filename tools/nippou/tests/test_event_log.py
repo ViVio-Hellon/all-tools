@@ -481,6 +481,16 @@ class LoggingSetupTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_FLASK, SKIP_REASON)
+class LeftoverTests(WebTestCase):
+    def test_前の試験の口は残らない(self) -> None:
+        """残ると、前の回の裏のスレッドが、この試験の一時フォルダへ書く(消している最中に書かれて落ちた)。"""
+        from nippou.services import event_log
+        event_log.install()
+        self.assertIn(event_log._handler, logging.getLogger().handlers)
+        self.setUp()                                     # 次の試験が始まった
+        self.assertNotIn(event_log._handler, logging.getLogger().handlers)
+
+
 class WebTests(WebTestCase):
     """拾う口(`app/event_capture.py`)とログの面(`app/routes/logs.py`)。"""
 
