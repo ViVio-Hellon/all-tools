@@ -208,7 +208,7 @@ type Copies = HashMap<PathBuf, (Stamp, PathBuf)>;
 static COPIES: LazyLock<Mutex<(Option<PathBuf>, Copies)>> = LazyLock::new(Mutex::default);
 
 fn try_copy(full: &Path) -> Result<Connection, String> {
-    let copy = copy_of(full).map_err(|e| pyos::error_text(&e, full))?;
+    let copy = copy_of(full).map_err(|e| pyos::open_text(&e, full))?;
     open_with(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY, true).map_err(|e| error_text(&e))
 }
 
@@ -590,7 +590,7 @@ impl Backups {
         let target = match take() {
             Ok(t) => t,
             Err(e) => {
-                log::warn(NAME, &format!("控えを取れませんでした: {}", pyos::error_text(&e, path)));
+                log::warn(NAME, &format!("控えを取れませんでした: {}", pyos::open_text(&e, path)));
                 return None;
             }
         };

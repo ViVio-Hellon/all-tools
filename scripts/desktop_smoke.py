@@ -40,6 +40,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
 TABS = {"nippou": "日報", "kanban": "看板", "calendar": "カレンダー", "inspection": "点検表"}
+#: まだ Python で動くツール(ほかは exe の中だけで動く。docs/Rust移行台帳.md)
+BY_PYTHON = ["nippou"]
 
 
 def process_pairs() -> list[tuple[int, int]]:
@@ -298,10 +300,11 @@ def main() -> int:
     if app.poll() is None:
         # ---- 3: 待ち受けが無い ----
         tree = {app.pid, *children(app.pid, before=before)}
-        # py ランチャ経由だと py.exe と python.exe の2つずつ見える。少なくとも5つ
-        pythons = [pid for pid in tree if "bridge.py" in command_line(pid)]
-        result(len(pythons) >= len(TABS) + 1,
-               f"入口と4つのツールの Python が動いています({len(pythons)} 個)")
+        # Python で動くのは入口と、まだ exe の中に移していないツールだけ(py ランチャ経由だと1つが2つに見える)
+        lines = [line for line in map(command_line, tree) if "bridge.py" in line]
+        running = [tool for tool in TABS if any(re.search(rf"[\\/]{tool}[\\/]", line) for line in lines)]
+        result(len(lines) >= len(BY_PYTHON) + 1 and running == BY_PYTHON,
+               f"Python で動くのは入口と {BY_PYTHON}(実際: {running}、{len(lines)} 個)")
         ports = listening_ports(tree)
         result(not ports, f"待ち受けはありません(調べたプロセス {len(tree)} 個)" if not ports
                else f"待ち受けているプロセスがあります: {ports}")

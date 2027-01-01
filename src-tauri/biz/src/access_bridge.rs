@@ -294,7 +294,7 @@ impl Runner<'_> {
             Ok(f) => f,
             Err(e) => {
                 log::error(NAME, "一時スクリプトファイルの作成に失敗しました");
-                return ScriptResult::failed(format!("一時ファイルの作成に失敗しました: {}", pyos::strerror(&e)));
+                return ScriptResult::failed(format!("一時ファイルの作成に失敗しました: {}", pyos::open_strerror(&e)));
             }
         };
         let done = match (self.execute)(&file.0, self.timeout) {
@@ -406,7 +406,7 @@ pub fn import_table(copier: &Copier, runner: &Runner, path: &Path, table: &str, 
     }
     let csv = Scratch::new("nippou_import_", ".csv", "").map_err(|e| {
         log::error(IMPORTER, &format!("一時CSVファイルの作成に失敗しました table={table}"));
-        AccessError::unknown(pyos::strerror(&e))
+        AccessError::unknown(pyos::open_strerror(&e))
     })?;
     let done = runner.run(&build_import_script(&path.to_string_lossy(), table, &csv.0.to_string_lossy(), filter));
     if !done.success {
@@ -418,7 +418,7 @@ pub fn import_table(copier: &Copier, runner: &Runner, path: &Path, table: &str, 
     let read = || std::fs::read(&csv.0).and_then(|b| String::from_utf8(b).map_err(std::io::Error::other));
     let text = read().map_err(|e| {
         log::error(IMPORTER, &format!("CSVファイルの読み込みに失敗しました table={table}"));
-        AccessError::unknown(pyos::error_text(&e, &csv.0))
+        AccessError::unknown(pyos::open_text(&e, &csv.0))
     })?;
     let rows = dict_rows(text.strip_prefix('\u{feff}').unwrap_or(&text));
     log::info(IMPORTER, &format!("import ok table={table} rows={}", rows.len()));

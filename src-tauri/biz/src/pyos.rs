@@ -57,6 +57,64 @@ pub fn error_text(e: &io::Error, path: &Path) -> String {
     format!("[{label} {code}] {}: '{}'", strerror(e), if cfg!(windows) { path.replace('\\', "\\\\") } else { path })
 }
 
+/// C の `errno`(Python の `open()` の失敗は、Windows でもこの番号と英語の文になる)
+pub fn errno(e: &io::Error) -> i32 {
+    let code = e.raw_os_error().unwrap_or(0);
+    if !cfg!(windows) {
+        return code;
+    }
+    match code {
+        2 | 3 | 15 | 53 | 67 | 161 | 206 => 2,
+        4 => 24,
+        5 | 16 | 19..=36 | 65 | 82 | 83 | 108 | 132 | 158 | 167 => 13,
+        6 | 114 | 130 => 9,
+        8 | 9 | 14 => 12,
+        17 => 18,
+        80 | 183 => 17,
+        112 => 28,
+        145 => 41,
+        _ => 22,
+    }
+}
+
+/// `open()` の失敗の `exc.strerror`
+pub fn open_strerror(e: &io::Error) -> String {
+    if !cfg!(windows) || e.raw_os_error().is_none() {
+        return strerror(e);
+    }
+    match errno(e) {
+        2 => "No such file or directory",
+        9 => "Bad file descriptor",
+        12 => "Not enough space",
+        13 => "Permission denied",
+        17 => "File exists",
+        18 => "Improper link",
+        24 => "Too many open files",
+        28 => "No space left on device",
+        41 => "Directory not empty",
+        _ => "Invalid argument",
+    }.into()
+}
+
+/// `open()` の失敗の `str(exc)`。Windows でも `[Errno 13] Permission denied: '道'` の形(名前の付け替え・フォルダ作りは `error_text`)
+pub fn open_text(e: &io::Error, path: &Path) -> String {
+    if !cfg!(windows) || e.raw_os_error().is_none() {
+        return error_text(e, path);
+    }
+    format!("[Errno {}] {}: '{}'", errno(e), open_strerror(e), path.display().to_string().replace('\\', "\\\\"))
+}
+
+/// Python の `os.makedirs(exist_ok=True)`。途中がファイルのときの断りも同じ(`create_dir_all` は親を作ろうとして別の断りになる)
+pub fn makedirs(dir: &Path) -> io::Result<()> {
+    if let Some(up) = dir.parent().filter(|up| !up.as_os_str().is_empty() && !up.exists()) {
+        match makedirs(up) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    std::fs::create_dir(dir).or_else(|e| if dir.is_dir() { Ok(()) } else { Err(e) })
+}
+
 /// フォルダを、親ごと作る(Python の `mkdir(parents=True, exist_ok=True)`)。断りには、**止まった所のフォルダ**が出る
 pub fn make_dirs(dir: &Path) -> Result<(), String> {
     let made = match std::fs::create_dir(dir) {
@@ -137,4 +195,31 @@ pub fn unique() -> String {
     static N: AtomicU64 = AtomicU64::new(1);
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{}.{nanos:x}.{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn 開けないときの文はpythonと同じ() {
+        let at = Path::new("C:\\置き場\\x.json");
+        let say = |code| open_text(&io::Error::from_raw_os_error(code), at);
+        assert_eq!(say(5), "[Errno 13] Permission denied: 'C:\\\\置き場\\\\x.json'");
+        assert_eq!(say(32), say(5), "ほかが開いている");
+        assert_eq!(say(3), "[Errno 2] No such file or directory: 'C:\\\\置き場\\\\x.json'");
+        assert!(error_text(&io::Error::from_raw_os_error(5), at).starts_with("[WinError 5] "), "名前の付け替えなどは Windows の番号のまま");
+    }
+
+    #[test]
+    fn 途中がファイルなら_makedirs_はその下を作れない断りになる() {
+        let dir = std::env::temp_dir().join(format!("alltools_makedirs_{}", std::process::id()));
+        makedirs(&dir.join("あ").join("い")).unwrap();
+        makedirs(&dir.join("あ").join("い")).unwrap();
+        std::fs::write(dir.join("紙"), "").unwrap();
+        let code = makedirs(&dir.join("紙").join("中")).unwrap_err().raw_os_error();
+        assert_eq!(code, Some(if cfg!(windows) { 3 } else { 20 }));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

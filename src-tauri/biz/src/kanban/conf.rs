@@ -104,7 +104,7 @@ fn read_raw(path: &Path) -> Done<Option<Values>> {
             Err(e) => {
                 tries -= 1;
                 if tries == 0 {
-                    return Err(Trouble::Unreadable(format!("この端末の設定ファイルを読めませんでした(ほかの処理が開いている・権限が無い、など): {}: {}", path.display(), error_text(&e, path))));
+                    return Err(Trouble::Unreadable(format!("この端末の設定ファイルを読めませんでした(ほかの処理が開いている・権限が無い、など): {}: {}", path.display(), pyos::open_text(&e, path))));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }

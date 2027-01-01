@@ -103,7 +103,7 @@ pub fn save_upload(name: &str, content: &[u8], folder: &Path, expected: Option<i
     pyos::make_dirs(folder)?;
     std::fs::write(&target, content).map_err(|e| {
         drop_it();
-        format!("ファイルを受け取れませんでした({})", pyos::error_text(&e, &target))
+        format!("ファイルを受け取れませんでした({})", pyos::open_text(&e, &target))
     })?;
     let size = content.len() as i64;
     if let Some(expected) = expected.filter(|n| *n != size) {
@@ -124,7 +124,7 @@ pub fn sniff(path: &Path) -> Result<Kind, String> {
         let f = std::fs::File::open(path)?;
         let size = f.metadata()?.len() as usize;
         f.take(32).read_to_end(&mut head).map(|_| size)
-    })().map_err(|e| format!("{name} を開けませんでした({})。", pyos::error_text(&e, path)))?;
+    })().map_err(|e| format!("{name} を開けませんでした({})。", pyos::open_text(&e, path)))?;
     if head.starts_with(b"\0\x01\0\0") && (head[4..].starts_with(b"Standard Jet DB") || head[4..].starts_with(b"Standard ACE DB")) {
         return Ok(Kind::Access);
     }
@@ -153,7 +153,7 @@ fn read_source(path: &Path) -> Result<Sources, String> {
         return Ok(tables.clone());
     }
     let tables = match sniff(path)? {
-        Kind::Access => read_access(path).map_err(|e| format!("Access を読めませんでした: {}", if let Broken::Os(e) = &e { pyos::error_text(e, path) } else { e.to_string() }))?,
+        Kind::Access => read_access(path).map_err(|e| format!("Access を読めませんでした: {}", if let Broken::Os(e) = &e { pyos::open_text(e, path) } else { e.to_string() }))?,
         Kind::Sqlite => read_sqlite(path)?,
     };
     let tables = Arc::new(tables);
@@ -728,7 +728,7 @@ fn take_backup(dest: &Path, folder: &Path) -> Result<PathBuf, String> {
     let head = format!("{stem}_中身を入れ替える前_");
     let target = folder.join(format!("{head}{}{ext}", Local::now().format("%Y%m%d_%H%M%S")));
     pyos::make_dirs(folder)?;
-    std::fs::File::open(dest).and_then(|mut from| std::io::copy(&mut from, &mut std::fs::File::create(&target)?)).map_err(|e| pyos::error_text(&e, dest))?;
+    std::fs::File::open(dest).and_then(|mut from| std::io::copy(&mut from, &mut std::fs::File::create(&target)?)).map_err(|e| pyos::open_text(&e, dest))?;
     let mut old: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| file_name(p).strip_prefix(&head).is_some_and(|rest| rest.ends_with(&ext))).collect();
     old.sort();

@@ -51,7 +51,7 @@ fn put(base: &Path, mut day: DaySummary) -> Done<J> {
 fn write(path: &Path, body: &[u8]) -> Done<()> {
     let folder = path.parent().unwrap_or(path);
     pyos::make_dirs(folder)?;
-    std::fs::write(path, body).map_err(|e| pyos::error_text(&e, path))
+    std::fs::write(path, body).map_err(|e| pyos::open_text(&e, path))
 }
 
 /// 置いてある説明が同じか(BOM は有っても無くてもよい)

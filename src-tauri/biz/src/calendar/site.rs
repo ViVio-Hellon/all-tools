@@ -63,7 +63,7 @@ fn read_json(path: &Path, what: &str) -> Result<Option<J>, String> {
     };
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound && confirmed_absent(path) => Ok(None),
-        Err(e) => fail("を読めませんでした", error_text(&e, path)),
+        Err(e) => fail("を読めませんでした", crate::pyos::open_text(&e, path)),
         Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).map(Some).or_else(|e| fail("の中身が読めない形でした", e.to_string())),
     }
 }

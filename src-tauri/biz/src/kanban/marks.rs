@@ -52,7 +52,7 @@ impl Mark {
         let raw = match pyos::read_text(&path) {
             Ok(text) => serde_json::from_str::<J>(&text).map_err(|e| e.to_string()),
             Err(e) if pyos::is_missing(&e) => return None,
-            Err(e) => Err(pyos::error_text(&e, &path)),
+            Err(e) => Err(pyos::open_text(&e, &path)),
         };
         // 無くてはならない欄(Python の側と同じ)
         let whole = |v: &J| ["app_id", "mode", "pid", "port", "url", "started_at"].iter().all(|k| v.get(*k).is_some());

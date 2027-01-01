@@ -9,7 +9,7 @@ use serde_json::{Map, Value as J};
 use crate::calendar_source_db::{find, Source};
 use crate::log;
 use crate::pynum::strip;
-use crate::pyos::{abspath, error_text, read_text};
+use crate::pyos::{abspath, read_text};
 
 const NAME: &str = "settings";
 const READ_TRIES: u32 = 3;
@@ -25,7 +25,7 @@ pub fn load(path: &Path) -> Result<Values, String> {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Values::new()),
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => String::new(),
-            Err(e) if attempt >= READ_TRIES => return Err(format!("設定ファイル({})を読めませんでした: {}", path.display(), error_text(&e, path))),
+            Err(e) if attempt >= READ_TRIES => return Err(format!("設定ファイル({})を読めませんでした: {}", path.display(), crate::pyos::open_text(&e, path))),
             Err(_) => {
                 std::thread::sleep(READ_WAIT);
                 continue;

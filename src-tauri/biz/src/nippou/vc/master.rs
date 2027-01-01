@@ -196,7 +196,7 @@ fn save(places: &[PathBuf], snap: &Snapshot) {
         std::fs::rename(&tmp, target)
     };
     if let Err(e) = put() {
-        log::warn(NAME, &format!("VC計算マスタの控えを書けませんでした: {}", pyos::error_text(&e, target)));
+        log::warn(NAME, &format!("VC計算マスタの控えを書けませんでした: {}", pyos::open_text(&e, target)));
     }
 }
 

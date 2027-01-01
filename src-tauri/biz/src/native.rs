@@ -94,7 +94,7 @@ pub mod kit {
         }
         let probe = local.join("runtime").join(".write-test");
         std::fs::write(&probe, "ok").and_then(|_| std::fs::remove_file(&probe)).map_err(|e| Failure {
-            message: format!("作業用フォルダに書き込めません: {}", local.display()), hint: error_text(&e, &probe), ..Failure::default()
+            message: format!("作業用フォルダに書き込めません: {}", local.display()), hint: crate::pyos::open_text(&e, &probe), ..Failure::default()
         })
     }
 

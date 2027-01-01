@@ -193,7 +193,7 @@ fn read_once(path: &Path) -> Result<Option<Map<String, J>>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return if confirmed_missing(path) { Ok(None) } else { Err(format!("{} に届きません", path.display())) };
         }
-        Err(e) => return Err(error_text(&e, path)),
+        Err(e) => return Err(crate::pyos::open_text(&e, path)),
     };
     match loads(without_bom(decode(&bytes)?))? {
         J::Object(o) => Ok(Some(o)),
@@ -286,7 +286,7 @@ impl Desk {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return if confirmed_missing(&path) { Ok(String::new()) } else { Err(format!("大設定の設定ファイルに届きません: {shown}")) };
             }
-            Err(e) => return Err(format!("大設定の設定ファイルを読めません: {shown}: {}", error_text(&e, &path))),
+            Err(e) => return Err(format!("大設定の設定ファイルを読めません: {shown}: {}", crate::pyos::open_text(&e, &path))),
         };
         match decode(&bytes).and_then(|t| loads(without_bom(t))) {
             Ok(J::Object(o)) => Ok(strip(&o.get("shared_db_dir").map_or_else(String::new, text_or_empty)).into()),
@@ -361,7 +361,7 @@ impl Desk {
     pub fn write_json(&self, path: &Path, data: &J, warn: bool) -> bool {
         let temp = with_suffix(path, &format!(".{}.tmp", self.setup.pid));
         let wrote = make_dirs(path.parent().unwrap_or(path))
-            .and_then(|_| std::fs::write(&temp, pyos::os_text(&dumps_indent(data, 2))).map_err(|e| error_text(&e, &temp)))
+            .and_then(|_| std::fs::write(&temp, pyos::os_text(&dumps_indent(data, 2))).map_err(|e| crate::pyos::open_text(&e, &temp)))
             .and_then(|_| std::fs::rename(&temp, path).map_err(|e| format!("{} -> '{}'", error_text(&e, &temp), path.display())));
         let Err(why) = wrote else { return true };
         let _ = std::fs::remove_file(&temp);
@@ -398,7 +398,7 @@ impl Desk {
         let Some(base) = self.keep_dir() else { return vec![] };
         let mut notes = vec![];
         for path in json_files(&base, "keep-") {
-            let data = match std::fs::read(&path).map_err(|e| error_text(&e, &path)).and_then(|b| loads(decode(&b)?)) {
+            let data = match std::fs::read(&path).map_err(|e| crate::pyos::open_text(&e, &path)).and_then(|b| loads(decode(&b)?)) {
                 Ok(J::Object(o)) => o,
                 bad => {
                     let why = bad.err().unwrap_or_else(|| "形が違います".into());

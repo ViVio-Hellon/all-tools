@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use crate::pyos::error_text;
 
 const TREE: [(&str, &str, &[&str]); 7] = [
     ("梱包", "日常点検", &["フォークリフト始業点検.xlsx", "ラッピングマシン点検.xlsm", "台車点検.xlsx", "コンベア日常点検.xlsx", "結束機点検.xlsm"]),
@@ -21,7 +20,7 @@ pub fn ensure(base: &Path) -> Result<String, String> {
         let folder = root.join(cat).join(sub);
         let path = folder.join(name);
         let made = std::fs::create_dir_all(&folder).and_then(|_| if path.exists() { Ok(()) } else { std::fs::write(&path, "") });
-        made.map_err(|e| error_text(&e, &path))
+        made.map_err(|e| crate::pyos::open_text(&e, &path))
     };
     for (cat, sub, names) in TREE {
         for name in names {

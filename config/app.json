@@ -1,7 +1,7 @@
 {
   "app_id": "nlm.all-tools",
   "display_name": "日報複合ツール",
-  "version": "1.29.0",
+  "version": "1.29.1",
 
   "local_dir_name": "AllTools",
   "shared_db_default": "\\\\nlmfangyshrd\\各課共有\\0130_日軽稲沢\\梱包課\\AIM\\【■】_参照用ファイル",

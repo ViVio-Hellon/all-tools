@@ -133,7 +133,7 @@ impl Book {
                     } else {
                         dumps(entry) + "\n"
                     };
-                    add(&path, &line).map_err(|e| pyos::error_text(&e, &path))
+                    add(&path, &line).map_err(|e| pyos::open_text(&e, &path))
                 };
                 if let Err(why) = write() {
                     log::warn(NAME, &format!("GW計算の記録を書けませんでした({key}): {why}"));

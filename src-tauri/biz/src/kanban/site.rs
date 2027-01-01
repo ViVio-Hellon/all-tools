@@ -73,7 +73,7 @@ fn there(path: &Path, folder: bool, strict: bool) -> Result<bool, String> {
     }
 }
 fn load(path: &Path, what: &str, strict: bool) -> Result<J, String> {
-    let read = std::fs::read_to_string(path).map_err(|e| error_text(&e, path)).and_then(|t| conf::parse(&t));
+    let read = std::fs::read_to_string(path).map_err(|e| crate::pyos::open_text(&e, path)).and_then(|t| conf::parse(&t));
     match read {
         Err(why) if strict => Err(format!("{what}を読めませんでした: {}({why})", path.display())),
         Err(why) => {

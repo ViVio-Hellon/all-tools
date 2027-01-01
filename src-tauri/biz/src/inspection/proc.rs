@@ -79,7 +79,7 @@ impl Registry {
             }
             match std::fs::read_to_string(&self.path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound && confirmed_missing(&self.path) => return Ok(Vec::new()),
-                Err(e) => last = error_text(&e, &self.path),
+                Err(e) => last = crate::pyos::open_text(&e, &self.path),
                 Ok(text) => match serde_json::from_str(&text) {
                     Ok(J::Array(list)) => return Ok(list),
                     Ok(_) => return self.set_aside("中身の形が違います"),

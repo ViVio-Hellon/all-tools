@@ -135,7 +135,7 @@ pub fn load(path: &Path) -> Conf {
             conf.load_error = format!("設定ファイルがありません: {}", path.display());
             return conf;
         }
-        Err(e) => Err(crate::pyos::error_text(&e, path)),
+        Err(e) => Err(crate::pyos::open_text(&e, path)),
         Ok(t) => match serde_json::from_str::<J>(t.trim_start_matches('\u{feff}')) {
             Ok(J::Object(o)) => Ok(o),
             Ok(_) => Err("トップレベルがオブジェクトではありません".into()),

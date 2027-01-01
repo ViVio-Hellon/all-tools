@@ -419,6 +419,11 @@ class NippouTests(_exe.ExeCase):
             def top():
                 return even(self.page("/"))
 
+            def shift_key(path):
+                answer = self.get(path)
+                answer[3]["anchor_standing"].update(minutes_left=0, minutes_over=0)           # 2回のあいだに、時計が進む
+                return answer
+
             def post(what, body):
                 path, _, status, found = self.get(f"/api/entry/{what}", body)
                 text = re.sub(r"\d{1,2}:\d{2}(:\d{2})?", "<時刻>", json.dumps(found, ensure_ascii=False, sort_keys=True))
@@ -433,7 +438,7 @@ class NippouTests(_exe.ExeCase):
             for n, cells in enumerate(full["rows"].values()):
                 (a, b), (c, d) = ((f"{(start + int(x[:2])) % 24:02}", x[2:]) for x in times[n:n + 2])
                 cells.update(KZ=a, KH=b, SZ=c, SH=d)
-            out += [post("newpage", {**full, "confirm": True}), self.get("/api/shift/key?shift=1%E7%9B%B4&page=2"), top()]
+            out += [post("newpage", {**full, "confirm": True}), shift_key("/api/shift/key?shift=1%E7%9B%B4&page=2"), top()]
             key = {k: out[1][2][k] for k in ("report_date", "line", "shift")}
             out += [post("save", sheet([20, 21], opened={**key, "page": 1})), post("save", sheet([20, 21], opened={**key, "page": 2})), post("verify", {}), post("verify", sheet([20], opened={**key, "page": 2}))]
             self.assertTrue(self.raw("/api/settings/admin", {"enable": True, "password": desk_data.KEY})["admin"])

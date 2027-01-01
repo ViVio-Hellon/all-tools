@@ -96,7 +96,7 @@ impl Settings {
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && confirmed_missing(&self.path) => return Ok(Values::new()),
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(at(format!("中身が壊れています: {e}"))),
-                Err(e) => last = error_text(&e, &self.path),
+                Err(e) => last = crate::pyos::open_text(&e, &self.path),
             }
         }
         Err(at(last))

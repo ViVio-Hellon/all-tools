@@ -11,7 +11,7 @@ use crate::admin_password;
 use crate::distribution_items::ITEMS;
 use crate::log;
 use crate::pyjson::{py_eq, py_repr, py_str};
-use crate::pyos::{error_text, file_name};
+use crate::pyos::file_name;
 use crate::user_settings::{is_set, terminal_value, Settings, Values};
 
 const NAME: &str = "nippou.distribution";
@@ -81,7 +81,7 @@ fn read_json(path: &Path) -> Found<Values> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(fail(error_text(&e, path))),
+        Err(e) => return Err(fail(crate::pyos::open_text(&e, path))),
     };
     match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
         Ok(J::Object(o)) => Ok(Some(o)),
@@ -376,5 +376,5 @@ fn copy_sounds(at: &Places, bundle: &Bundle) -> bool {
         }
         Ok(())
     };
-    go().inspect_err(|e| log::warn(NAME, &format!("音声ファイルを端末へ写せませんでした: {}", error_text(e, dest)))).is_ok()
+    go().inspect_err(|e| log::warn(NAME, &format!("音声ファイルを端末へ写せませんでした: {}", crate::pyos::open_text(e, dest)))).is_ok()
 }

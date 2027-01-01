@@ -55,7 +55,7 @@ pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo:
         "inspection" => |s| Inspection::new(s),
         _ => return,
     };
-    let (root, id, dir, view) = (root.to_path_buf(), tool.id.clone(), tool.dir.clone(), view.to_string());
+    let (root, id, dir, view) = (root.to_path_buf(), tool.id.clone(), tool.dir.components().collect::<PathBuf>(), view.to_string());
     let maker: Maker = Box::new(move |tell, token| {
         let (alltools_local, alltools_settings) = settings(&root);
         if python_chosen(&root, &alltools_settings, &id) {

@@ -263,7 +263,7 @@ fn csv_rows(lines: &[&str]) -> Vec<Vec<String>> {
 
 /// 班員名簿の CSV。見出しがあれば名前で、無ければ並びで読む
 pub fn import_members_csv(conn: &Connection, path: &Path) -> Result<usize, Fail> {
-    let raw = std::fs::read(path).map_err(|e| Fail::Bad(pyos::error_text(&e, path)))?;
+    let raw = std::fs::read(path).map_err(|e| Fail::Bad(pyos::open_text(&e, path)))?;
     let text = match std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)) {
         Ok(t) => t.to_string(),
         Err(_) => cp932(&raw).ok_or_else(|| Fail::Bad(format!("文字コードを判別できませんでした: {}", path.display())))?,

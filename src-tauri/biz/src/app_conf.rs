@@ -8,7 +8,6 @@ use serde_json::{Map, Value as J};
 
 use crate::pyjson::py_str;
 use crate::pyjson_read::{decode, loads};
-use crate::pyos::error_text;
 
 pub struct AppConf {
     path: PathBuf,
@@ -31,7 +30,7 @@ fn merge(base: &Map<String, J>, over: &Map<String, J>) -> Map<String, J> {
 }
 
 fn read(path: &Path) -> Result<Map<String, J>, String> {
-    let bytes = std::fs::read(path).map_err(|e| error_text(&e, path))?;
+    let bytes = std::fs::read(path).map_err(|e| crate::pyos::open_text(&e, path))?;
     match loads(decode(&bytes)?)? {
         J::Object(o) => Ok(o),
         _ => Err("トップレベルがオブジェクトではありません".into()),

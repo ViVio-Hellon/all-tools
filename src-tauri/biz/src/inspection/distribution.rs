@@ -135,12 +135,12 @@ impl Distribution {
                 if confirmed_missing(path) {
                     return Ok(None);
                 }
-                let why = error_text(&e, path);
+                let why = crate::pyos::open_text(&e, path);
                 self.out.warn(NAME, format!("配布設定のフォルダに届きません(読み込みません): {why}"));
                 Err(format!("{}: 届きません({why})", path.display()))
             }
             Err(e) => {
-                let why = error_text(&e, path);
+                let why = crate::pyos::open_text(&e, path);
                 warn(&why);
                 Err(format!("{}: {why}", path.display()))
             }

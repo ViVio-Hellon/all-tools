@@ -168,7 +168,7 @@ impl Copier {
 
     fn fetch(&self, src: &Path, part: &Path, target: &Path, name: &str) -> Source<()> {
         for attempt in 1..=COPY_RETRY {
-            do_copy(src, part).map_err(|e| format!("{name} を手元に写せません: {}", pyos::error_text(&e, src)))?;
+            do_copy(src, part).map_err(|e| format!("{name} を手元に写せません: {}", pyos::open_text(&e, src)))?;
             if is_intact(part) {
                 if attempt > 1 {
                     log::info(NAME, &format!("{name} は {attempt}回目の写しで揃いました"));

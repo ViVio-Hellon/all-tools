@@ -896,7 +896,7 @@ fn folder_is_writable(path: &str) -> Page<()> {
         return say(400, "bad_path", format!("フォルダが見つかりません: {path}"), "path");
     }
     let probe = folder.join(format!(".kanban_write_test_{}", std::process::id()));
-    std::fs::write(&probe, "").and_then(|()| std::fs::remove_file(&probe)).or_else(|e| say(400, "bad_path", format!("そのフォルダに書けません: {path}({})", error_text(&e, &probe)), "path"))
+    std::fs::write(&probe, "").and_then(|()| std::fs::remove_file(&probe)).or_else(|e| say(400, "bad_path", format!("そのフォルダに書けません: {path}({})", crate::pyos::open_text(&e, &probe)), "path"))
 }
 
 /// 送っていない操作1件

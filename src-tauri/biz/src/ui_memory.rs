@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value as J};
 use crate::http::Ask;
 use crate::log;
 use crate::pyjson::{dumps, dumps_indent};
-use crate::pyos::{self, error_text};
+use crate::pyos;
 
 const NAME: &str = "ui_memory";
 pub const PATH: &str = "/api/ui-memory";
@@ -90,7 +90,7 @@ impl Memory {
     pub fn values(&self) -> Values {
         let _one = self.one.lock().unwrap_or_else(|e| e.into_inner());
         self.load().unwrap_or_else(|e| {
-            log::warn(NAME, &format!("画面の覚えを読めませんでした: {}", error_text(&e, &self.path)));
+            log::warn(NAME, &format!("画面の覚えを読めませんでした: {}", crate::pyos::open_text(&e, &self.path)));
             Values::new()
         })
     }

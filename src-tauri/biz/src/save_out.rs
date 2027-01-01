@@ -90,7 +90,7 @@ pub fn reason(folder: &Path, e: &io::Error) -> String {
     if e.raw_os_error().is_some_and(|c| full.contains(&c)) {
         return format!("空き容量が足りません: {place}");
     }
-    format!("このフォルダーに書けませんでした: {place}({})", strerror(e))
+    format!("このフォルダーに書けませんでした: {place}({})", crate::pyos::open_strerror(e))
 }
 
 /// この起動で書いたフォルダー(「開く」を許す所)

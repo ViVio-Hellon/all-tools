@@ -197,7 +197,7 @@ fn files(place: &Place, since: NaiveDate, until: NaiveDate, pc: &str) -> Vec<Fou
 fn read(path: &Path) -> Result<Vec<J>, String> {
     match read_text(path) {
         Ok(t) => Ok(t.split('\n').map(strip).filter(|l| !l.is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect()),
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(pyos::error_text(&e, path)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(pyos::open_text(&e, path)),
         Err(_) => Ok(Vec::new()),
     }
 }

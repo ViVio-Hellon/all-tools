@@ -96,6 +96,10 @@ fn tool_dir(base: &Path) -> PathBuf {
     base.join(TOOL)
 }
 
+fn why_open(e: &io::Error) -> String {
+    format!("{} ({})", pyos::open_strerror(e), pyos::errno(e))
+}
+
 fn why(e: &io::Error) -> String {
     format!("{} ({})", strerror(e), e.raw_os_error().unwrap_or(0))
 }
@@ -161,7 +165,7 @@ impl Diary {
                 Err(e) => Err(format!("{}: {e}", path.display())),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound && confirmed_missing(path) => Ok(Map::new()),
-            Err(e) => Err(format!("{}: {}", path.display(), pyos::error_text(&e, path))),
+            Err(e) => Err(format!("{}: {}", path.display(), pyos::open_text(&e, path))),
         }
     }
 
@@ -173,7 +177,9 @@ impl Diary {
         }
         let folder = tool_dir(Path::new(path));
         let probe = folder.join(format!(".write-test-{}-{}", self.owner(), std::process::id()));
-        std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&probe, "ok")).and_then(|_| std::fs::remove_file(&probe)).err().map(|e| why(&e))
+        pyos::makedirs(&folder).map_err(|e| why(&e))
+            .and_then(|()| std::fs::write(&probe, "ok").map_err(|e| why_open(&e)))
+            .and_then(|()| std::fs::remove_file(&probe).map_err(|e| why(&e))).err()
     }
 
     fn held(&self) -> MutexGuard<'_, Target> {
@@ -259,7 +265,7 @@ impl Diary {
         let text = os_text(&line(level, text));
         if let Err(e) = self.put(&mut t, &text) {
             t.open = None;
-            if self.fall_back(&mut t, why(&e)) {
+            if self.fall_back(&mut t, why_open(&e)) {
                 let told = format!("ログの保存先 {} に書けなくなったため、この PC のローカルに切り替えました: {}", t.requested, t.fallback);
                 let _ = self.put(&mut t, &os_text(&line(Level::Warning, &told)));
                 let _ = self.put(&mut t, &text);
@@ -363,7 +369,7 @@ impl Diary {
             let path = self.path_for(&mut self.held(), true);
             let wrote = File::options().append(true).create(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes()));
             let Err(e) = wrote else { return };
-            if !self.fall_back(&mut self.held(), strerror(&e)) {
+            if !self.fall_back(&mut self.held(), crate::pyos::open_strerror(&e)) {
                 return;
             }
         }

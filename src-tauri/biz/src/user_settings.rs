@@ -86,7 +86,7 @@ impl Settings {
                 Err(e) => {
                     left -= 1;
                     if left == 0 {
-                        return Err(format!("この端末の設定ファイル({})を読めませんでした: {}", self.path.display(), error_text(&e, &self.path)));
+                        return Err(format!("この端末の設定ファイル({})を読めませんでした: {}", self.path.display(), crate::pyos::open_text(&e, &self.path)));
                     }
                     std::thread::sleep(READ_WAIT);
                 }

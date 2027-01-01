@@ -18,7 +18,7 @@ use crate::action_labels::ACTION_LABELS;
 use crate::log_names as names;
 use crate::pyjson::{dumps, py_str};
 use crate::pynum::strip;
-use crate::pyos::{error_text, os_text};
+use crate::pyos::os_text;
 use crate::pystr::{head, squeeze};
 
 pub type Record = Map<String, J>;
@@ -501,7 +501,7 @@ impl Store {
                         return Ok(());
                     }
                     Err(e) => {
-                        let reason = format!("{} に書けません({})", want.display(), error_text(&e, &want));
+                        let reason = format!("{} に書けません({})", want.display(), crate::pyos::open_text(&e, &want));
                         *state = Fallback { reason, since: Some(Instant::now()) };
                     }
                 }

@@ -432,9 +432,9 @@ impl Shape {
         };
         match tables() {
             Ok(found) => Self::Tables(found),
-            Err(Broken::Os(e)) if e.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => vba(&pyos::error_text(&e, path)),
+            Err(Broken::Os(e)) if e.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => vba(&pyos::open_text(&e, path)),
             Err(Broken::Os(e)) => {
-                let e = pyos::error_text(&e, path);
+                let e = pyos::open_text(&e, path);
                 log::warn(PUSHER, &format!("書き先の Access の表の列を読めませんでした(開けない。④⑤のあるページは今回は送りません) {}: {e}", path.display()));
                 Self::Unread(e)
             }

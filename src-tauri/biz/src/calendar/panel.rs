@@ -340,7 +340,7 @@ impl Business {
             }
             let mark = target.join(".書けるか確認");
             let tried = std::fs::create_dir_all(&target).map_err(|e| error_text(&e, &target))
-                .and_then(|()| std::fs::write(&mark, "ok").and_then(|()| std::fs::remove_file(&mark)).map_err(|e| error_text(&e, &mark)));
+                .and_then(|()| std::fs::write(&mark, "ok").and_then(|()| std::fs::remove_file(&mark)).map_err(|e| crate::pyos::open_text(&e, &mark)));
             if let Err(why) = tried {
                 return no("not_writable", format!("ログフォルダに書けません: {} ({why})", shown(&target)));
             }

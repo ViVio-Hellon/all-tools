@@ -93,7 +93,7 @@ impl List {
         let read = || -> Result<Option<Inventory>, String> {
             let text = match std::fs::read_to_string(&self.cache) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                other => other.map_err(|e| error_text(&e, &self.cache))?,
+                other => other.map_err(|e| crate::pyos::open_text(&e, &self.cache))?,
             };
             let data = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             Inventory::from_cache(&data).map(Some).ok_or_else(|| "控えの形が違います".into())

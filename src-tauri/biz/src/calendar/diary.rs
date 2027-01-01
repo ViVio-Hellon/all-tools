@@ -16,7 +16,7 @@ use super::sources::{self, text, Values};
 use super::{panel, Boot};
 use crate::inspection::out::random_below;
 use crate::log::{self, Level};
-use crate::pyos::{error_text, os_text};
+use crate::pyos::os_text;
 
 pub const KEEP_DAYS: i64 = 30;
 /// 見出しの1行目。後追いがこれを目印に「起動時の様子」を拾う
@@ -109,7 +109,7 @@ impl Diary {
         if t.folder == self.local {
             return;
         }
-        t.why = format!("{} に書けません: {}", t.preferred.display(), error_text(e, &t.preferred));
+        t.why = format!("{} に書けません: {}", t.preferred.display(), crate::pyos::open_text(e, &t.preferred));
         t.folder = self.local.clone();
         t.file = open(&t.folder, t.day).ok();
         let told = line(Clock::now(), Level::Warning, "log", "-", &format!("ログフォルダに書けないので、ここへ書きます: {}", t.why));
