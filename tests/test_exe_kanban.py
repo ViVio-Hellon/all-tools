@@ -192,7 +192,9 @@ class KanbanTests(_exe.ExeCase):
         return found
 
     def steady(self, text: str) -> str:
-        text = text.replace(json.dumps(str(self.place), ensure_ascii=False)[1:-1], "<場所>").replace(str(self.place), "<場所>")
+        once = json.dumps(str(self.place), ensure_ascii=False)[1:-1]
+        for shown in (json.dumps(once, ensure_ascii=False)[1:-1], once, str(self.place)):       # 字の中の JSON にも、場所が入る
+            text = text.replace(shown, "<場所>")
         text = re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d", lambda m: m[0] if m[0] <= self.now.strftime(STAMP) else "<いま>", text)
         text = re.sub(r"\b\d\d?/\d\d? \d\d?:\d\d\b(?!:)", "<いま>", text)
         text = re.sub(r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>", text)
