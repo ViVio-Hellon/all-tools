@@ -212,6 +212,12 @@ impl SharedDb {
         for attempt in 0..2 {
             if let Err(e) = do_copy(source, &target) {
                 remove_copy(&target);
+                // ほかの端末が書いている一瞬は、Windows では写すことも断られる。1度だけ待って写し直す
+                if attempt == 0 && pyos::is_held(&e) {
+                    log::warn(NAME, &format!("共有DBが使用中で写せませんでした。写し直します: {}", self.path));
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
                 return Err(cannot(&e));
             }
             // 0 バイトの写しは「読めなかった」(sqlite は「表の無いDB」として開けてしまう)

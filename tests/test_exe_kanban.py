@@ -322,6 +322,8 @@ class KanbanTests(_exe.ExeCase):
             self.assertNotIn("Python が受け持ちます", logs)
             return self.steps, sorted(set(re.sub(r"\s+\[記録 .*", "", line.split(" | ", 3)[-1]) for line in logs.splitlines() if "コメント: " in line or "一括" in line or "名乗り" in line))
         finally:
+            # 食い違ったときに、共有DBを読めなかった・写し直した、の記録も見せる
+            self.warned = getattr(self, "warned", []) + [line for line in self.log().splitlines(True) if "共有DB" in line][-20:]
             self._end(self.run_)
 
     def panel(self) -> None:
@@ -423,7 +425,7 @@ class KanbanTests(_exe.ExeCase):
         by_python, by_rust = self.desk("p", True), self.desk("r", False)
         for want, got in zip(by_python[0], by_rust[0]):
             with self.subTest(what=str(want[:2])[:200]):
-                self.assertEqual([], list(differences(want, got)))
+                self.assertEqual([], list(differences(want, got)), "".join(self.warned))
         self.assertEqual(by_python[1], by_rust[1])
 
 

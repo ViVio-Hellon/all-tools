@@ -1151,17 +1151,17 @@ class OpenScreenBrowserTests(_Flow):
     def test_ほかの端末の登録と削除が開いたままの画面に出る(self) -> None:
         self.assertEqual(self.a.rest(self.day, "101", shift="1")[0], 200)
         self.assertEqual(self.a.rest(self.day, "201", shift="1")[0], 200)  # コイルは L-1 に出ない
-        self.a.sync()
+        self.send_all()
         self.wait_text(lambda t: "山田太郎" in t, "作業長の登録が出ない")
         self.assertNotIn("鈴木一郎", self.cell_text())
         self.assertEqual(self.a.delete(self.day, [self.a.item(self.day, "山田太郎")])[0], 200)
-        self.a.sync()
+        self.send_all()
         self.wait_text(lambda t: "山田太郎" not in t, "作業長の削除が消えない")
         self.assertEqual(self.errors, [])
 
     def test_古い削除の窓からは消さずに知らせ_描き直す(self) -> None:
         self.assertEqual(self.a.rest(self.day, "101", shift="1")[0], 200)
-        self.a.sync()
+        self.send_all()
         self.wait_text(lambda t: "山田太郎" in t, "作業長の登録が出ない")
         page = self.page
         page.locator(f'button.day[data-date="{self.key}"]').click()
@@ -1169,7 +1169,7 @@ class OpenScreenBrowserTests(_Flow):
         page.locator("#del-list input[type=checkbox]").first.check()
         # 窓を開いたまま、作業長が先に消して送り、B も取り込む
         self.assertEqual(self.a.delete(self.day, [self.a.item(self.day, "山田太郎")])[0], 200)
-        self.a.sync()
+        self.send_all()
         before = len(self.source_rows(config.TABLE_DEL_HISTORY))
         deadline = time.monotonic() + 30
         while self.b.status()["last_received_at"] == "" or any(
@@ -1187,6 +1187,17 @@ class OpenScreenBrowserTests(_Flow):
         self.assertEqual(len(self.source_rows(config.TABLE_DEL_HISTORY)), before,
                          "削除履歴を二重に残さない")
         self.assertEqual(self.errors, [])
+
+    def send_all(self) -> None:
+        """作業長の端末から、送り終わるまで。
+
+        B が自動の同期で共有を使っている一瞬は「送れませんでした」(200)で返る。
+        ふだんは次の自動の同期で送るが、この端末は自動を止めているので、押し直す。
+        """
+        deadline = time.monotonic() + 30
+        while self.a.sync()["sync"]["pending"]:
+            self.assertLess(time.monotonic(), deadline, f"送れません: {self.a.status()}")
+            time.sleep(0.5)
 
     def b_sync_quiet(self) -> None:
         deadline = time.monotonic() + 30

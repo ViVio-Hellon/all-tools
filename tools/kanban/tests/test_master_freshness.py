@@ -34,6 +34,7 @@ from kanban.db import sync
 from kanban.db.shared import SharedDb, SharedDbError
 from kanban.db.store import Store
 from kanban.domain import events
+from kanban.presenters import master
 
 LINE = "LVC"
 TABLE = f"看板_{LINE}"
@@ -326,6 +327,27 @@ class ImportFailureIsVisibleTest(MasterFreshnessBase):
         self.app.config["MANUAL_REFRESH"] = lambda: sync.ImportResult()
         res = self.edit(1, "サイズ", "1600 × 150M:6本")
         self.assertIn("まだ取り込めていません", res.json["message"])
+
+    def test_shared_db_is_copied_again_when_it_is_in_use_for_a_moment(self):
+        """ほかの端末が書いている一瞬は、Windows では写すことも断られる。1度だけ待って写し直す。"""
+        real, calls = shutil.copyfile, []
+
+        def busy_once(source, target, **kw):
+            calls.append(source)
+            if len(calls) == 1:
+                raise PermissionError(13, "Permission denied", str(source))
+            return real(source, target, **kw)
+
+        with mock.patch("kanban.db.shared.shutil.copyfile", busy_once), mock.patch("kanban.db.shared.time.sleep"):
+            self.assertIn(TABLE, SharedDb(str(self.shared), cache_dir=str(self.dir / "cache_y")).table_names())
+
+    def test_why_the_master_could_not_be_read_is_logged(self):
+        """画面には「そのテーブルはありません」と出る。読めなかったのが本当の理由なら、記録に残す。"""
+        with mock.patch("kanban.db.shared.shutil.copyfile", side_effect=PermissionError(13, "Permission denied")), \
+                mock.patch("kanban.db.shared.time.sleep"), mock.patch.object(master.applog, "warning") as said:
+            result = master.delete_row(SharedDb(str(self.shared), cache_dir=str(self.dir / "cache_z")), TABLE, "1")
+        self.assertEqual(result.reason, "no_table", result)
+        self.assertIn("手元へ写せませんでした", str(said.call_args))
 
 
 if __name__ == "__main__":

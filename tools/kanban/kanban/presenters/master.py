@@ -1161,6 +1161,9 @@ def _gate(
 
     assert shared is not None
     view = frame(shared)
+    if view.blocked:
+        # 画面の言い方は「その表はありません」のまま(docs/Rust移行台帳.md)。本当の理由は記録に残す
+        applog.warning("マスタを直せません。共有DBを読めませんでした: %s", view.why)
     if table not in {t.name for t in view.tables}:
         return None, EditResult(False, f"そのテーブルはありません: {table}", "no_table")
 

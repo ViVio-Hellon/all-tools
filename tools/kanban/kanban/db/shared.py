@@ -561,6 +561,11 @@ class SharedDb:
             except OSError as exc:
                 # 途中まで写したもの(ロック・届きかけで切れた)を残さない
                 _remove_copy(target)
+                # ほかの端末が書いている一瞬は、Windows では写すことも断られる。1度だけ待って写し直す
+                if attempt == 0 and isinstance(exc, PermissionError):
+                    applog.warning("共有DBが使用中で写せませんでした。写し直します: %s", source)
+                    time.sleep(0.5)
+                    continue
                 raise SharedDbError(
                     f"共有DBを手元へ写せませんでした ({self.path}): {exc}"
                 ) from exc

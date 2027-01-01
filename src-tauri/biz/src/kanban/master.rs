@@ -379,7 +379,12 @@ impl Place<'_> {
         if let Some((kind, why)) = self.blocked() {
             return no(kind, why);
         }
-        if !self.names()?.unwrap_or_default().iter().any(|n| n == table) {
+        // 読めなかったときも、画面の言い方は「その表はありません」のまま。本当の理由は記録に残す
+        let names = self.names()?.unwrap_or_else(|why| {
+            log::warn(NAME, &format!("マスタを直せません。共有DBを読めませんでした: {why}"));
+            Vec::new()
+        });
+        if !names.iter().any(|n| n == table) {
             return no("no_table", format!("そのテーブルはありません: {table}"));
         }
         let snapshot = match self.db.snapshot_keyed(table).soft()? {
