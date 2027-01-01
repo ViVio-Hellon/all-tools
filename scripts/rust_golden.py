@@ -5450,12 +5450,63 @@ def calendar_report(rng, many):
     return {"場面": scenes}
 
 
+# ==================================================================
+# 日8 設定・管理者の画面まわり
+# ==================================================================
+def places(rng, many):
+    """置き場所の決まり(`config.py`)と、音のファイル。"""
+    from nippou import app_config, config, distribution as dist, user_settings as us
+    from nippou.logic import sound
+    from nippou.services import sound_files
+    pick, out = rng.choice, []
+    texts = ["", " ", "共有", "共有/奥", "./共有//奥/", "../外", "<場所>/絶対", " <場所>/絶対/a ", '"共有"', "~/家の中", "名前.sqlite3", "名前.accdb", "名前", 3, None]
+    names = ["日報データ", "日報管理", "梱包資材マスタ", "VC計算マスタ", "vc_master", "伝送用ファイル", "SIKALOT", "SIKALOTNOW", "SIKAODR", "SIKAODRNOW", "SIKAHIKI", "LS4LOT", "名前"]
+    props = ["access_dir", "gw_reference_dir", "monthly_dir", "sound_dir", "wip_master_dir", "wip_master_dir_2", "coil_master_dir", "coil_master_filename", "material_master_dir",
+             "transmission_master_path", "access_db_name", "access_db_path", "standard_time_db_path", "sqlite_path", "gw_lot_master_path", "gw_order_master_path", "gw_hiki_master_path",
+             "gw_lot_master_paths", "gw_order_master_paths", "gw_hiki_master_paths", "gw_material_master_path", "vc_master_path", "gw_coil_master_paths", "gw_coil_master_path",
+             "line_target_path", "stop_reason_csv_path", "log_dir", "default_log_dir", "report_output_dir", "report_output_dir_2", "standard_time_output_dir",
+             "local_backup_root", "flash_report_dir", "summary_csv_dirs"]
+    for _ in range(600 if many else 40):
+        root = fresh("置き場所")
+        real = lambda v: v.replace(PLACE, str(root)) if isinstance(v, str) else v                                  # noqa: E731
+        mine = {k: pick(texts) for k in rng.sample(config.PATH_KEYS, rng.randrange(0, 12))}
+        shared = {k: pick(texts) for k in rng.sample(config.PATH_KEYS, rng.randrange(0, 5))}
+        for key in rng.sample(sound.SOUND_KEYS, 3):
+            mine[config.sound_file_key(key)] = pick(["鳴らさない", "a.wav", "", "b.txt", " c.mp3 "])
+        envs = {k: f"{PLACE}/環境/{k}" for k in ("NIPPOU_ACCESS_DIR", "NIPPOU_GW_REF_DIR", "NIPPOU_MONTHLY_DIR", "NIPPOU_SOUND_DIR", "NIPPOU_APP_DIR") if rng.random() < 0.15}
+        files = {f"{pick(['アプリ/共有', 'アプリ/共有/奥', '絶対', '外', '家/NippouGwRef', '家/NippouAccess'])}/{pick(names)}{pick(['.sqlite3', '.db', '.accdb'])}": "x" for _ in range(12)}
+        files.update({f"{d}/{n}": "音" for d in ("アプリ/共有", "家/NippouApp/sounds") for n in ("a.wav", "b.txt", "B.WAV", "印刷忘れにご注意.wav") if rng.random() < 0.6})
+        plant(root, files)
+        user = root / "手元" / "u.json"
+        plant(root, {"手元/u.json": json.dumps({k: real(v) for k, v in mine.items()}, ensure_ascii=False)})
+        home = {"HOME": str(root / "家"), "NIPPOU_LOCAL_DIR": str(root / "手元"), **{k: real(v) for k, v in envs.items()}}
+        with mock.patch.dict(os.environ, home), mock.patch.object(app_config, "APP_ROOT", root / "アプリ"), mock.patch.object(config, "USER_CONFIG_PATH", user), \
+                mock.patch.object(dist, "value", lambda k: real(shared[k]) if us._is_set(shared.get(k)) else None):
+            conf = config.Settings()
+            got = {}
+            for name in props:
+                v = getattr(conf, name)
+                got[name] = [str(x) for x in v] if isinstance(v, list) else None if v is None else str(v)
+            got["候補"] = [str(p) for p in conf.vc_master_candidates()]
+            got["相対"] = [[t, config.is_relative_setting(t)] for t in texts if isinstance(t, str) and PLACE not in t]
+            with mock.patch.object(sound_files, "SETTINGS", conf):
+                listed, problem = sound_files.folder_files()
+                got["音"] = [[k, conf.sound_file(k), str(conf.sound_path(k) or "")] for k in sound.SOUND_KEYS]
+                got["音の一覧"] = [listed, bool(problem)]
+                got["鳴らせる"] = sound_files.playable_keys()
+                got["聞いてみる"] = [[n, str(sound_files.file_path(n) or "")] for n in ("a.wav", "b.txt", "../a.wav", "", "無い.wav", "B.WAV")]
+                got["言葉"] = [list(sound_files.texts(s)) for s in sound.SOUNDS]
+        out.append({"端末": mine, "配布": shared, "環境": envs, "files": files, "got": no_place(got, root)})
+    return {"場面": out}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
+         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日5_自動.json": entry_fill, "土8_JSON.json": json_reading, "土8_停止.json": stopping, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper,
+         "日8_置き場所.json": places}
 
 
 def text_of(data) -> str:

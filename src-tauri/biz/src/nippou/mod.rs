@@ -5,6 +5,7 @@
 mod agg;
 mod backup;
 mod code99;
+pub mod conf;
 mod daily;
 mod dashboard;
 pub mod entry;
@@ -20,6 +21,7 @@ mod push_log;
 mod rest;
 mod shared_reports;
 mod shift;
+pub mod sounds;
 mod standard;
 mod standard_guide;
 mod standard_push;
