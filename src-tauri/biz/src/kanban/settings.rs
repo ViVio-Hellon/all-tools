@@ -514,7 +514,8 @@ impl Ask<'_> {
             return say(409, "plan_mismatch", why, "");
         }
         let tables: Vec<String> = tables.iter().map(py_str).collect();
-        let done = refresh::refresh(&path, &self.db(&conf.shared()), &tables, Path::new(&self.facts.local_dir("backup")))?;
+        let shared = self.db(&conf.shared());
+        let done = refresh::refresh(&path, &shared, &tables, Path::new(&self.facts.local_dir("backup")))?;
         let reimported = if done.tables.is_empty() { String::new() } else {
             let imported = self.desk.refresh();
             let missed: Vec<String> = done.tables.iter().filter_map(|(name, _, _)| Some(format!("{name}({})", not_imported(&imported, name)?))).collect();
@@ -524,7 +525,7 @@ impl Ask<'_> {
         let mut out = done.json();
         out.as_object_mut().map(|o| o.remove("reason"));
         out["reimported"] = reimported.into();
-        out["plan"] = self.plan(&path)?;
+        out["plan"] = refresh::plan(&path, &shared)?;
         if done.ok {
             return Ok(out);
         }
