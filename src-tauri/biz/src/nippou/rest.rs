@@ -13,6 +13,12 @@ pub struct Range {
 }
 
 impl Range {
+    pub fn new(start: i64, end: i64) -> Self {
+        Self { start, end }
+    }
+    pub fn start(self) -> i64 {
+        self.start
+    }
     pub fn minutes(self) -> i64 {
         let span = self.end - self.start;
         if span > 0 { span } else { span + DAY }
@@ -21,10 +27,10 @@ impl Range {
         format!("{}〜{}", clock(self.start), clock(self.end))
     }
     /// 枠(行・直)の中に収まるか。日をまたぐので、前の日・次の日でも当ててみる
-    fn inside(self, (start, end): (i64, i64)) -> bool {
+    pub fn inside(self, (start, end): (i64, i64)) -> bool {
         [0, DAY, -DAY].iter().any(|d| start <= self.start + d && self.start + d + self.minutes() <= end)
     }
-    fn overlaps(self, other: Self) -> bool {
+    pub fn overlaps(self, other: Self) -> bool {
         [-DAY, 0, DAY].iter().any(|d| self.start.max(other.start + d) < (self.start + self.minutes()).min(other.start + d + other.minutes()))
     }
 }
@@ -119,7 +125,7 @@ impl Line {
     }
 
     /// 直すところ(並びは Python と同じ)
-    fn issues(&self, window: Option<(i64, i64)>, shift: &str, others: &[(String, Vec<Range>)]) -> Vec<String> {
+    pub fn issues(&self, window: Option<(i64, i64)>, shift: &str, others: &[(String, Vec<Range>)]) -> Vec<String> {
         let text = strip(&self.range);
         if text.is_empty() {
             return Vec::new();
@@ -162,6 +168,17 @@ impl Line {
         }
         out
     }
+}
+
+/// 「ほかの停止と足すと入りきらない」か(作業時間がマイナスと分かっている行では、重ねて言わない)
+pub fn is_other_stops(message: &str) -> bool {
+    message.starts_with("休憩 ")
+}
+
+/// 直の始まりから終わりまで(0時からの分)
+pub fn shift_window(start: &str, end: &str) -> Option<(i64, i64)> {
+    let (s, e) = (super::entry::times::hhmm(start)?, super::entry::times::hhmm(end)?);
+    (s != e).then_some((s, if e > s { e } else { e + DAY }))
 }
 
 /// 直ぜんぶの行を確かめる。行ごとの、直すところ

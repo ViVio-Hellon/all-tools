@@ -149,6 +149,18 @@ def time_split_factors():
     return Factors.read(user_settings.get(KEY_TIME_SPLIT_FACTORS, None))
 
 
+def time_split_reasons() -> list[list[str]]:
+    """停止の記号と名前(段取り・VC交換の停止を exe が見分けるのに使う)。読めなければ空。"""
+    from nippou.access_bridge import stop_master
+
+    try:
+        found = stop_master.load_all_categories()
+    except Exception:                               # noqa: BLE001 - 割り振りは止めない
+        log.exception("停止理由を読めませんでした(段取り・VC交換の停止を見分けられません)")
+        return []
+    return [[str(r.code or ""), str(r.label or "")] for reasons in found.values() for r in reasons]
+
+
 def time_split_stop_kinds():
     """段取り・VC交換の停止の記号(停止理由の内訳の名前で見る。v4.42.2)。読めなければ空。
 

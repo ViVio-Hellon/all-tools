@@ -4534,10 +4534,10 @@ def hand_step(rng, m, pcs, root):
     have = repo.list_keys()
     have.sort()
     day = lambda: day_text(rng, date(2026, 8, rng.choice([1] * 9 + [2])))                                      # noqa: E731
-    fresh_key = lambda: (rng.choice([day()] * 9 + ["ついたち"]), rng.choice(["HVC"] * 9 + ["機側", "中:板"]), rng.choice(["1直"] * 5 + ["2直", "4直"]), rng.randint(1, 2))  # noqa: E731
+    fresh_key = lambda: (rng.choice([day()] * 9 + ["ついたち"]), rng.choice(["HVC"] * 9 + ["機側", "中';板"]), rng.choice(["1直"] * 5 + ["2直", "4直"]), rng.randint(1, 2))  # noqa: E731
     key = rng.choice(have) if have and rng.random() < 0.7 else fresh_key()
     backup = m.local_backup
-    line = rng.choice(["HVC"] * 9 + ["機側", "中:板"])
+    line = rng.choice(["HVC"] * 9 + ["機側", "中';板"])
     act = rng.choice(["save"] * 6 + ["again"] * 3 + ["synced"] * 3 + ["refresh"] * 4 + ["flush"] * 7 + ["pull"] * 7 + ["import"] * 2 + ["delete"] * 2 + ["small"] * 5)
     if act == "save":
         head, rows = nippou_page(rng, m, key)
@@ -4680,12 +4680,459 @@ def nippou_hand(rng, many):
     return {"schema": schema_of(m, names), "scenes": scenes}
 
 
+# ==================================================================
+# 日5 入力の計算(時間・割り振り・確かめ・欄)
+# ==================================================================
+def logic(*names):
+    return [importlib.import_module(f"nippou.logic.{n}") for n in names]
+
+
+def entry_row(rng) -> dict:
+    """1行。ふつうの字と、打ちまちがい。"""
+    pick = lambda *a: rng.choice(a)                                                                     # noqa: E731
+    row = {"LOT": pick("", "", "A000001", "A000001", "b000002", "Ｃ000003"), "VC": pick("", "", "V1", "v1", "A:V2"), "ET": pick("", "", "", "EX", "ｅｘ ストア"),
+           "MAI": pick("", "10", "50", "7", "1.5", "x", "０"), "TUT": pick("", "1", "2", "3", "0", "x", "2.9"), "KEN": pick("", "100"), "CON": "", "WEI": ""}
+    start = rng.randrange(0, 1440, 5)
+    end = start + rng.choice([0, 5, 30, 45, 60, 125, 480, 600])
+    clock = [start // 60, start % 60, end % 1440 // 60, end % 60]
+    for name, value in zip(("KZ", "KH", "SZ", "SH"), clock):
+        row[name] = pick(*[f"{value:02}"] * 12, "", "", "99", "x", f" {value} ", "-1", f"{value}.5")
+    for code, minutes in (("S", "TH"), ("SS", "THS"), ("STH", "THT"), ("S4", "TH4"), ("S5", "TH5")):
+        row[code] = pick(*[""] * 6, "0", "０", "ア", " ", "D", "V", "イ")
+        row[minutes] = pick(*[""] * 6 if not row[code].strip() else [""], "10", "60", "30", "7.5", "0", "0.25", "x", "1e1", " 15 ")
+    row["break_range"] = pick(*[""] * 8, "12:00〜13:00", "11:30-12:00、12:30-13:00", "x", "18:10〜18:40", "1200〜1230")
+    return row
+
+
+def told_plan(plan):
+    return {"ok": plan.ok, "slots": plan.slots, "message": plan.message, "step": plan.step if plan.ok else 0, "breaks": plan.break_indexes, "pinned": plan.pinned}
+
+
+def entry_split(rng, many):
+    nippou_parts()
+    (ts, wt, shift) = logic("time_split", "work_time", "shift")
+    reason = type("Reason", (), {})
+    cases = []
+    for _ in range(6000 if many else 120):
+        rows = [entry_row(rng) for _ in range(rng.choice([1, 2, 3, 5, 8, 12]))]
+        if rng.random() < 0.6:                                                       # ふつうに割り振れる形
+            for r in rows:
+                for _c, minutes in (("S", "TH"), ("SS", "THS"), ("STH", "THT"), ("S4", "TH4"), ("S5", "TH5")):
+                    if rng.random() < 0.8:
+                        r[minutes] = ""
+        limit = rng.choice([0, 480, 470, 60])
+        numbered = dict(enumerate(rows, 1))
+        done = wt.compute(numbered, limit_minutes=limit)
+        problem = lambda p: p and [p.row, p.reason, p.message, p.field]                                  # noqa: E731
+        times = {k: (s, e) for k, s, e in (("1", "07:00", "15:00"), ("2", "15:00", "22:50"), ("3", "22:50", "7:00"), ("4", "8:30", "１７：１５"), ("昼", "08:00", "x" if rng.random() < .2 else "17:00"))}
+        name, admin = rng.choice(["1直", "2直", "3直", "4直", "日勤", "昼", "", "5直"]), rng.random() < 0.2
+        case = {"rows": rows, "limit": limit, "times": {str(k): v for k, v in done.times.items()}, "problem": problem(done.problem), "problems": [problem(p) for p in wt.problems(numbered, limit_minutes=limit)],
+                "shift": name, "admin": admin, "clock": times, "length": wt.shift_limit(times, name, admin=admin)}
+        start, total = rng.choice([(420, 480), (900, 470), (1370, 490), (480, 540), (0, 1440), (725, 200), (7 * 60 + 3, 333)])
+        s0 = rng.choice([0, 0, 0, 60, 300])
+        span = (start + s0, max(0, total - s0 - rng.choice([0, 0, 90, 7])))
+        chosen = sorted(rng.sample(range(len(rows)), rng.randint(1, len(rows))))
+        window = rng.choice([None, (start, start + total)])
+        from_start = rng.random() < 0.3
+        plan = ts.plan_breaks(rows, chosen, shift_start=start, shift_total=total, span_start=span[0], span_total=span[1], from_start=from_start, shift_window=window)
+        mine = [rows[i] for i in chosen]
+        before = rng.choice([None, ("", ""), ("A000001", "V1"), ("b000002", "")])
+        kinds = ts.lot_runs(mine, before)
+        raw = rng.choice([None, {"ex": "1.3", "setup": 2, "vc": 1}, {"ex": 1, "setup": "１．２５", "vc": "x"}, {"ex": "0.5", "setup": "1.005", "vc": 5}, {"ex": 1.37, "setup": 1.123, "vc": "1e0"}])
+        factors = ts.Factors.read(raw)
+        reasons = []
+        for code, label in rng.choice([[], [("D", "段取り"), ("V", "VC交換"), ("ア", "段取り変更"), ("イ", "ＶＣ　交換")], [("", "段取"), (" d ", "段取り替え")]]):
+            one = reason()
+            one.code, one.label = code, label
+            reasons.append(one)
+        stops = ts.stop_kinds({"x": reasons})
+        weights, weighted = ts.pack_weights([ts.row_packs(r) for r in mine])
+        weights, notes = ts.adjust_weights(weights, mine, kinds, factors, stops)
+        costs = [ts.row_stop_minutes(r) for r in mine]
+        pins = [(n, a, b) for n, a, b, _r in plan.pins]
+        rests = rng.choice([plan.skip, plan.skip, []])
+        case |= {"split": {"start": start, "total": total, "span": span, "chosen": chosen, "window": window, "from_start": from_start, "before": before, "factors": raw, "reasons": [[r.code, r.label] for r in reasons], "with_rests": rests is plan.skip,
+                           "slots": [[s.begin, s.end, s.at, s.length, len(s.present)] for s in plan.slots], "skip": plan.skip, "pins": pins, "rests": [[r.index, float(r.minutes), r.slot] for r in plan.rests],
+                           "kinds": [[k.lot, k.ex, k.change, k.vc_change] for k in kinds], "read": factors.as_dict(), "weights": [str(w) for w in weights], "weighted": weighted, "notes": notes,
+                           "plan": told_plan(ts.split(costs, span[1], rests=rests, weights=weights, origin=span[0])),
+                           "pinned": told_plan(ts.split_pinned(costs, span[1], pins=pins, rests=rests, weights=weights, origin=span[0])),
+                           "filled": [ts.is_filled(r) for r in rows], "free": [ts.free_slot(r) for r in rows], "clock": ts.clock(span[0], 777)}}
+        cases.append(case)
+    return {"cases": cases, "stamps": [[h, mi, *wt.stamp(datetime(2026, 8, 1, h, mi))] for h in (0, 9, 23) for mi in range(60)]}
+
+
+# ==================================================================
+# 日5 直を確かめる・係数を数え直す
+# ==================================================================
+def typed_page(rng, m, key, sound):
+    """1ページ。`sound` なら、朝から順に打った形。"""
+    head = m.models.HeaderRecord(*key, worker="人1", day_shift=rng.choice(["", "", "有", "無"]), lot_count=rng.choice(["", "1"]), coefficient_lot_count=rng.choice(["", "1.0"]))
+    rows, clock = [], rng.choice([420, 420, 510, 900, 1370])
+    for n in range(1, rng.choice([1, 3, 6, 12]) + 1):
+        d = m.models.DetailRecord(*key, row_no=n)
+        cells = {k.lower(): v for k, v in entry_row(rng).items()}
+        if sound:
+            span = rng.choice([5, 30, 60, 90, 480, 500])
+            cells |= dict(zip(("kz", "kh", "sz", "sh"), (f"{v:02}" for v in (clock % 1440 // 60, clock % 60, (clock + span) % 1440 // 60, (clock + span) % 60))))
+            clock += span
+            for k in ("s", "th", "ss", "ths", "sth", "tht", "s4", "th4", "s5", "th5", "break_range"):
+                cells[k] = ""
+            if rng.random() < 0.3:
+                rest = min(span, 60)
+                cells |= {"s": rng.choice(["0", "０"]), "th": str(rest), "break_range": rng.choice(["", f"{(clock - rest) % 1440 // 60}:{(clock - rest) % 60:02}〜{clock % 1440 // 60}:{clock % 60:02}"])}
+            if rng.random() < 0.3:
+                cells |= {"ss": rng.choice(["ア", "D", "無い"]), "ths": rng.choice(["10", "7.5"])}
+        for k, v in cells.items():
+            setattr(d, k, v)
+        d.tim = rng.choice(["", "30", "57.5", "200", "x"])
+        d.others1 = rng.choice(["", "U1", " U2 ", "U3"])
+        d.keisu = rng.choice(["", "", "1.0", "1.5"])
+        d.reason = rng.choice(["", "", "わけ"])
+        rows.append(d)
+    if rng.random() < 0.1:
+        rows = [m.models.DetailRecord(*key, row_no=1, kz="07", kh="00")]
+    return head, rows
+
+
+def entry_shift(rng, many):
+    m = nippou_parts()
+    for name, full in (("shift_check", "services.shift_check"), ("load_factor", "services.load_factor"), ("local_backup", "services.local_backup"), ("shift_rows", "logic.shift_rows"), ("follower", "follower")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    pages, now, asked = m.repository.NippouRepository, {"ask": False, "at": None}, []
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"])})
+
+    def order(what, limit=None, wait_sec=None, **given):
+        asked.append((what, given))
+        raise HandAsked
+
+    row = m.shift_rows.ShiftRow
+    scenes = []
+    for n in range(120 if many else 12):
+        root = fresh("entry")
+        line, other = rng.choice(["機側", "機側", "NS1", "AIM", "HVC"]), n % 4 == 3
+        now["at"] = datetime(2026, 8, 4, 9, 0, n % 60)
+        repo, kept = pages(m.connection.connect(root / "手元.db")), pages(m.connection.connect(root / "控え.db"))
+        with (mock.patch.object(m.repository, "datetime", stopped), mock.patch.object(m.repository, "this_pc", lambda: "PC-1"), mock.patch.object(m.load_factor, "this_pc", lambda: "PC-1"),
+              mock.patch.object(m.load_factor, "_not_own", lambda _l: other), mock.patch.object(m.local_backup, "path_for", lambda _l: root / ("控え.db" if n % 8 == 3 else "無い.db" if n % 24 == 7 else "壊れ.db")),
+              mock.patch.object(pages, "by_exe", lambda self: now["ask"]), mock.patch.object(m.follower, "order", order), mock.patch.object(m.follower, "ask", order), mock.patch.object(m.follower, "homes", lambda p: [str(p)])):
+            (root / "壊れ.db").write_bytes(b"x" * 5000)
+            shifts = [row("1", "07:00", "15:00"), row("2", "15:00", "22:50"), row("3", "22:50", "7:00"), row("昼", "08:00", "17:00")][:rng.choice([4, 4, 3, 0])]
+            shifts += rng.choice([[], [row("4", "8:30", "17:15", (), 30, 90), row("5", "20:30", "05:15", ("機側",), 0, 120)], [row("1", "06:30", "x", (line,)), row("4", "9:00", "18:00", (line,), 10, 0)]])
+            repo.replace_shift_rows(shifts)
+            keys = [(f"2026年8月{d}日", line, sh, p) for d in (1, 2) for sh in ("1直", "2直", "3直", "4直", "日勤") for p in (1, 2)]
+            for key in sorted(rng.sample(keys, rng.randint(3, 9))):
+                repo.save(*typed_page(rng, m, key, rng.random() < 0.7), test=rng.random() < 0.05)
+            for key in rng.sample(keys, 3):
+                kept.save(*typed_page(rng, m, key, True), test=False)
+            tables = {"手元": hand_rows(root / "手元.db"), "控え": hand_rows(root / "控え.db")}
+            steps = []
+            for _ in range(30 if many else 12):
+                have = sorted(repo.list_keys())
+                key = rng.choice(have) if rng.random() < 0.9 else rng.choice(keys)
+                shift, codes = key[:3], rng.choice([None, ["0", "ア", "D", "Ｖ"], []])
+                table = rng.choice([{}, {"U1": 1.3, "U2": 0.8}, {"U1": 2, "U3": 0.25}])
+                page = typed_page(rng, m, key, rng.random() < 0.5)
+                if rng.random() < 0.3 and (saved := repo.load(*key)):
+                    page = saved                                                     # 画面が保存したまま
+                admin, skip = rng.random() < 0.3, rng.random() < 0.3
+                screen = m.shift_check.ScreenPage(key[3], *page)
+                act, work = rng.choice([
+                    ("run", lambda: m.shift_check.run(repo, *shift, skip=skip, admin=admin, codes=codes).as_dict()),
+                    ("run", lambda: m.shift_check.run(repo, *shift, skip=skip, admin=admin, codes=codes, screen=screen).as_dict()),
+                    ("save", lambda: m.shift_check.run_for_save(repo, *key, page[1], day_work=page[0].day_shift == "有", admin=admin, codes=codes).as_dict()),
+                    ("factor", lambda: (lambda a: [a.as_dict(), a.pages, a.written])(m.load_factor.recalculate(repo, *shift))),
+                    ("following", lambda: m.load_factor.recalculate_following(repo, *shift))])
+                trouble = "届きません" if rng.random() < 0.15 else ""
+                with (mock.patch.object(m.shift_check, "known_stop_codes", lambda: {"0", "ア", "D"}), mock.patch.object(m.load_factor, "_factors_checked", lambda: ({} if trouble else table, trouble))):
+                    asked.clear()
+                    now["ask"] = True
+                    try:
+                        work()
+                    except HandAsked:
+                        pass
+                    finally:
+                        now["ask"] = False
+                    before = hand_rows(root / "手元.db")
+                    step = {"act": act, "told": said(work)}
+                    if asked:
+                        asked[0][1].pop("places")
+                        step |= {"what": asked[0][0], "given": json.loads(json.dumps(enc(no_place(asked[0][1], root))))}
+                    after = hand_rows(root / "手元.db")
+                    step["after"] = {k: v[2] for k, v in after.items() if before[k] != v}
+                    steps.append(step)
+        scenes.append({"now": now["at"].isoformat(), "tables": tables, "steps": steps})
+        repo.conn.close(), kept.conn.close()
+    return {"scenes": scenes}
+
+
+def typed_screen(rng, m, pm, key, rows, head) -> dict:
+    """画面から届く形。保存した中身に、打ちかけ・打ちまちがいを混ぜる。"""
+    state = pm.from_records(head, rows) if rng.random() < 0.97 else pm.empty_state()
+    sheet = {str(r): {k: v for k, v in values.items() if v or rng.random() < 0.2} for r, values in state.rows.items()}
+    sheet = {r: v for r, v in sheet.items() if v or rng.random() < 0.5}
+    if rng.random() < 0.3:
+        cells = sheet.setdefault(str(rng.randint(1, 12)), {})
+        for name in rng.sample(list(entry_row(rng)), 3):
+            cells[name] = entry_row(rng)[name]
+    checks = {**state.hdch, **state.checkbox}
+    for name in rng.sample(sorted(checks), 3):
+        checks[name] = rng.random() < 0.5
+    payload = {"rows": sheet, "header": {k: v for k, v in state.header.items() if v}, "checks": checks}
+    if state.day_shift or rng.random() < 0.3:
+        payload["day_shift"] = state.day_shift
+    return payload
+
+
+def entry_screen(rng, many):
+    """入力画面の要求を、本物の画面の口から送る。頼む中身(given)と、そのときの Python の答え。"""
+    with tool_modules("nippou"):
+        return _entry_screen(rng, many)
+
+
+def _entry_screen(rng, many):
+    import app as web
+    m = nippou_parts()
+    (ex, cur, routes) = (importlib.import_module(f"app.{n}") for n in ("entry_exe", "current", "routes.entry"))
+    for name, full in (("shift_rows", "logic.shift_rows"), ("shift_anchor", "logic.shift_anchor"), ("prev", "logic.prev_shift"), ("handover", "services.handover"), ("other", "services.other_terminal"),
+                       ("writer", "services.page_writer"), ("stops", "access_bridge.stop_master"), ("users", "user_settings"), ("day_csv", "services.day_csv"), ("nsv", "services.nippou_service"),
+                       ("pm", "presenters.entry"), ("pushes", "services.push_history"), ("shift_check", "services.shift_check"), ("backup", "services.local_backup"), ("access", "services.access_rights")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    reason = lambda c, n: SimpleNamespace(code=c, label=n)                                               # noqa: E731
+    stops = {"停止内訳_1": [reason("0", "休憩"), reason("ア", "段取り"), reason("D", "VC交換")], "停止内訳_2": [reason("V", "清掃"), reason("イ", "その他")]}
+    now = {"at": datetime(2026, 8, 4, 9, 0)}
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: now["at"])})
+    today = type("today", (date,), {"today": classmethod(lambda cls: now["at"].date())})
+    made, row, scenes = web.create_app(token="t", port=0), m.shift_rows.ShiftRow, []
+    made.config["READY"] = True
+    client = made.test_client()
+    held, calls, views, pressed, mark = {}, [], [], [], {}
+
+    def ask(act, payload=None, **given):
+        calls.append(json.loads(json.dumps({"act": act, "payload": payload or {}, **ex._given(), **given})))
+
+    def snap():
+        ctx = ex._context()
+        where = held["overdue"]
+        return {"ctx": {k: ctx[k] for k in ("line", "maru_sub", "anchor", "recall")}, "pressed": [list(p) for p in pressed],
+                "overdue": where.read_text(encoding="utf-8") if where.is_file() else None, "gate": [list(k) for k in m.prev.gate().marked()]}
+
+    def gate(name, plain, tell):
+        def run(*args, **kwargs):
+            got = plain(*args, **kwargs)
+            if isinstance(got, tuple) and hasattr(got, "_fields"):
+                mark.update(go=json.loads(json.dumps(tell(got))), **snap())
+            return got
+        return mock.patch.object(routes, name, run)
+
+    true_view = routes._view
+
+    def view(*args, **kwargs):
+        at = len(calls)
+        got = true_view(*args, **kwargs)
+        views.append({"given": calls[at], "told": json.loads(json.dumps(got)), "late": "go" in mark})
+        return got
+
+    with contextlib.ExitStack() as stack:
+        put = lambda *a: stack.enter_context(mock.patch.object(*a))                                       # noqa: E731
+        numbers = iter(range(1, 10 ** 9))
+        put(m.pushes, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"{next(numbers):032x}")))    # 履歴の番号を、毎回同じにする
+        for name, module in list(sys.modules.items()):
+            if name.split(".")[0] in ("app", "nippou") and getattr(module, "datetime", None) is datetime:
+                put(module, "datetime", stopped)
+        put(m.handover, "date", today), put(ex, "ask", ask), put(routes, "_view", view), put(routes, "_scan_other_terminal", lambda *a: None)
+        put(routes, "log_button_click", lambda name, line="", extra="": pressed.append((name, line, extra)))
+        put(web, "get_db", lambda: held["conn"]), put(m.repository, "this_pc", lambda: "PC-1"), put(m.stops, "load_all_categories", lambda *a, **k: stops)
+        put(m.work_context, "stored_terminal_line", lambda: held["decided"]), put(m.agg_exclude, "load", lambda **k: held["rules"]), put(m.day_csv, "refusal", lambda line: "ほか")
+        put(m.work_context, "terminal_line_note", lambda: held["note"]), put(m.access, "is_administrator", lambda: held["right"]), put(routes, "_export_daily_csv", lambda *a: None)
+        put(cur, "time_split_button", lambda which: held["buttons"][which]), put(routes, "time_split_button", lambda which: held["buttons"][which]), put(m.handover, "overdue_path", lambda: held["overdue"])
+        users, factors = m.users.get, m.config.KEY_TIME_SPLIT_FACTORS
+        put(m.users, "get", lambda key, *a: held["factors"] if key == factors else users(key, *a))
+        true_take = m.handover.take_over
+        put(m.handover, "take_over", lambda repo, **k: (mark.update(go={"worker": k["worker"], "key": list(k["current_key"]), "count": len(m.handover.left_behind(repo, current_key=k["current_key"], admin=k["admin"]))}, **snap()), true_take(repo, **k))[1])
+        stack.enter_context(gate("_save_gate", routes._save_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key, "problem": ex.problem_json(g.problem), "current": g.current}))
+        stack.enter_context(gate("_new_page_gate", routes._new_page_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key}))
+        stack.enter_context(gate("_spread", routes._spread, lambda g: {"key": g.shift, "screen_key": g.screen_key, "state": ex.state_json(g.state), "problem": ex.problem_json(g.problem),
+                                                                     "save": [{"page": n, "state": ex.state_json(s)} for n, s in g.save], "summary": g.summary, "message": g.message, "extra": g.extra}))
+        ways = {"open": "/", "state": "/api/entry/state", "check": "/api/entry/check", "mark": "/api/entry/mark", "save": "/api/entry/save", "newpage": "/api/entry/newpage", "pick-shift": "/api/entry/pick-shift",
+                "start-next": "/api/entry/start-next", "handover": "/api/entry/handover", "prev-shift-ack": "/api/entry/prev-shift-ack", "key": "/api/shift/key", "verify": "/api/entry/verify",
+                "distribute-times": "/api/entry/distribute-times", "distribute-lot": "/api/entry/distribute-lot"}
+        for n in range(160 if many else 14):
+            root = fresh("screen")
+            held["conn"], held["overdue"] = m.connection.connect(root / "手元.db"), root / "放置.json"
+            repo = m.repository.NippouRepository(held["conn"])
+            line = ["機側", "L-1", "AIM", "中板", "NS1", "機側", "トット", "LVC"][n % 8]
+            shifts = [row("1", "07:00", "15:00"), row("2", "15:00", "22:50"), row("3", "22:50", "7:00"), row("昼", "08:00", "17:00")][:rng.choice([4, 4, 4, 3, 0])]
+            shifts += rng.choice([[], [], [row("4", "8:30", "17:15", (line,), 30, 90), row("5", "20:30", "05:15", (line,), 0, 120)], [row("1", "06:30", "x", (line,))]])
+            repo.replace_shift_rows(shifts)
+            base = now["at"] = datetime(2026, 8, 4, rng.choice([0, 6, 7, 8, 9, 12, 14, 15, 16, 22, 23]), rng.choice([0, 1, 30, 49, 50, 55]), n % 60)
+            days = [f"2026年{d.month}月{d.day}日" for d in (base - timedelta(days=k) for k in (0, 1, 2, 5, 20))]
+            names = ["1直", "2直", "3直", "4直", "日勤"]
+            keys = [(d, line, s, p) for d in days for s in names for p in (1, 2)] + [(days[0], "HVC", "1直", 1)]
+            held["decided"] = "" if n % 14 == 9 else line
+            m.work_context.reset()
+            ctx = m.work_context.get_context()
+            ctx.line = ctx.terminal_line = line
+            ctx.maru_sub = ctx.terminal_maru_sub = "3" if line == "中板" else ""
+            calc = m.shift_rows.calculator_for_line(repo.get_shift_rows(), line)
+            at = ctx.current_key(calc)
+            full = lambda key: typed_page(rng, m, key, True)                                             # noqa: E731
+            for key in rng.sample(keys, rng.randint(2, 7)) + [(*at, p) for p in range(1, rng.choice([1, 2, 3, 6]))]:
+                repo.save(*full(key), test=rng.random() < 0.05)
+            have = sorted(repo.list_keys())
+            for key in rng.sample(have, len(have) // 2):
+                repo.conn.execute("UPDATE daily_header SET dirty=0 WHERE report_date=? AND line=? AND shift=? AND page=?", key)
+            for key in rng.sample(have, rng.randint(0, min(3, len(have)))):
+                for hour in range(rng.randint(1, 3)):
+                    repo.conn.execute("INSERT INTO push_history (id, line, report_date, shift, pressed_at, worker, pressed_by, result) VALUES (?,?,?,?,?,?,?,?)",
+                                      (f"{key}{hour}", key[1], key[0], key[2], f"2026-08-0{rng.randint(1, 4)}T0{hour}:05:00", "人1", rng.choice(["", "人2　様", "(自動確定)"]), rng.choice(["送れた", "送るもの無し", "一部送れなかった", "送れなかった", "止めた"])))
+                if rng.random() < 0.5:
+                    repo.record_handover(*key[:3], taken_by="人3", findings="")
+            for key in rng.sample(have, rng.randint(0, 2)):
+                repo.conn.execute("INSERT OR REPLACE INTO backfill (report_date, line, shift, page, opened_at, terminal, note) VALUES (?,?,?,?,?,?,?)", (*key, "2026-08-04T08:00:00", rng.choice(["PC-1", ""]), rng.choice(["", "出し忘れ"])))
+            repo.conn.commit()
+            tables, steps = hand_rows(root / "手元.db"), []
+            for _ in range(24 if many else 10):
+                now["at"] = base + timedelta(minutes=rng.choice([0, 0, 1, 5, 60, 500]), seconds=rng.randint(0, 30))
+                have = sorted(repo.list_keys()) or keys[:1]
+                ctx.admin, held["right"] = rng.random() < 0.15, rng.random() < 0.1
+                held["note"] = "" if held["decided"] else "まだ決めていません"
+                held["buttons"] = {"shift": rng.random() < 0.9, "lot": rng.random() < 0.9}
+                held["factors"] = rng.choice([None, {"ex": 2, "setup": "1.25", "vc": "x"}])
+                held["rules"] = m.agg_exclude.Rules(**rng.choice([{}, {}, {}, {"workers": {"人1"}}, {"teams": {"甲"}, "roster": {"人1": "甲", "人2": "乙"}}]))
+                ctx.line, ctx.maru_sub = ctx.terminal_line, ctx.terminal_maru_sub
+                ctx.recall, ctx.anchor = m.nsv.RecallState(), m.shift_anchor.Anchor()
+                if rng.random() < 0.2:
+                    k = rng.choice(have)
+                    ctx.recall = m.nsv.RecallState(True, *k, was_current=rng.random() < 0.3)
+                    ctx.line = k[1]
+                if rng.random() < 0.5:
+                    d, s = rng.choice([at[::2], at[::2], at[::2], (rng.choice(days), rng.choice(names))])
+                    ctx.anchor = m.shift_anchor.start_key((d, line, s), base)
+                ctx.service_state.last_autosave = rng.choice([None, now["at"] - timedelta(seconds=rng.choice([5, 59, 61]), milliseconds=500)])
+                m.prev.gate().forget(), m.other.reset(), m.writer.reset()
+                key = ctx.current_key(cur_calc(ctx, repo, m))
+                page = ctx.recall.page if ctx.recall.active else (repo.latest_page(*key) or 1)
+                if rng.random() < 0.2:
+                    m.prev.gate().mark(*key)
+                if rng.random() < 0.3:
+                    seen = m.other.Seen([m.other.Page(p, "PC-2", f"2026-08-0{rng.choice([3, 4])}T08:0{p}:00") for p in range(rng.randint(0, 2))], m.other.Page(1, "PC-2", "2026-08-04T08:09:00"), rng.choice([1.0, 3.0]))
+                    m.other._seen[key] = seen
+                if rng.random() < 0.15:
+                    m.other._replaced[key] = m.other.Replaced("PC-3", "2026-08-04T07:00:00", {1}, 2.0)
+                saved = repo.load(*key, page)
+                head, rows = saved if saved and rng.random() < 0.5 else full((*key, page))
+                payload = typed_screen(rng, m, m.pm, key, rows, head)
+                if rng.random() < 0.2:
+                    payload["header"]["worker"] = rng.choice(["", " ", "人2", "人1・人2"])
+                if rng.random() < 0.8:
+                    spot = {"report_date": key[0], "shift": key[2], "page": page, "line": key[1]}
+                    spot |= rng.choice([{}, {}, {}, {}, {"page": page + 1}, {"page": str(page)}, {"page": "x"}, {"shift": rng.choice(names)}, {"report_date": days[1]}, {"line": "HVC"}, {"line": ""}])
+                    if rng.random() < 0.4:
+                        m.writer._WRITTEN_ASIDE[(*key, page)] = 50.0
+                        spot["loaded"] = rng.choice([49.5, "60.25", "x", 50.0, None, ""])
+                    payload["opened"] = spot
+                act = rng.choice(["open", "state", "state", "state", "state", "check", "mark", "save", "save", "save", "save", "save", "newpage", "newpage", "pick-shift", "start-next", "handover", "prev-shift-ack", "key", "verify", "verify",
+                                  "distribute-times", "distribute-times", "distribute-lot", "distribute-lot"])
+                if act == "newpage" and rng.random() < 0.8:                                    # 12行 打ち終えた紙
+                    payload["rows"] = full_sheet(rng)
+                    payload["confirm"] = rng.random() < 0.7
+                if act == "state":
+                    extra = {"row": rng.choice([1, 2, 5, 12, 13, "3"]), "changed": rng.choice(["MAI", "TUT", "CON", "KEN", "WEI", "SH", "LOT", ""]), "carried": [2, "3", 99],
+                             "stamp": {"row": rng.choice([1, 3, 12, 0, "2"]), "which": rng.choice(["start", "end", "shift_end", "x"])}, "copy_above": {"row": rng.choice([1, 2, 3, 6])}, "redo_weight": rng.choice([[1, 2], []]),
+                             "fill_packs": rng.choice([True, {"row": 2}])}
+                    payload |= {k: extra[k] for k in rng.sample(sorted(extra), rng.randint(0, 4))}
+                elif act == "check":
+                    payload["name"] = rng.choice([*payload["checks"], "無い"])
+                elif act == "mark":
+                    payload |= {"key": rng.choice(["ear", "ex", "store", "無い"]), "row": rng.choice([1, 2, "3", 12, 13, "x"])}
+                elif act == "save":
+                    payload |= rng.choice([{}, {}, {}, {"silent": True}, {"draft": True}])
+                    if rng.random() < 0.3:
+                        payload["shift_choice"] = rng.choice(["opened", "current", "x"])
+                    if rng.random() < 0.1:
+                        payload["rows"] = {}
+                elif act == "pick-shift":
+                    found = cur_calc(ctx, repo, m).candidates(now["at"], ctx.force_day_shift())
+                    c = rng.choice(found) if found and rng.random() < 0.8 else None
+                    payload = {"report_date": m.nsv.format_business_date(c.business_date), "shift": c.shift} if c else {"report_date": days[0], "shift": "1直"}
+                elif act == "handover":
+                    payload = rng.choice([{}, {"worker": " 人4 "}])
+                elif act == "verify" and rng.random() < 0.3:
+                    payload |= {"report_date": rng.choice(days), "shift": rng.choice(names)}
+                elif act.startswith("distribute"):
+                    payload["rows"] = spread_sheet(rng, payload["rows"])
+                    payload |= {"dry_run": rng.random() < 0.3, "focus_row": rng.choice([1, 2, 3, "4", "x", None, 12])}
+                calls.clear(), views.clear(), pressed.clear(), mark.clear()
+                held["overdue"].unlink(missing_ok=True)
+                before = hand_rows(root / "手元.db")
+                token = {"X-Tool-Token": "t", "Host": "127.0.0.1"}
+                args = {k: v for k, v in (payload.get("opened") or {}).items() if v is not None}
+                got = client.get(ways[act], query_string=args if act == "key" else {}, headers=token) if act in ("open", "key") else client.post(ways[act], json=payload, headers=token)
+                given = calls[0] if calls and calls[0]["act"] == act else None
+                if given is None:
+                    raise AssertionError((act, got.status_code, got.get_data(as_text=True)[:300]))
+                late = [v for v in views if v.pop("late")]
+                if "go" in mark:
+                    told = {"go": mark.pop("go")}
+                    if act == "newpage" and got.status_code != 200 or got.status_code == 500:
+                        raise AssertionError(got.get_data(as_text=True))
+                else:
+                    mark.update(snap())
+                    told = {"status": got.status_code, "body": views[-1]["told"] if act == "open" else got.get_json()}
+                    if act == "open":
+                        late = []
+                after = hand_rows(root / "手元.db")
+                place = lambda v: json.loads(json.dumps(enc(no_place(v, root))))                         # noqa: E731
+                steps.append({"now": now["at"].isoformat(), "given": place(given), "told": place(told), **place(dict(mark)), "views": [place(v) for v in late], "after": {k: v[2] for k, v in after.items() if before[k] != v}})
+            scenes.append({"tables": tables, "steps": steps})
+            held["conn"].close()
+    m.work_context.reset(), m.prev.gate().forget(), m.other.reset(), m.writer.reset()
+    return {"scenes": scenes}
+
+
+def cur_calc(ctx, repo, m):
+    calc = m.shift_rows.calculator_for_line(repo.get_shift_rows(), ctx.line)
+    return calc
+
+
+def full_sheet(rng) -> dict:
+    """12行 打ち終えた紙。たまに穴がある。"""
+    sheet, clock = {}, 420
+    for n in range(1, 13):
+        sheet[str(n)] = {"LOT": f"B{n:06}", "MAI": "10", "TUT": "1", "CON": "10", "KZ": f"{clock // 60:02}", "KH": f"{clock % 60:02}", "SZ": f"{(clock + 20) // 60:02}", "SH": f"{(clock + 20) % 60:02}"}
+        clock += 20
+    if rng.random() < 0.3:
+        sheet[str(rng.randint(2, 12))] = {}
+    if rng.random() < 0.15:
+        sheet["3"]["LOT"] = "B000002"
+    if rng.random() < 0.15:
+        sheet["4"]["SZ"] = "06"
+    return sheet
+
+
+def spread_sheet(rng, rows) -> dict:
+    """割り振る前の紙。ロットと梱包数があり、時刻は打っていない行が多い。"""
+    if rng.random() < 0.3:
+        return rows
+    sheet, lot = {}, 0
+    for n in range(1, rng.choice([2, 4, 7, 12]) + 1):
+        lot += rng.random() < 0.5 or n == 1
+        cells = {"LOT": f"C{lot:06}" if rng.random() < 0.6 or n == 1 else "", "MAI": rng.choice(["10", "50", ""]), "TUT": rng.choice(["1", "2"]), "VC": rng.choice(["", "V1", "V2"]), "ET": rng.choice(["", "", "EX"])}
+        if rng.random() < 0.25:
+            cells |= rng.choice([{"S": "0", "TH": "60", "break_range": "12:00〜13:00"}, {"S": "0", "TH": "10"}, {"S": "ア", "TH": "30"}, {"S": "0", "TH": "60"}, {"S": "0", "TH": "30", "SS": "V", "THS": "10", "STH": "V", "THT": "5", "S4": "V", "TH4": "5", "S5": "V", "TH5": "5"}])
+        if rng.random() < 0.3:
+            hour = rng.randint(7, 14)
+            cells |= {"KZ": f"{hour:02}", "KH": "00", "SZ": f"{hour:02}", "SH": "40"}
+        sheet[str(n)] = cells
+    return sheet
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日5_手元.json": nippou_hand, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
+         "日5_手元.json": nippou_hand, "日5_割り振り.json": entry_split, "日5_直.json": entry_shift, "日5_画面.json": entry_screen, "日6_送り.json": nippou_push, "日6_集計CSV.json": nippou_daily, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

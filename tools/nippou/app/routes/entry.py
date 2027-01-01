@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, NamedTuple, Optional
 
 from flask import Blueprint, jsonify, render_template, request
 
@@ -43,7 +43,7 @@ from nippou.services import lot_lookup
 from nippou.services.nippou_service import (NippouService,
                                             format_business_date)
 
-from .. import error_body, get_repo, shell
+from .. import entry_exe, error_body, get_repo, shell
 # どの画面からも使う「いまの直」の組み立て(段階2: 画面の道どうしで借りないよう `app/current.py` へ)。
 # 日報入力の道の中では、これまでどおりの名前で使う
 from ..current import (build_service, build_shift_calculator, current_calculator,  # noqa: F401
@@ -191,6 +191,9 @@ def _view(state, ctx, calc, *, message: str = "", focus: str = "",
     **渡さないと、書いた先と画面の表示が食い違います**(1直へ書いたのに
     画面は2直、という形で出ます)。
     """
+    told = entry_exe.view(state, key, message, problem)
+    if told is not None:
+        return told
     report_date, line, shift, page = key or _target(ctx, calc)
     _computed_totals_from_saved(state, report_date, line, shift, page)
     # 赤い行は先に数える ── ページの案内が「先に赤い行を直して」と言うため
@@ -219,11 +222,7 @@ def _view(state, ctx, calc, *, message: str = "", focus: str = "",
     body["lot_duplicates"] = _duplicate_lots(state)
     # 時間計算の断り。**入力は受け付けたうえで**画面に出す ── 打っている
     # 途中で保存できなくなるほうが困る(VBA は MsgBox で止めていた)
-    body["time_problem"] = None if problem is None else {
-        "row": problem.row, "reason": problem.reason,
-        "message": problem.message, "field": problem.field,
-        "sound": problem.sounds,
-    }
+    body["time_problem"] = entry_exe.problem_json(problem)
     # **直っていない行の印。** トーストは数秒で消えるので、画面から目を
     # 離すと「出ていた」ことごと消えます。行そのものに印を残して、
     # 保存(確定)でも止めます(`/api/entry/save`)
@@ -1110,14 +1109,18 @@ def index():
     # (`logic/tab_lock.py`「引き継いだタブの画面は古い」)
     from nippou import awake_clock
     tab_loaded_at = awake_clock.now()
-    state = _load_state(report_date, line, shift, page)
     # 開いたときに、ほかの端末がこの直を保存していないか見る(管理者が呼び出した直も)
     _scan_other_terminal(report_date, line, shift)
+    told = entry_exe.ask("open")
     # 2ページ目から: まだ何も打っていないページなら、前のページの最後の終了を
     # 1行目の開始へ(v4.35.1 `_carry_from_previous_page`)
-    _carry_from_previous_page(state, ctx, calc, (report_date, line, shift, page))
+    if told is not None:
+        view = told["body"]
+    else:
+        state = _load_state(report_date, line, shift, page)
+        _carry_from_previous_page(state, ctx, calc, (report_date, line, shift, page))
+        view = _view(state, ctx, calc)
     choices = presenter.stop_choices()
-    others = presenter.other_stop_codes(choices)
     from nippou.logic import input_shortcuts
     enter = input_shortcuts.enter_targets(
         c.family for c in presenter.COLUMNS if c.kind != "calc")
@@ -1162,7 +1165,7 @@ def index():
         # **画面に置き場所が無いと、次に送るときに消える**
         extra_families=presenter.EXTRA_FAMILIES,
         interleaf_choices=presenter.INTERLEAF_CHOICES,
-        view=_view(state, ctx, calc, other_codes=others),
+        view=view,
         # 保存を押すとここへ集計CSVが出ます。**押す前に見えるところへ**
         # ── グラフ画面と同じ `_out_dir.html` を使います
         out_dir=settings_view.output_dir_view(),
@@ -1186,6 +1189,9 @@ def update_state():
     判定する(`Same_Text`)。保存はしない。
     """
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.reply("state", payload)
+    if told is not None:
+        return told
     ctx = work_context.get_context()
     calc = current_calculator()
     # **古いページの中身で、いまのページの値を決めない**(v4.24.0)。決めた値と
@@ -1407,10 +1413,57 @@ def _focus_row(payload: dict, page: int) -> Optional[tuple[int, int]]:
     return (page, row) if 1 <= row <= constants.ROW_COUNT else None
 
 
+class _Spread(NamedTuple):
+    """割り振った結果。まだどこにも書いていない。"""
+
+    state: presenter.GridState
+    shift: tuple[str, str, str]
+    screen_key: Optional[tuple[str, str, str, int]]
+    problem: Any
+    save: list                      # (ページ, 画面の中身)。いま開いているページは入れない
+    summary: dict
+    message: str
+    extra: str
+
+
 def _distribute(*, lot: bool):
+    """「時間を割り振る」と「LOTで時間を割り振る」の道。開いているページは画面へ返し、ほかのページは保存する。"""
+    from nippou.services import page_writer
+
+    payload = request.get_json(silent=True) or {}
+    made = _spread(payload, lot=lot)
+    if not isinstance(made, _Spread):
+        return made
+    ctx, (report_date, line, shift) = work_context.get_context(), made.shift
+    try:
+        for n, state in made.save:
+            header, details = presenter.to_records(state, report_date, line, shift, n)
+            page_writer.save_page(get_repo(), header, details, by_screen=False)
+    except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
+        log.exception("時間の割り振りの保存に失敗しました")
+        return jsonify(error_body("save_failed", f"ほかのページを保存できませんでした: {exc}")), 500
+    # ほかのページを書き換えたので、その直の集計も作り直す(v4.46.3)。開いているページは画面の
+    # 保存で書くので、集計CSVはそのときに(書きかけのページを混ぜて書かない)
+    _refresh_summary(report_date, line, shift)
+    log_button_click("distribute_lot" if lot else "distribute_times", line=line, extra=made.extra)
+    body = _view(made.state, ctx, current_calculator(), problem=made.problem, key=made.screen_key)
+    body["distributed"] = made.summary
+    body["message"] = made.message
+    return jsonify(body)
+
+
+def _spread(payload: dict, *, lot: bool):
     """「時間を割り振る」(直の始めから終わりまで)と「LOTで時間を割り振る」(いまのロットだけ)の道。"""
+    told = entry_exe.ask("distribute-lot" if lot else "distribute-times", payload)
+    if told is not None and "go" not in told:
+        return jsonify(told["body"]), told["status"]
+    if told is not None:
+        go = told["go"]
+        return _Spread(entry_exe.state_from(go["state"]), tuple(go["key"]), tuple(go["screen_key"]) if go["screen_key"] else None, go["problem"],
+                       [(part["page"], entry_exe.state_from(part["state"])) for part in go["save"]], go["summary"], go["message"], go["extra"])
+
     from nippou.logic import time_split
-    from nippou.services import page_writer, shift_check
+    from nippou.services import shift_check
 
     # 画面を通さずに呼ばれても、使わない設定のボタンは動かさない(ボタンを出さないのは画面の親切)
     if not time_split_button("lot" if lot else "shift"):
@@ -1421,7 +1474,6 @@ def _distribute(*, lot: bool):
     refused = line_refusal()
     if refused:
         return refused
-    payload = request.get_json(silent=True) or {}
     ctx = work_context.get_context()
     calc = current_calculator()
     moved = screen_mismatch(ctx, calc, payload)
@@ -1573,38 +1625,25 @@ def _distribute(*, lot: bool):
             for family, value in w["set"]:
                 target.set(w["row"], family, value)
             target.set(w["row"], break_time.ROW_FAMILY, w["range"])
-    problem = None
-    try:
-        for n in sorted(pages):
-            found = _recalculate(pages[n], ctx, calc, shift=shift)
-            if n == page:
-                problem = found
-                continue
-            if not any(r["page"] == n for r in rows):
-                continue
-            header, details = presenter.to_records(pages[n], report_date, line, shift, n)
-            page_writer.save_page(repo, header, details, by_screen=False)
-    except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
-        log.exception("時間の割り振りの保存に失敗しました")
-        return jsonify(error_body("save_failed", f"ほかのページを保存できませんでした: {exc}")), 500
-    # ほかのページを書き換えたので、その直の集計も作り直す(v4.46.3)。開いているページは画面の
-    # 保存で書くので、集計CSVはそのときに(書きかけのページを混ぜて書かない)
-    _refresh_summary(report_date, line, shift)
-    log_button_click("distribute_lot" if lot else "distribute_times", line=line,
-                     extra=f"{report_date}/{shift} {len(rows)}行 {span_texts[0]}〜{span_texts[1]}")
-    body = _view(state, ctx, calc, problem=problem, key=screen_key)
-    body["distributed"] = summary
+    problem, save = None, []
+    for n in sorted(pages):
+        found = _recalculate(pages[n], ctx, calc, shift=shift)
+        if n == page:
+            problem = found
+        elif any(r["page"] == n for r in rows):
+            save.append((n, pages[n]))
     if lot_info:
-        body["message"] = (f"ロット {lot_info['lot']} の {len(rows)}行に {span_texts[0]}〜{span_texts[1]}"
-                           f"({span_total}分)を割り振りました")
+        message = (f"ロット {lot_info['lot']} の {len(rows)}行に {span_texts[0]}〜{span_texts[1]}"
+                   f"({span_total}分)を割り振りました")
     else:
-        body["message"] = (f"{shift} {start_text}〜{end_text}({total}分)を "
-                           f"{len(summary['pages'])}ページ {len(rows)}行に割り振りました")
+        message = (f"{shift} {start_text}〜{end_text}({total}分)を "
+                   f"{len(summary['pages'])}ページ {len(rows)}行に割り振りました")
     # 休憩の時刻ごとに、足したか・もう入っていたので足さなかったか(「12:00 の休憩はもう入っているので
     # 足しませんでした」)。昼稼働(有)の直は何も添えない
     if breaks_info.get("toast"):
-        body["message"] += "(" + "・".join(breaks_info["toast"]) + ")"
-    return jsonify(body)
+        message += "(" + "・".join(breaks_info["toast"]) + ")"
+    return _Spread(state, (report_date, line, shift), screen_key, problem, save, summary, message,
+                   f"{report_date}/{shift} {len(rows)}行 {span_texts[0]}〜{span_texts[1]}")
 
 
 def _last_lot_before(report_date: str, line: str, shift: str) -> Optional[tuple[str, str]]:
@@ -1897,6 +1936,9 @@ def _weight_question(state, payload: dict):
 def toggle_check():
     """チェックボックスの排他制御(`HdCh_排他制御` / `CheckBox_排他制御`)。"""
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.reply("check", payload)
+    if told is not None:
+        return told
     name = str(payload.get("name", ""))
     known = set(constants.HDCH_NAMES) | set(constants.DETAIL_CHECKBOX_NAMES)
     if name not in known:
@@ -1913,34 +1955,25 @@ def toggle_check():
     return jsonify(_view(state, ctx, calc, key=_screen_key(ctx, calc, payload)))
 
 
-@bp.post("/api/entry/save")
-def save():
-    """保存する(`NippouDB_Save` / `NippouDB_AutoSave` 相当)。
+class _Passed(NamedTuple):
+    """断る理由が無い。このあと保存する中身。"""
 
-    LOT重複は**保存する前に**断る。重複したまま保存すると後段の集計が
-    壊れる。
+    state: presenter.GridState
+    key: tuple[str, str, str, int]
+    problem: Any
+    now: datetime
+    current: tuple[str, str]
 
-    `silent=true` は自動保存 ── **保存してよいかはサーバが決める**
-    (`NippouService.autosave_reason`)。間引きの間隔も、呼出モード中に
-    他の直へ書かないことも、画面には判断できない。応答の `saved` で
-    「実際に保存したか」を返す。
 
-    【3つめ: `draft=true` ── 打ちかけを置いて、どこかへ移る】
-    ページを切り替える前に呼ばれます。**確定ではありません。**
+def _save_gate(payload: dict, *, draft: bool, silent: bool):
+    """保存してよいか。だめなら応答、よければ `_Passed`。"""
+    told = entry_exe.ask("save", payload)
+    if told is not None and "go" not in told:
+        return jsonify(told["body"]), told["status"]
+    if told is not None:
+        go = told["go"]
+        return _Passed(entry_exe.state_from(go["state"]), tuple(go["key"]), go["problem"], datetime.now(), tuple(go["current"]))
 
-    保存前チェック(7項目)も、行ごとの時間の断りも通しません ── 通すと
-    **1ページ目に間違いがあるだけで1ページ目を見に行けなくなります。**
-    直すために開きたいのに、直っていないから開けない。
-
-    間引き(`autosave_reason`)も外します。自動保存と違って、これは
-    「移る前に1度だけ」なので、待たされると打ちかけが消えます。
-
-    止めるのは確定のほう ── 「保存(確定)」と「共有へ保存」です。
-    """
-    payload = request.get_json(silent=True) or {}
-    # 打ちかけとして置くだけ。**確定ではないので関門を通さない**
-    draft = bool(payload.get("draft"))
-    silent = bool(payload.get("silent")) or draft
     ctx = work_context.get_context()
     calc = current_calculator()
     service = build_service(ctx, calc)
@@ -2227,6 +2260,47 @@ def save():
         log.info("空の紙は作りません key=%s", header.key())
         return jsonify(body), 422
 
+    return _Passed(state, key, problem, now, (current_date, current_shift))
+
+
+@bp.post("/api/entry/save")
+def save():
+    """保存する(`NippouDB_Save` / `NippouDB_AutoSave` 相当)。
+
+    LOT重複は**保存する前に**断る。重複したまま保存すると後段の集計が
+    壊れる。
+
+    `silent=true` は自動保存 ── **保存してよいかはサーバが決める**
+    (`NippouService.autosave_reason`)。間引きの間隔も、呼出モード中に
+    他の直へ書かないことも、画面には判断できない。応答の `saved` で
+    「実際に保存したか」を返す。
+
+    【3つめ: `draft=true` ── 打ちかけを置いて、どこかへ移る】
+    ページを切り替える前に呼ばれます。**確定ではありません。**
+
+    保存前チェック(7項目)も、行ごとの時間の断りも通しません ── 通すと
+    **1ページ目に間違いがあるだけで1ページ目を見に行けなくなります。**
+    直すために開きたいのに、直っていないから開けない。
+
+    間引き(`autosave_reason`)も外します。自動保存と違って、これは
+    「移る前に1度だけ」なので、待たされると打ちかけが消えます。
+
+    止めるのは確定のほう ── 「保存(確定)」と「共有へ保存」です。
+    """
+    payload = request.get_json(silent=True) or {}
+    # 打ちかけとして置くだけ。**確定ではないので関門を通さない**
+    draft = bool(payload.get("draft"))
+    silent = bool(payload.get("silent")) or draft
+    ctx = work_context.get_context()
+    passed = _save_gate(payload, draft=draft, silent=silent)
+    if not isinstance(passed, _Passed):
+        return passed
+    state, key, problem, now, (current_date, current_shift) = passed
+    report_date, line, shift, page = key
+    calc = current_calculator()
+    service = build_service(ctx, calc)
+    header, details = presenter.to_records(state, report_date, line, shift, page)
+
     # **書く前に**、ほかの端末がこの直を保存していないか見る(自動保存も)。この端末の
     # 知らない行があれば、この応答の帯で「保存すると置き換えます」と言います。止めはしません
     # ── 実際に置き換えるのは控えへ写すとき(`local_backup.flush` が覚える)
@@ -2415,6 +2489,9 @@ def pick_shift():
     from nippou.logic import shift_anchor
 
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.reply("pick-shift", payload)
+    if told is not None:
+        return told
     ctx = work_context.get_context()
     calc = current_calculator()
     now = datetime.now()
@@ -2447,6 +2524,9 @@ def start_next_shift():
     **止めっぱなしにしないための出口です。** 閉じるだけで次へ進む道が
     無いと、次に座った人は何を押せばよいのか分かりません。
     """
+    told = entry_exe.reply("start-next")
+    if told is not None:
+        return told
     from nippou.logic.shift_anchor import Anchor
 
     ctx = work_context.get_context()
@@ -2497,25 +2577,32 @@ def handover_take():
 
     # **誰が引き継いだかを残す。** 名前が無ければ断ります ── 記録に
     # 「誰か」が入らないなら、引き継ぎを残す意味がありません
-    saved = _load_state(report_date, line, shift,
-                        get_repo().latest_page(report_date, line, shift) or 1)
-    worker = handover_logic.worker_of([
-        payload.get("worker"), saved.header.get("worker")])
-    if not worker:
-        return jsonify(error_body(
-            "no_worker",
-            "先に「作業者を選ぶ」で、この直の作業者を決めてください。\n"
-            "引き継ぎには、引き継いだ人の名前が要ります。")), 422
+    told = entry_exe.ask("handover", payload)
+    if told is not None and "go" not in told:
+        return jsonify(told["body"]), told["status"]
+    if told is not None:
+        worker, count = told["go"]["worker"], told["go"]["count"]
+    else:
+        saved = _load_state(report_date, line, shift,
+                            get_repo().latest_page(report_date, line, shift) or 1)
+        worker = handover_logic.worker_of([
+            payload.get("worker"), saved.header.get("worker")])
+        if not worker:
+            return jsonify(error_body(
+                "no_worker",
+                "先に「作業者を選ぶ」で、この直の作業者を決めてください。\n"
+                "引き継ぎには、引き継いだ人の名前が要ります。")), 422
 
-    before = _handover(ctx, key=(report_date, line, shift))
-    if not before.any_left:
-        return jsonify({"message": "引き継ぐものはありません",
-                        "handover": before.as_dict()})
+        before = _handover(ctx, key=(report_date, line, shift))
+        if not before.any_left:
+            return jsonify({"message": "引き継ぐものはありません",
+                            "handover": before.as_dict()})
+        count = len(before.left)
 
     after = handover.take_over(get_repo(), current_key=(report_date, line, shift),
                                worker=worker, admin=ctx.editor)
     log_button_click("handover_take", line=line,
-                     extra=f"{worker} ← {len(before.left)}直")
+                     extra=f"{worker} ← {count}直")
     return jsonify({
         "message": ("前の直を引き継ぎました。入力を始められます。\n"
                     + "\n".join(handover.notes(after.left))),
@@ -2532,6 +2619,9 @@ def prev_shift_ack():
     直すたびにまた出ます ── そうなると読まずに閉じる癖がつき、本当に
     抜けた日にも気づけません。直が変われば忘れます。
     """
+    told = entry_exe.reply("prev-shift-ack")
+    if told is not None:
+        return told
     from nippou.logic import prev_shift
 
     ctx = work_context.get_context()
@@ -2564,6 +2654,13 @@ def shift_key():
     ctx = work_context.get_context()
     calc = current_calculator()
     report_date, line, shift, page = _target(ctx, calc)
+    # **ほかの端末がこの直を保存していないか**も1分ごとに見る(`services/other_terminal`)。
+    # 打っていない画面にも、保存する前に出せるように
+    from nippou.services import other_terminal
+    _scan_other_terminal(report_date, line, shift)
+    told = entry_exe.reply("key", request.args.to_dict())
+    if told is not None:
+        return told
     opened = _opened_key({"opened": {
         "report_date": request.args.get("report_date", ""),
         "shift": request.args.get("shift", ""),
@@ -2579,10 +2676,6 @@ def shift_key():
     # 見るだけになった瞬間は画面を塗り直す合図でもあります
     # (`static/js/shift_end.js`)
     standing = anchor_standing(ctx, calc)
-    # **ほかの端末がこの直を保存していないか**も1分ごとに見る(`services/other_terminal`)。
-    # 打っていない画面にも、保存する前に出せるように
-    from nippou.services import other_terminal
-    _scan_other_terminal(report_date, line, shift)
     return jsonify({
         "report_date": report_date, "line": line, "shift": shift, "page": page,
         "recall": ctx.recall.active,
@@ -2746,6 +2839,9 @@ def verify_shift():
     ctx = work_context.get_context()
     calc = current_calculator()
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.reply("verify", payload)
+    if told is not None:
+        return told
     report_date, line, shift, page = _target(ctx, calc)
     # 呼出モード中は、開いている過去の直を見る(画面と同じものを見せる)
     report_date = str(payload.get("report_date") or report_date)
@@ -2921,6 +3017,9 @@ def toggle_mark():
     (VBA も `CommandLook_For` で etc を読み直して塗り直していました)。
     """
     payload = request.get_json(silent=True) or {}
+    told = entry_exe.reply("mark", payload)
+    if told is not None:
+        return told
     key = str(payload.get("key", ""))
     if key not in etc_marks.BY_KEY:
         return jsonify(error_body("bad_mark", "その印はありません",
@@ -2944,43 +3043,19 @@ def toggle_mark():
     return jsonify(_view(state, ctx, calc, problem=problem, key=sheet))
 
 
-@bp.post("/api/entry/newpage")
-def new_page():
-    """新しいページを出す(VBA の「新規発行」に当たる)。
+class _Issue(NamedTuple):
+    state: presenter.GridState
+    key: tuple[str, str, str, int]
 
-    **紙は12行しかありません。** VBA は使い切ると `印刷用シート(2)`
-    `(3)` を新規発行して続きを打っていました(`UFdaily.Note` の
-    「分無し　新規発行してください」)。Web版にはその入口が無く、
-    12行目まで打つと**続きを打つ手立てがありませんでした。**
 
-    ここがやることは2つだけです:
+def _new_page_gate(payload: dict):
+    """いまのページを確定して、次のページを出してよいか。だめなら応答、よければ (画面の中身, 書き先)。"""
+    told = entry_exe.ask("newpage", payload)
+    if told is not None and "go" not in told:
+        return jsonify(told["body"]), told["status"]
+    if told is not None:
+        return _Issue(entry_exe.state_from(told["go"]["state"]), tuple(told["go"]["key"]))
 
-        1. いま画面にある12行を、いまのページとして保存する
-        2. 次のページを空で作る(以後 `_target` がそちらを開く)
-
-    **保存が先です。** 先にページを進めると、いま打った12行は
-    どこにも書かれないまま画面から消えます。
-
-    断るのは2つ:
-
-        呼出モード中  … 過去のページを直している最中に新しいページを作ると、
-                        どの直に足したのか押した人には分からない
-        いまのページが空  … 押し間違いで空のページが積み上がる。
-                        `page_count` は MAX([ページ]) なので、空のページを作ると
-                        ページ数だけが増える
-
-    【4ページ目からは一声かける ── **止めはしない**】
-    VBA は印刷用シートが3枚しか無く、そこが天井でした(12行×3ページ=36行)。
-    20年間それで足りていたので、4ページ目に来た時点でたいていは誤操作です。
-    それでも**打てなくはしません** ── 直の途中で「もう打てません」に
-    なるのが、日報ツールとして一番まずい止まり方だからです
-    (`logic/pages.new_page_warning`)。
-
-    聞き返しは 422 + `needs_confirm` で返し、画面が「はい」を取ってから
-    `{"confirm": true}` で通します。**判断はここではなくロックの外**に
-    置くので、他の道から呼んでも同じところを通ります。
-    """
-    payload = request.get_json(silent=True) or {}
     refused = line_refusal()
     if refused:
         return refused
@@ -3104,6 +3179,52 @@ def new_page():
         log.info("新規発行を止めました key=%s 件数=%d",
                  header.key(), len(gate.findings))
         return jsonify(body), 422
+
+    return _Issue(state, (report_date, line, shift, page))
+
+
+@bp.post("/api/entry/newpage")
+def new_page():
+    """新しいページを出す(VBA の「新規発行」に当たる)。
+
+    **紙は12行しかありません。** VBA は使い切ると `印刷用シート(2)`
+    `(3)` を新規発行して続きを打っていました(`UFdaily.Note` の
+    「分無し　新規発行してください」)。Web版にはその入口が無く、
+    12行目まで打つと**続きを打つ手立てがありませんでした。**
+
+    ここがやることは2つだけです:
+
+        1. いま画面にある12行を、いまのページとして保存する
+        2. 次のページを空で作る(以後 `_target` がそちらを開く)
+
+    **保存が先です。** 先にページを進めると、いま打った12行は
+    どこにも書かれないまま画面から消えます。
+
+    断るのは2つ:
+
+        呼出モード中  … 過去のページを直している最中に新しいページを作ると、
+                        どの直に足したのか押した人には分からない
+        いまのページが空  … 押し間違いで空のページが積み上がる。
+                        `page_count` は MAX([ページ]) なので、空のページを作ると
+                        ページ数だけが増える
+
+    【4ページ目からは一声かける ── **止めはしない**】
+    VBA は印刷用シートが3枚しか無く、そこが天井でした(12行×3ページ=36行)。
+    20年間それで足りていたので、4ページ目に来た時点でたいていは誤操作です。
+    それでも**打てなくはしません** ── 直の途中で「もう打てません」に
+    なるのが、日報ツールとして一番まずい止まり方だからです
+    (`logic/pages.new_page_warning`)。
+
+    聞き返しは 422 + `needs_confirm` で返し、画面が「はい」を取ってから
+    `{"confirm": true}` で通します。**判断はここではなくロックの外**に
+    置くので、他の道から呼んでも同じところを通ります。
+    """
+    payload = request.get_json(silent=True) or {}
+    passed = _new_page_gate(payload)
+    if not isinstance(passed, _Issue):
+        return passed
+    state, (report_date, line, shift, page) = passed
+    header, details = presenter.to_records(state, report_date, line, shift, page)
 
     try:
         page_writer.save_page(get_repo(), header, details, by_screen=True)

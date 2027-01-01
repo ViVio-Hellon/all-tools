@@ -175,7 +175,7 @@ def _by_exe(repo: NippouRepository, what: str, lines: set[str], **given: Any) ->
     from ..db.repository import this_pc
 
     base = SETTINGS.local_backup_base
-    return repo.by_exe_do("", what=what, base=follower.homes(base), files={ln: str(path_for(ln).relative_to(base)) for ln in lines}, editing=editing(), pc=this_pc(), **given)
+    return repo.by_exe_do("", what=what, base=follower.homes(base), files={ln: str(path_for(ln).relative_to(base)) for ln in sorted(lines)}, editing=editing(), pc=this_pc(), **given)
 
 
 def _take(result: "Result", got: dict[str, Any]) -> None:

@@ -13371,6 +13371,17 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
 
+## 日報入力の画面の計算も exe が受け持つ (v4.65.0)
+
+- 窓から開いたときは、`/` の画面1枚の中身と `/api/entry/*`(計算・印・排他・保存・新しいページ・割り振り・見張り・直を選ぶ・この直をチェック)の判断を、
+  日報複合ツールの exe(Rust、`src-tauri/biz/src/nippou/entry/`)がする。頼む側は `app/entry_exe.py`。
+- この端末が覚えていること(固定した直・呼出)の持ち主は、こちら1つ。exe には毎回渡し、変わったら受け取る。
+- 手元DB・控え・集計CSV へ**書く順番**は、こちら(書くこと自体は、それぞれの部品が exe に頼む)。
+- 答えが無いときは、これまでどおり Python が計算する(exe はこの道では手元DB に書かないので、最初からやり直せる)。
+- まだこちらに残る物: 作業者の一覧・停止の一覧・タブの取り合い・ロットの自動入力・直を閉じる。
+- 計算や検査を直したら、Rust の側も同じにする(違うと見本の試験が落ちる)。
+- 試験: 入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_entry.rs`(見本は `scripts/rust_golden.py`)。
+
 ## 手元DB と控えへ書くのも exe が受け持つ (v4.64.0)
 
 - 窓から開いたときは、手元DB(`local.sqlite3`)の日報・集計・待ち・記録と、控え(LocalBackup)に書くのは、日報複合ツールの exe(Rust)だけ。

@@ -16,6 +16,7 @@ use rusqlite::{params, Connection, Row};
 use sha1::{Digest, Sha1};
 
 use super::shift::ShiftRow;
+use super::entry::{around, checks};
 use crate::connection::{self, OpenError};
 use crate::line_names;
 use crate::pynum::Value;
@@ -320,6 +321,33 @@ impl Store {
         })
     }
 
+    /// そのラインのページ(テストの直を除く)
+    pub fn entry_keys(&self, line: &str) -> Done<Vec<PageKey>> {
+        self.all("SELECT report_date, line, shift, page FROM daily_header WHERE test_mark=0 AND line=?", [line], |r| {
+            Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?))
+        })
+    }
+
+    /// その直のページぜんぶ。明細の欄もぜんぶ
+    pub fn entry_pages(&self, (date, line, shift): &Key) -> Done<Vec<checks::Page>> {
+        let pages = self.all("SELECT page FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", [date, line, shift], |r| r.get::<_, i64>("page"))?;
+        pages.into_iter().filter_map(|page| self.entry_page(&(date.clone(), line.clone(), shift.clone(), page)).transpose()).collect()
+    }
+
+    /// 1ページ。無ければ `None`
+    pub fn entry_page(&self, key: &PageKey) -> Done<Option<checks::Page>> {
+        let given = params![key.0, key.1, key.2, key.3];
+        let head = self.all("SELECT * FROM daily_header WHERE report_date=? AND line=? AND shift=? AND page=?", given, |r| {
+            super::hand::HEAD.iter().map(|n| text(r, n)).collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        let Some(head) = head.into_iter().next() else { return Ok(None) };
+        let rows = self.all("SELECT * FROM daily_detail WHERE report_date=? AND line=? AND shift=? AND page=? ORDER BY row_no", given, |r| {
+            let cells = checks::CELLS.iter().map(|n| Ok((n.to_string(), text(r, &n.to_lowercase())?))).collect::<rusqlite::Result<_>>()?;
+            Ok(checks::Row { page: key.3, row_no: r.get("row_no")?, cells })
+        })?;
+        Ok(Some(checks::Page { page: key.3, head, rows }))
+    }
+
     /// 共有へ送るページ。無ければ `None`
     pub fn outgoing(&self, key: &PageKey) -> Done<Option<Outgoing>> {
         let given = params![key.0, key.1, key.2, key.3];
@@ -348,6 +376,42 @@ impl Store {
             sum.lots = self.lots(id)?;
             Ok((sum, rest))
         }).transpose()
+    }
+
+    /// その直のページの番号
+    pub fn page_numbers(&self, (date, line, shift): &Key) -> Done<Vec<i64>> {
+        self.all("SELECT page FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", [date, line, shift], |r| r.get(0))
+    }
+
+    /// 共有へ出していないページの直(ページの数だけ並ぶ)
+    pub fn unsent_shifts(&self) -> Done<Vec<Key>> {
+        self.all("SELECT * FROM daily_header WHERE dirty=1", [], |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))
+    }
+
+    /// ページごとの担当者の欄
+    pub fn page_workers(&self, (date, line, shift): &Key) -> Done<Vec<String>> {
+        self.all("SELECT worker FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", [date, line, shift], |r| text(r, "worker"))
+    }
+
+    /// 引き継いだ人と、その時刻
+    pub fn handover_of(&self, (date, line, shift): &Key) -> Done<Option<(String, String)>> {
+        let found = self.all("SELECT taken_by, taken_at FROM shift_handover WHERE report_date=? AND line=? AND shift=?", [date, line, shift], |r| Ok((text(r, "taken_by")?, text(r, "taken_at")?)))?;
+        Ok(found.into_iter().next())
+    }
+
+    /// 「共有へ保存」を押した記録(古い順)
+    pub fn pressed(&self, (date, line, shift): &Key) -> Done<Vec<around::Pressed>> {
+        self.all("SELECT * FROM push_history WHERE line=? AND report_date=? AND shift=? ORDER BY pressed_at, rowid", [line, date, shift], |r| {
+            Ok(around::Pressed { at: text(r, "pressed_at")?, result: text(r, "result")?, by: text(r, "pressed_by")?, worker: text(r, "worker")? })
+        })
+    }
+
+    /// 後日作成の印(開いた時刻・端末・理由)
+    pub fn backfill_of(&self, key: &PageKey) -> Done<Option<[String; 3]>> {
+        let found = self.all("SELECT opened_at, terminal, note FROM backfill WHERE report_date=? AND line=? AND shift=? AND page=?", params![key.0, key.1, key.2, key.3], |r| {
+            Ok([text(r, "opened_at")?, text(r, "terminal")?, text(r, "note")?])
+        })?;
+        Ok(found.into_iter().next())
     }
 
     /// その直の担当者(ページの順。重なりは1つに)
@@ -383,8 +447,9 @@ impl Store {
 
     /// 手元の時間用の行
     pub fn shift_rows(&self) -> Done<Vec<ShiftRow>> {
-        self.all("SELECT shift_key, start_time, end_time, target_lines FROM shift_config ORDER BY rowid", [], |r| {
-            Ok(ShiftRow::new(&text(r, "shift_key")?, &text(r, "start_time")?, &text(r, "end_time")?, &text(r, "target_lines")?))
+        self.all("SELECT shift_key, start_time, end_time, target_lines, early_min, overtime_min FROM shift_config ORDER BY rowid", [], |r| {
+            let row = ShiftRow::new(&text(r, "shift_key")?, &text(r, "start_time")?, &text(r, "end_time")?, &text(r, "target_lines")?);
+            Ok(ShiftRow { early: number(r, "early_min")? as i64, overtime: number(r, "overtime_min")? as i64, ..row })
         })
     }
 

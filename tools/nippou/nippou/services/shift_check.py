@@ -42,10 +42,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
-from ..db.models import DetailRecord
+from ..db.models import DetailRecord, HeaderRecord
 from ..db.repository import NippouRepository
 from ..logging_setup import get_logger
 from ..logic import save_checks
+from ..logic.fingerprint import HEADER_FIELDS
 from ..logic.save_checks import Finding
 from ..logic.shift import bounds_text
 from ..logic.work_time import shift_limit
@@ -219,6 +220,9 @@ def run(repo: NippouRepository, report_date: str, line: str, shift: str, *,
     **画面のページが空なら渡さなかったのと同じ**(保存済みで見る)。中身の無い
     画面で、保存済みのページを消したことにしない(空の状態で描く道もあるため)。
     """
+    told = _by_exe(repo, (report_date, line, shift), admin, codes, skip=skip, page=screen)
+    if told is not None:
+        return told
     if screen is not None and not _has_content(screen.details):
         screen = None
     details, pages, day_work = _details(repo, report_date, line, shift,
@@ -244,6 +248,24 @@ def run(repo: NippouRepository, report_date: str, line: str, shift: str, *,
     return CheckReport(report_date, line, shift, pages=pages,
                        rows=len(details), findings=blocking, skipped=skipped,
                        unsaved=unsaved)
+
+
+def _by_exe(repo: NippouRepository, key: tuple[str, str, str], admin: bool, codes: Optional[Sequence[str]], *,
+            act: str = "run", skip: bool = False, page: Optional[ScreenPage] = None) -> Optional[CheckReport]:
+    """exe(``src-tauri/biz/src/nippou/entry/checks.rs``)に確かめてもらう。頼まないときは None。"""
+    if not repo.by_exe():
+        return None
+    shown = page and {"page": page.page, "head": {name: str(getattr(page.header, name, "") or "") for name in HEADER_FIELDS},
+                      "rows": [{"page": d.page, "row_no": d.row_no, **{k: str(v or "") for k, v in vars(d).items() if k not in _KEY}} for d in page.details]}
+    told = repo.ask_exe("check", act=act, keys=[key], admin=admin, skip=skip, page=shown,
+                        codes=sorted(known_stop_codes() if codes is None else codes))
+    if told is None:
+        return None
+    read = lambda name: [Finding(**{k: v for k, v in f.items() if k not in ("where", "at_shift_end")}) for f in told[name]]   # noqa: E731
+    return CheckReport(*key, pages=told["pages"], rows=told["rows"], findings=read("findings"), skipped=read("skipped"), unsaved=told["unsaved"])
+
+
+_KEY = ("report_date", "line", "shift", "page", "row_no")
 
 
 def _has_content(details: Sequence[DetailRecord]) -> bool:
@@ -291,6 +313,10 @@ def run_for_save(repo: NippouRepository, report_date: str, line: str,
     返すのは :func:`save_checks.during_input` を通したものだけです ──
     最終時間と休憩は直の終わりの話で、ここでは見ません。
     """
+    told = _by_exe(repo, (report_date, line, shift), admin, codes, act="save",
+                   page=ScreenPage(page, HeaderRecord(report_date, line, shift, page, day_shift="有" if day_work else ""), details))
+    if told is not None:
+        return told
     others: list[DetailRecord] = []
     for saved in repo.saved_pages(report_date, line, shift):
         if saved == page:

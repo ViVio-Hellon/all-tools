@@ -178,6 +178,21 @@ def note_replaced(page_key: tuple, pc: str, saved_at: str) -> None:
 # ----------------------------------------------------------------------
 # 画面に出す一言
 # ----------------------------------------------------------------------
+def as_told() -> list[dict[str, Any]]:
+    """見つけたこと全部(画面の書き先を exe が決めるとき、まとめて渡す)。"""
+    def page(p: Optional[Page]) -> Optional[dict[str, Any]]:
+        return None if p is None else {"pc": p.pc, "saved_at": p.saved_at}
+
+    with _lock:
+        out = []
+        for key in {**_seen, **_replaced}:
+            seen, got = _seen.get(key), _replaced.get(key)
+            out.append({"key": list(key),
+                        "seen": None if seen is None else {"at": seen.at, "unknown": [page(p) for p in seen.unknown], "latest_other": page(seen.latest_other)},
+                        "replaced": None if got is None else {"at": got.at, "pc": got.pc, "saved_at": got.saved_at}})
+    return out
+
+
 def _when(saved_at: str, now: datetime) -> str:
     """'2026-10-05T09:00:00' → '09:00'(今日)/ '10/4 22:30'(ほかの日)。"""
     try:

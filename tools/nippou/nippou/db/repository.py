@@ -107,6 +107,12 @@ class NippouRepository:
         except follower.ExeFailed as exc:
             raise sqlite3.OperationalError(str(exc)) from exc
 
+    def ask_exe(self, what: str, **given):
+        """exe に、この手元DB を読んで計算してもらう。頼まない・答えが無いときは None(Python で計算する)。"""
+        from .. import follower
+
+        return follower.ask(what, places=follower.homes(self._home), **given) if self.by_exe() else None
+
     _BACKUP_QUEUE_SQL = ("INSERT OR REPLACE INTO backup_pending"
                          " (report_date, line, shift, page, queued_at) VALUES (?, ?, ?, ?, ?)")
 

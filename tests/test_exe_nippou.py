@@ -4,6 +4,7 @@
     見るだけの画面(集計・グラフ・締め・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴)→ 画面の HTML・応答の本文・CSV が同じ。ほかのラインの控えも読む
     日報の紙・下見・出力先に残す紙・保存した直と控えの一覧 → HTML と応答の本文が同じ。手元 → 控え → 共有 の順に探す
     VC計算と GW計算 → 応答の本文・印刷画面・VC計算マスタの中身・計算の記録が同じ
+    日報入力の画面(計算・検査・保存・新しいページ・時間の割り振り・見張り)→ HTML・応答の本文・手元DB が同じ
     Python の処理に戻す設定 → exe に頼まない
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -22,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV・手元DB と控えへの保存 は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存・日ごとの集計CSV・手元DB と控えへの保存・日報入力の画面 は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -142,6 +144,7 @@ class NippouTests(_exe.ExeCase):
         status, _, data = _exe.http(self.url + path, headers={"X-Tool-Token": self.token})
         text = self.steady(data.decode("utf-8")).replace(self.token, "<鍵>").replace(self.url, "<URL>")
         self.assertIn(status, wanted, text[:500])
+        text = re.sub(r'(loaded[^"]{0,9}"|loaded_at[^"]{0,9}")\d+\.\d+', r"\1<時計>", text)
         return re.sub(r"\d{1,2}:\d{2}(:\d{2})?|boot[-_a-z]*[\"'=: ]+[\w-]+", "<時刻>", text)
 
     def views(self, name: str, python: bool) -> list:
@@ -400,6 +403,59 @@ class NippouTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    def typed(self, name: str, python: bool) -> list:
+        """日報入力の画面: 開く・打つ・保存・新しいページ・割り振り・見張り・直の始末。いまの直へ書く。"""
+        self.open(name, python, "_nippou_push.py")
+        try:
+            def sheet(rows, **more):
+                cells = lambda n: {"LOT": f"G{n:06}", "KEN": "10", "MAI": "10", "TUT": "1", "CON": "10"}        # noqa: E731
+                return {"rows": {str(at): cells(n) for at, n in enumerate(rows, 1)}, "header": {"worker": "乙"}, "checks": {}, **more}
+
+            def post(what, body):
+                path, _, status, found = self.get(f"/api/entry/{what}", body)
+                text = re.sub(r"\d{1,2}:\d{2}(:\d{2})?", "<時刻>", json.dumps(found, ensure_ascii=False, sort_keys=True))
+                return [path, status, json.loads(re.sub(r"(あと|から)\d+(分|秒)", r"\1<数>\2", re.sub(r'("minutes_(?:left|over)": )-?\d+', r"\g<1>0", text)))]
+
+            out = [self.page("/"), post("state", sheet([1], row=1, changed="MAI")), post("state", {**sheet([1, 1]), "header": {}}), post("check", sheet([1], name="HdCh1")), post("check", sheet([1], name="無い")),
+                   post("mark", sheet([1], key="ex", row=1)), post("save", {**sheet([1]), "silent": True}), post("handover", {"worker": ""}), post("save", sheet([1])), post("handover", {"worker": "乙"}), post("prev-shift-ack", {})]
+            out += [post("save", sheet([1])), self.hand(), post("save", {**sheet([1, 2]), "draft": True}), post("save", sheet([])), post("newpage", sheet([1]))]
+            times = [f"{n * 10 // 60:02}{n * 10 % 60:02}" for n in range(13)]
+            full = sheet(range(1, 13))
+            start = {"1直": 7, "2直": 15, "3直": 23}[out[1][2]["shift"]]
+            for n, cells in enumerate(full["rows"].values()):
+                (a, b), (c, d) = ((f"{(start + int(x[:2])) % 24:02}", x[2:]) for x in times[n:n + 2])
+                cells.update(KZ=a, KH=b, SZ=c, SH=d)
+            out += [post("newpage", {**full, "confirm": True}), self.get("/api/shift/key?shift=1%E7%9B%B4&page=2"), self.page("/")]
+            key = {k: out[1][2][k] for k in ("report_date", "line", "shift")}
+            out += [post("save", sheet([20, 21], opened={**key, "page": 1})), post("save", sheet([20, 21], opened={**key, "page": 2})), post("verify", {}), post("verify", sheet([20], opened={**key, "page": 2}))]
+            self.assertTrue(self.raw("/api/settings/admin", {"enable": True, "password": desk_data.KEY})["admin"])
+            self.assertTrue(self.raw("/api/settings/time-split", {"enabled": True})["enabled"])
+            ended = sheet([20], focus_row=1)
+            ended["rows"]["1"].update(SZ=f"{(start + 4) % 24:02}", SH="00")       # 最後のロットは、終わりの時刻を打ってから
+            out += [post("distribute-lot", ended), post("distribute-times", {"dry_run": True, **sheet([20, 21])}), post("distribute-times", sheet([20, 21]))]
+            out += [self.raw("/api/settings/recall", {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1})["message"], post("state", {}), post("newpage", {}), post("start-next", {}), post("pick-shift", {}), self.page("/")]
+            out.append(self.settled())
+            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False), self.log()[-3000:])
+            return out
+        finally:
+            self._end(self.run_)
+
+    def test_日報入力の画面が_Rust_と_Python_で同じ(self) -> None:
+        # 2回とも同じ直で動くように、直の変わり目のすぐ前なら、過ぎるまで待つ
+        now = datetime.now()
+        left = min((h * 60 + m - now.hour * 60 - now.minute) % 1440 for h, m in ((0, 0), (7, 0), (15, 0), (22, 50)))
+        if left <= 3:
+            time.sleep(left * 60 + 5)
+        by_python, by_rust = self.typed("p", True), self.typed("r", False)
+        for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
+            if want != got and isinstance(want, dict):
+                want, got = ({k: v for k, v in a.items() if b.get(k) != v} for a, b in ((want, got), (got, want)))
+            self.assertEqual(want, got, number)
+        codes = [(x[0].rsplit("/", 1)[-1], x[1]) for x in by_python if isinstance(x, list) and isinstance(x[1], int)]
+        self.assertEqual([c for c in codes if c[1] != 200], [("check", 400), ("newpage", 422), ("save", 409), ("newpage", 422), ("pick-shift", 409)], "断るところは断る")
+        self.assertEqual([c for c in codes if "distribute" in c[0]], [("distribute-lot", 200)] + [("distribute-times", 200)] * 2)
+        self.assertIn("G000020", str(by_python[-1]["daily_detail"]), "打った行が手元DB に残る")
+
     def settled(self) -> dict:
         """控えへ写し終わるのを待って、手元DB を読む。"""
         def done():
@@ -423,7 +479,7 @@ class NippouTests(_exe.ExeCase):
             made = {name: [[re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(#[\w-]+)?|\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\d{8}-\d{6}(?=_)", "<毎回>", self.steady(str(v))) for v in row]
                            for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')]
                     for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' ORDER BY name").fetchall()}
-            return {**made, "page_removal": [r[1:] for r in made["page_removal"]]}         # 番号は毎回違う
+            return {**made, **{name: [r[1:] for r in made[name]] for name in ("page_removal", "push_history")}}         # 番号は毎回違う
         finally:
             conn.close()
 

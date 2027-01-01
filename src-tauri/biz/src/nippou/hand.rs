@@ -166,7 +166,7 @@ fn test_mark(conn: &Connection, key: &PageKey, before: Option<i64>, told: &J, mo
 }
 
 /// 1ページを保存する(入れ替える)
-fn save(conn: &Connection, given: &J, now: NaiveDateTime) -> Done<J> {
+pub fn save(conn: &Connection, given: &J, now: NaiveDateTime) -> Done<J> {
     let (head, rows) = (&given["head"], given["rows"].as_array().map_or(&[][..], Vec::as_slice));
     let key: PageKey = (text(head, "report_date").into(), text(head, "line").into(), text(head, "shift").into(), head["page"].as_i64().unwrap_or(1));
     let (print, saved_at) = (page_print(head, rows), iso(now));

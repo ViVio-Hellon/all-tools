@@ -7,6 +7,7 @@ mod backup;
 mod code99;
 mod daily;
 mod dashboard;
+pub mod entry;
 mod formula;
 mod gw;
 mod hand;
@@ -47,6 +48,7 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "backup_flush" => backup::flush(given, now),
         "backup_pull" => backup::pull(given, now),
         "backup_import" => backup::import(given, now),
+        "check" | "factor" | "entry" => entry::ask(what, given, now),
         "csv_day" => daily::answer(given),
         "agg" => view::agg(given, now),
         "graph" => view::graph(given, now),

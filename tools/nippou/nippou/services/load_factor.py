@@ -25,6 +25,7 @@ VBA の並びは `Array("1直","2直","3直")` の3つだけで、**日勤があ
 """
 from __future__ import annotations
 
+import sqlite3
 from contextlib import ExitStack
 
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from datetime import date
 from typing import Optional
 
 from ..db.models import DetailRecord, HeaderRecord
-from ..db.repository import NippouRepository
+from ..db.repository import NippouRepository, _test_mode, this_pc
 from ..logging_setup import get_logger
 from . import page_writer
 from ..logic import load_factor
@@ -152,6 +153,16 @@ def _factors_checked() -> tuple[dict[str, float], str]:
         return {}, f"用途名負荷係数算出を読めませんでした: {exc}"
 
 
+def _by_exe(repo: NippouRepository, act: str, key: tuple[str, str, str], table: Optional[dict[str, float]]):
+    """exe(``src-tauri/biz/src/nippou/entry/factor.rs``)に数え直してもらう。"""
+    from .. import follower
+    from . import local_backup
+
+    table, problem = _factors_checked() if table is None else (table, "")
+    return repo.by_exe_do(act, what="factor", keys=[key], table=table, problem=problem, pc=this_pc(), mode=_test_mode(),
+                          backup=follower.homes(local_backup.path_for(key[1])) if _not_own(key[1]) else [])
+
+
 def recalculate(repo: NippouRepository, report_date: str, line: str,
                 shift: str, *, table: Optional[dict[str, float]] = None
                 ) -> Applied:
@@ -163,6 +174,13 @@ def recalculate(repo: NippouRepository, report_date: str, line: str,
     """
     if not load_factor.applies(line):
         return Applied(Result(applied=False))
+
+    if repo.by_exe():
+        told = _by_exe(repo, "recalculate", (report_date, line, shift), table)
+        if not told["applied"]:
+            return Applied(Result(applied=False))
+        return Applied(Result(True, told["counts"], load_factor.Totals(told["lots"], told["coefficient"]), told["cleared"]),
+                       pages=told["pages"], written=told["written"])
 
     if table is None:
         table, problem = _factors_checked()
@@ -261,6 +279,12 @@ def recalculate_following(repo: NippouRepository, report_date: str, line: str,
     """
     if not load_factor.applies(line):
         return []
+    if repo.by_exe():
+        try:
+            return [tuple(key) for key in _by_exe(repo, "following", (report_date, line, shift), table)]
+        except sqlite3.Error:                     # 直した直は保存済み
+            log.exception("あとの直の係数を数え直せませんでした %s %s %s", report_date, line, shift)
+            return []
     changed: list[tuple[str, str, str]] = []
     for key in following_shifts(repo, report_date, line, shift):
         try:

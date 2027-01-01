@@ -38,6 +38,12 @@ def written_aside_at(key: tuple) -> Optional[float]:
         return _WRITTEN_ASIDE.get(tuple(key))
 
 
+def all_written_aside() -> dict[tuple, float]:
+    """覚えているもの全部(画面の書き先を exe が決めるとき、まとめて渡す)。"""
+    with _LOCK:
+        return dict(_WRITTEN_ASIDE)
+
+
 def reset() -> None:
     with _LOCK:
         _WRITTEN_ASIDE.clear()

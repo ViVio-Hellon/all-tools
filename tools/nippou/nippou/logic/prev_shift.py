@@ -112,6 +112,10 @@ class WarnGate:
         with self._lock:
             return (report_date, line, shift) in self._done
 
+    def marked(self) -> list[tuple[str, str, str]]:
+        with self._lock:
+            return sorted(self._done)
+
     def forget(self) -> None:
         with self._lock:
             self._done.clear()
