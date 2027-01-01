@@ -375,7 +375,7 @@ pub fn missing_table(e: Option<&AccessError>) -> bool {
     e.is_some_and(|e| e.number == Some(-2147217865) || ["入力テーブルまたはクエリ", "input table or query"].iter().any(|w| e.message.contains(w) || e.message.to_lowercase().contains(w)))
 }
 
-fn is_sqlite(path: &Path) -> bool {
+pub(crate) fn is_sqlite(path: &Path) -> bool {
     path.extension().is_some_and(|e| source_db::SUFFIXES.contains(&format!(".{}", e.to_string_lossy().to_lowercase()).as_str()))
 }
 
@@ -426,7 +426,7 @@ pub fn import_table(copier: &Copier, runner: &Runner, path: &Path, table: &str, 
 }
 
 /// Python の `csv.DictReader`。空の行は飛ばす。足りない欄は空、多い欄は捨てる。同じ名前の列は後の値
-fn dict_rows(text: &str) -> Vec<TextRow> {
+pub(crate) fn dict_rows(text: &str) -> Vec<TextRow> {
     let mut rows = csv_rows(text).into_iter().filter(|r| !r.is_empty());
     let Some(head) = rows.next() else { return vec![] };
     rows.map(|mut r| {

@@ -3754,11 +3754,353 @@ def nippou_find(rng, many):
             "guide": enc(m.standard_view.guide()), "timed": timed, "finds": finds}
 
 
+# ==================================================================
+# 日4 VC計算(計算・早見表・マスタの作成と更新・早見表のマス)
+# ==================================================================
+VC_NUMBERS = ["5", "8.25", "12", "47.5", "０.１", "0.1", "0.06", "0.125", "87", "95", "83", "198.4", "1e2", "0", "0.004", "-1", "x", "", "", " 20 ", ".5", "3000", "1_0", "٣", "1e30", "2510"]
+VC_LISTS = ["5, 8、10", "87", "95 87", "83/94", "12;14\n16", "", "x", "0", "1001", "1 2 3 4 5 6 7 8 9 10 11", "5.5", "8", "１０，20", "nan", "1e-7", "100000", "0.1234567"]
+VC_FILMS = ["0.1", "100", "100μm", "60 um", "0.06mm", "", "x", "-1", "1.5", "5μm", "2000", "0.123456789", "nan", "１２０µｍ", "1"]
+VC_OLD_BLOCKS = """CREATE TABLE "早見表ブロック" ("表示順" INTEGER NOT NULL DEFAULT 0, "品種名" TEXT NOT NULL UNIQUE, "業者名" TEXT NOT NULL DEFAULT '', "枠色" TEXT NOT NULL DEFAULT 'navy', "有効" INTEGER NOT NULL DEFAULT 1, "更新日時" TEXT)"""
+VC_OLD_VALUES = """CREATE TABLE "早見表値" ("品種名" TEXT NOT NULL REFERENCES "早見表ブロック"("品種名") ON UPDATE CASCADE ON DELETE RESTRICT, "内径" REAL NOT NULL, "肉厚" REAL NOT NULL, "長さ" INTEGER NOT NULL, "更新日時" TEXT, UNIQUE ("品種名", "内径", "肉厚"))"""
+
+
+def vc_old(path, db, seed, version):
+    """前の版のマスタ。版1 は、早見表を全部その場の数で持つ。"""
+    conn = sqlite3.connect(path, isolation_level=None)
+    db.create_schema(conn)
+    db.insert_seed(conn)
+    conn.execute("UPDATE 枚数定尺 SET 表示名 = 記号 WHERE 記号 <> 'M4'")
+    if version == "1":
+        conn.execute("DROP TABLE 早見表値")
+        conn.execute("DROP TABLE 早見表ブロック")
+        conn.execute(VC_OLD_BLOCKS)
+        conn.execute(VC_OLD_VALUES)
+        for order, name, vendor, tone, _product in seed.QUICK_BLOCKS:
+            conn.execute("INSERT INTO 早見表ブロック VALUES (?,?,?,?,1,'前')", [order, name, vendor, tone])
+        for name, rows in seed.QUICK_VALUES.items():
+            for inside, cells in rows.items():
+                conn.executemany("INSERT INTO 早見表値 VALUES (?,?,?,?,'前')", [(name, inside, a, b) for a, b in cells])
+        conn.execute("UPDATE アプリ設定 SET 値='0' WHERE キー='肉厚の逆算'")
+        conn.execute("DELETE FROM 変更履歴")
+    db.meta_set(conn, "schema_version", version)
+    conn.close()
+
+
+def vc_edit(rng, names):
+    """ほかの端末・マスタ管理が直した分。"""
+    return rng.choice([
+        f"UPDATE VC品種 SET VC厚={rng.choice([0.05, 0.2, 0.0875])} WHERE rowid={rng.randint(1, 6)}", "UPDATE アプリ設定 SET 値='四捨五入' WHERE キー='早見表の丸め'", "UPDATE アプリ設定 SET 値='0' WHERE キー='肉厚の逆算'",
+        "UPDATE アプリ設定 SET 値=' 1 ' WHERE キー='肉厚の逆算'", "UPDATE VC品種 SET 有効=0 WHERE rowid=2", "UPDATE 早見表ブロック SET 有効=0 WHERE rowid=3", "UPDATE 枚数定尺 SET 長さmm=1234.5, 表示名='' WHERE rowid=1", "UPDATE 枚数定尺 SET 有効=0",
+        "UPDATE VC品種 SET 内径=NULL, 備考='め\"も' WHERE rowid=3", "DELETE FROM VC内径選択肢 WHERE rowid=1", "INSERT INTO VC内径選択肢 VALUES ('V325系', 1, '特', 90.25, NULL)", "UPDATE アプリ設定 SET 値='題名, 2' WHERE キー='早見表タイトル'",
+        "UPDATE 早見表ブロック SET 計算品種='無い品種' WHERE rowid=2", "UPDATE VC品種 SET VC厚='あ' WHERE rowid=1", "UPDATE 早見表値 SET 長さ=NULL WHERE 品種名='R575B' AND 肉厚 > 10", "UPDATE 早見表値 SET 長さ='あ' WHERE rowid=1", "UPDATE _メタ SET 値='x' WHERE キー='revision'",
+        "DROP TABLE 変更履歴", "DELETE FROM アプリ設定", "UPDATE 早見表値 SET 長さ=12.75 WHERE 品種名='R575B' AND 肉厚=5"])
+
+
+def vc_ask(rng, names, blocks):
+    """画面からの頼みごと1つ。"""
+    fields = {k: rng.choice(VC_NUMBERS + ["12", "0.1", "87", "198.4"]) for k in ("coatu", "vcatu", "inside", "vclen", "prolen") if rng.random() < 0.85}
+    if rng.random() < 0.6:
+        fields.update(vcatu=rng.choice(["0.1", "0.06", "0.13"]), inside=rng.choice(["87", "95.04", "83"]))
+        fields.update(rng.choice([{"coatu": rng.choice(["5", "12.34", "47", "33.35"]), "vclen": rng.choice(["", "", "150"])}, {"coatu": "", "vclen": rng.choice(["60", "197.25", "0.04"])}]))
+    if rng.random() < 0.05:
+        fields.update(coatu=rng.choice([12, 5.5, None, True]))
+    name, block = rng.choice(names + ["無い品種"]), rng.choice(blocks + blocks + ["無い枠", ""])
+    what = rng.choice(["state", "select", "inside", "run", "run", "run", "quick", "settings", "quick-grid", "quick-grid", "quick-block", "quick-block", "quick-block/delete", "quick-block/source", "quick-cells/delete", "quick-cells/delete", "product/delete"])
+    body = {}
+    if what in ("select", "inside", "run"):
+        body = {"fields": fields, "product": rng.choice([name, name, None, 3])}
+        if rng.random() < 0.05:
+            body["fields"] = None
+    if what == "inside":
+        body["inside"] = rng.choice(["87", "95", "87.04", "90.3", "x", 95.0, None])
+        body["product"] = rng.choice(names[:2] + [name])
+    if what == "quick-grid":
+        body = {"block": block, "insides": rng.choice(VC_LISTS[:4] + ["88", "98", VC_LISTS[rng.randrange(len(VC_LISTS))]]), "thicknesses": rng.choice(["5, 8", "11 13", "5 11", "12 60", rng.choice(VC_LISTS)]), "length": rng.choice(["none", "product", "value", "value", "??"]),
+                "product": name, "vcatu": rng.choice(VC_FILMS[:5] + VC_FILMS), "fill_empty": rng.choice([True, False, 0, None]), "overwrite": rng.choice([True, False, 1])}
+        for key in rng.sample(sorted(body), rng.choice([0, 0, 1])):
+            del body[key]
+    if what == "quick-block":
+        fresh_name = rng.choice(["", "", "新しい品種", "新2", " 新 3 ", name])
+        body = {"product": name, "new_product": fresh_name, "new_vcatu": rng.choice(VC_FILMS[:5] + VC_FILMS), "new_vendor": rng.choice(["", " 業者 "]), "block": rng.choice(["", "", "枠1", "枠2", "枠 3", block]), "length": rng.choice(["formula", "fixed", None]),
+                "insides": rng.choice(["87", "88 90", rng.choice(VC_LISTS)]), "thicknesses": rng.choice(["5, 8", "11 13", rng.choice(VC_LISTS)]), "tone": rng.choice(["", "", "navy", "teal", "紫"])}
+    if what == "quick-block/delete":
+        body = {"block": rng.choice([block, f" {block} "])}
+    if what == "quick-block/source":
+        body = {"block": block, "product": rng.choice(["", "", name])}
+    if what == "quick-cells/delete":
+        body = {"block": block, "insides": rng.choice(["", "", "87", "95", "88", "500", rng.choice(VC_LISTS)]), "thicknesses": rng.choice(["", "5", "8 10", "500", rng.choice(VC_LISTS)])}
+    if what == "product/delete":
+        body = {"product": name}
+    return what, body
+
+
+def nippou_vc(rng, many):
+    from flask import Flask
+    db, grid, masters, seed, source_db, route = (importlib.import_module(n) for n in ("nippou.vc.db", "nippou.vc.grid", "nippou.vc.masters", "nippou.vc.seed", "nippou.source_db", "app.routes.vc"))
+    shell = Flask("vc")
+    shell.register_blueprint(route.bp)
+    web, clock, scenes = shell.test_client(), SimpleNamespace(at=datetime(2026, 8, 20, 9, 5, 0), root=None), []
+    asked = {"state": "GET", "quick": "GET", "settings": "GET"}
+    path_of = lambda: clock.root / "置き場" / "VC計算マスタ.sqlite3"
+    with contextlib.ExitStack() as stack:
+        for target, name, fake in ((masters, "master_path", path_of), (masters, "cache_path", lambda: clock.root / "控え" / "snap.json"), (source_db, "copy_dir", lambda: clock.root / "写し"), (source_db, "COPY_RETRY_WAIT_SEC", 0),
+                                   (db, "now_text", lambda: clock.at.strftime("%Y/%m/%d %H:%M:%S")), (db, "who", lambda: ("PC-1", "使う人")), (db, "date", SimpleNamespace(today=lambda: clock.at.date())), (db, "LOCK_RETRY_WAIT_SEC", 0),
+                                   (masters, "time", SimpleNamespace(monotonic=lambda: clock.at.timestamp())), (route, "_unlocked", lambda: True), (route.view, "place_view", lambda: {})):
+            stack.enter_context(mock.patch.object(target, name, fake))
+        for n in range(80 if many else 10):
+            clock.root = root = fresh("vc")
+            (root / "写し").mkdir()
+            path, kind = path_of(), ["新しい", "ある", "版1", "版2", "表が無い", "壊れた", "フォルダ無し", "ある", "設定だけ", "ある"][n % 10]
+            if kind != "フォルダ無し":
+                path.parent.mkdir()
+            made = []
+            if kind in ("ある", "版1", "版2"):
+                if kind == "ある":
+                    db.ensure_database(path)
+                else:
+                    vc_old(path, db, seed, kind[1])
+                conn = sqlite3.connect(path, isolation_level=None)
+                for _ in range(rng.choice([0, 0, 1, 3])):
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.execute(vc_edit(rng, []))
+                conn.close()
+            elif kind in ("表が無い", "設定だけ"):
+                conn = sqlite3.connect(path)
+                conn.execute("CREATE TABLE 一時 (値)" if kind == "表が無い" else 'CREATE TABLE "アプリ設定" ("キー" TEXT PRIMARY KEY, "値" TEXT NOT NULL DEFAULT \'\', "説明" TEXT NOT NULL DEFAULT \'\', "更新日時" TEXT)')
+                if kind == "表が無い":
+                    conn.execute("DROP TABLE 一時")
+                conn.close()
+            elif kind == "壊れた":
+                path.write_bytes(b"x" * 5000)
+            made = sql_rows(path) if kind != "壊れた" else "壊れた"
+            db._backed_up.clear()
+            masters.reset()
+            source_db.forget()
+            names, blocks, steps, kept = [p[1] for p in seed.PRODUCTS], [b[1] for b in seed.QUICK_BLOCKS], [], None
+            held_of = [None]
+            for _ in range(40 if many else 12):
+                clock.at += timedelta(seconds=rng.choice([1, 5, 20, 31]))
+                edits, moved, fresh_mark = [], "", False
+                if rng.random() < 0.15 and path.exists() and kind != "壊れた":
+                    conn = sqlite3.connect(path, isolation_level=None)
+                    for sql in [vc_edit(rng, names) for _ in range(rng.choice([1, 2]))]:
+                        with contextlib.suppress(sqlite3.Error):
+                            conn.execute(sql)
+                            edits.append(sql)
+                    conn.close()
+                    source_db.forget()
+                    fresh_mark = rng.random() < 0.7
+                    if fresh_mark:
+                        masters.invalidate()
+                elif rng.random() < 0.06 or (path.parent.parent / "よけた").exists():
+                    away = root / "よけた"
+                    if away.exists():
+                        away.rename(path.parent)
+                        moved = "戻す"
+                    elif path.parent.exists():
+                        path.parent.rename(away)
+                        moved = "よける"
+                what, body = vc_ask(rng, names, blocks)
+                with heard() as said:
+                    answer = web.open(f"/api/vc/{what}", method=asked.get(what, "POST"), **({} if what in asked else {"json": body}))
+                after = None if not path.exists() or kind == "壊れた" else sql_rows(path)
+                table = {k: v for k, v in (after or {}).items() if kept is None or kept.get(k) != v}
+                gone = sorted(set(kept or {}) - set(after or {}))
+                snap = root / "控え" / "snap.json"
+                cached, held = placed(json.loads(snap.read_text(encoding="utf-8")), root) if snap.exists() else None, held_of[0]
+                kept, held_of[0] = after, cached
+                rows = lambda t: {k: [v[0], v[1], v[2]] for k, v in t.items()}
+                steps.append({"at": clock.at.isoformat(), "edits": edits, "moved": moved, "fresh": fresh_mark, "what": what, "body": enc(body), "status": answer.status_code, "answer": placed(enc(answer.get_json()), root) if answer.status_code != 500 else None,
+                              "logs": placed([s for s in said if s[0] != "nippou.source_db" and s[1] != "ERROR"], root), "tables": rows(table), "gone": gone,
+                              "cache": None if cached == held else cached,
+                              "backups": sorted(p.name for p in (path.parent / "backup").glob("*")) if path.parent.exists() else []})
+            scenes.append({"kind": kind, "start": made, "steps": steps})
+    return {"scenes": scenes}
+
+
+# ==================================================================
+# 日4 GW計算(ロット・受注を引く・計算・内訳・図・印刷・記録)
+# ==================================================================
+GW_LOTS = ["N7131T0", "A123456", "B0", "C77", "G1", "G2", "O'1"]
+GW_ORDERS = ["J001", "J002", "J003", "J004", "J'5"]
+GW_LOT_COLUMNS = ["ﾛｯﾄ番号", "ｵｰﾀﾞｰ番号", "検査番号", "製造材質", "製造調質", "製造板厚", "製造板幅", "製造板丈", "用途ｺｰﾄﾞ", "設計_設備ｺｰｽ", "取引先名", "納入先名", "送り先名", "用途名", "梱包_合紙", "鋳造番号", "製品単重",
+                  *(f"{a}_{b}" for a in ("BOX最終実績", "BOX実績", "BOX設計") for b in ("板厚", "板幅", "板丈", "枚本数"))]
+GW_ORDER_COLUMNS = ["受注番号", "VC_表", "VC_裏", "合紙", "製品単重", "取引先名称", "納入先名称", "送り先名称", "包装仕様NO", "EX_輸出区分"]
+GW_MATERIALS = ["ダンプレート", "外装紙", "合紙", "帯鉄シール無", "帯鉄シール有", "PETバンド", "ポリシート", "縦バンドアングル", "ハードボード"]
+GW_FILMS = ["V325", "B500系", "白 VC", "<&\">", "重さ無し"]
+# 輸出の決まり(本物の取引先の名前は書かない): 取引先・納入先・バンド・合紙・縦バンド・覚え書き
+GW_RULES = [("得意ｱ(ｶ", "ABC 1", "PETバンド", True, 1, "新しい形"), ("得意ｲ", "納入ﾊ", "PETバンド", False, 1, ""), ("得意ｳ :ｼﾃﾝ", "納入ﾆ", "シール有", None, None, ""), ("得意ｴ", "", "PETバンド", None, 2, "")]
+GW_BANDS = ["シール無", "シール有", "PETバンド"]
+
+
+def gw_table(conn, name, columns, rows):
+    conn.execute(f'CREATE TABLE "{name}" ({", ".join(chr(34) + c + chr(34) for c in columns)})')
+    conn.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * len(columns))})', rows)
+
+
+def gw_source(rng, path, columns, rows, how):
+    """仕掛のファイル1つ。"""
+    if how == "無い":
+        return
+    if how == "壊れた":
+        path.write_bytes(b"x" * 3000)
+        return
+    conn = sqlite3.connect(path)
+    gw_table(conn, "別の表" if how == "表が無い" else "仕掛", columns, rows)
+    conn.commit()
+    conn.close()
+
+
+def gw_lot_row(rng, lot, second):
+    size = lambda: rng.choice([[1.5, 1000, 2000], ["0.8", "1219.5", "2438"], [None, None, None], ["", "0", 0.0], [2, "x", 1500.25], [3.0, 1524.0, 3048.0]])
+    row = [lot, rng.choice(GW_ORDERS), "K-1", "A5052P", "H34", *size(), "H176", rng.choice(["GCT-1", "xｇｆｓ", "GSS", "1CL", None, ""]), "取引 1", "納入<1>", "送り1", "用途1", rng.choice(["1", "", None]), 12345.0, rng.choice([" 12.5 ", 8.0, None])]
+    for head in ("BOX最終実績", "BOX実績", "BOX設計"):
+        row += size() if rng.random() < 0.6 else [None, "", 0]
+        row.append(rng.choice(["120", 50.0, None, "0", "x"]))
+    return row
+
+
+def gw_order_row(rng, order):
+    customer, delivery = rng.choice([("得意ｱ(ｶ", "ABC 1"), ("得意ｱ(ｶ", "ほか"), ("得意ｲ", " 納入ﾊ "), ("得意ｳ :ｼﾃﾝ", "納入ﾆ"), ("得意ｴ", "どこでも"), ("得意1", "納入1"), ("得意1", None)])
+    return [order, rng.choice(["V325", " B500系 ", "", None]), rng.choice(["V325", "", None]), rng.choice(["1", 1, "0", None, " 1"]), rng.choice([12.345, "8", "x", None]), customer, delivery, "送り1", rng.choice(["7P0106", "1P0001", "", None]), "E"]
+
+
+def gw_payload(rng):
+    """画面の「計算する」の中身。"""
+    width = rng.choice([1000, 1219.5, "1250", 1524, 600, 1300, 2000])
+    vertical = rng.choice([0, 1, 1, 2, "2"])
+    out = {"thickness_mm": rng.choice([0.8, "1.5", 3, 12.345]), "width_mm": width, "length_mm": rng.choice([2000, "2438.4", 3048, 1200.5]), "count": rng.choice([100, "55", 7, 1, 1234]), "vertical_bands": vertical,
+           "horizontal_bands": 4 if vertical == 1 and rng.random() < 0.8 else rng.choice([2, 3, 4, "5", 4.5]), "pack_height_mm": rng.choice([5000, 20000, "4800.5"]), "pallet_weight_kg": rng.choice([35, "42.5", 60.25]), "stack_pattern": rng.choice([1, 1, 2, 3, "2", 2.7, 9, None]),
+           "input_weight_kg": rng.choice(["", 1234.5, "980", 0, None]), "pack_spec_no": rng.choice(["7P0106", "1P0001", ""]), "band_kind": rng.choice(GW_BANDS + GW_BANDS[:1] + ["無いバンド", ""] if rng.random() < 0.15 else GW_BANDS),
+           "lot_no": rng.choice(["N7131T0", "", " A1 ", None]), "order_no": rng.choice(["J001", "", '"J,2"']), "use_combined_load": rng.choice([False, False, True, "on", "0"]), "combined_load_kg": rng.choice(["", 12.5, "100", 0])}
+    film = rng.random()
+    if film < 0.6:
+        out.update(use_vc=rng.choice([True, "1"]), vc_side_a=rng.choice([True, True, False]), vc_side_b=rng.choice([True, False, "false"]), vc_name_a=rng.choice(GW_FILMS[:4] + GW_FILMS[:2] + ["", "無い", "重さ無し"]), vc_name_b=rng.choice(GW_FILMS[:3] + ["", None, "無い"]))
+    if rng.random() < 0.7:
+        out["flags"] = {k: rng.choice([True, True, True, False, "on", 0]) for k in ("dunplate", "outer_paper", "interleaf", "band", "poly_sheet", "angle", "hardboard") if rng.random() < 0.9}
+    if rng.random() < 0.3:
+        key = rng.choice(["thickness_mm", "width_mm", "length_mm", "count", "vertical_bands", "horizontal_bands", "pack_height_mm", "pallet_weight_kg", "stack_pattern", "combined_load_kg", "flags"])
+        out[key] = rng.choice([0, -1, "x", None, 3, 1.5, 100, "１２", True, [1], "1e400", "nan"])
+    return out
+
+
+def gw_args(rng):
+    """印刷の URL に付く字。"""
+    out = {k: str(v) for k, v in gw_payload(rng).items() if k != "flags" and v is not None}
+    for key in ("use_vc", "vc_side_a", "vc_side_b", "use_combined_load"):
+        if key in out:
+            out[key] = "1" if out[key] in ("True", "1", "on") else "0"
+    out.update({k: rng.choice(["", " 値1 ", "<b>&'\""]) for k in ("material", "temper", "customer", "course", "unit_weight_kg") if rng.random() < 0.6})
+    if rng.random() < 0.5:
+        out["g_course"] = rng.choice(["GCT", "GFS/製造", "GSS/設計", ""])
+    if rng.random() < 0.8:
+        out["flags"] = ",".join(rng.sample(["dunplate", "outer_paper", "interleaf", "band", "poly_sheet", "angle", " hardboard "], rng.choice([7, 7, 5, 0])))
+    if rng.random() < 0.7:
+        out["packs"] = rng.choice(["1", "3", "", "2.9", "500", "0", "x", "nan", "inf"])
+    if rng.random() < 0.5:
+        out["print"] = rng.choice(["1", "0"])
+    return out
+
+
+def gw_hide(v, root):
+    """実行のたびに変わるもの(大きさ・時刻の印・OS の言い方)を消す。"""
+    if isinstance(v, dict):
+        return {k: "<印>" if k in ("stamp", "master_stamp") and isinstance(x, str) and re.fullmatch(r"\d+-\d+", x) else "<大きさ>" if k == "size" and isinstance(x, int) else gw_hide(x, root) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [gw_hide(x, root) for x in v]
+    if isinstance(v, str):
+        return re.sub(r'"size": \d+', '"size": 0', re.sub(r"\[(Errno|WinError) \d+\][^':]*:", "<理由>:", v.replace(str(root), "<場所>")))
+    return v
+
+
+def nippou_gw(rng, many):
+    from flask import Flask
+    config, route, master, record, source_db, context = (importlib.import_module(n) for n in ("nippou.config", "app.routes.gw", "nippou.access_bridge.gw_master", "nippou.services.gw_record", "nippou.source_db", "nippou.work_context"))
+    auto = importlib.import_module("nippou.logic.gw_autoselect")
+    rules, pet = tuple(auto.ExportRule(*r) for r in GW_RULES), ("得意ｱ(ｶ",)
+    shell = Flask("gw")
+    shell.register_blueprint(route.bp)
+    shell.config["STATIC_STAMP"] = "印1"
+    web, clock, scenes = shell.test_client(), SimpleNamespace(at=datetime(2026, 8, 30, 9, 5, 7), root=None, line="", form="csv", shared=None, versions={}), []
+
+    class At(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.at
+    with contextlib.ExitStack() as stack:
+        for target, name, fake in ((source_db, "copy_dir", lambda: clock.root / "写し"), (source_db, "COPY_RETRY_WAIT_SEC", 0), (master, "READ_RETRY_WAIT_SEC", 0), (record, "datetime", At), (route, "datetime", At), (record, "pc_name", lambda: "PC_1"), (record, "user_name", lambda: "使う人"),
+                                   (record, "versions", lambda stamp="": clock.versions), (record, "record_format", lambda: clock.form), (record, "local_folder", lambda: clock.root / "手元" / "GW計算記録"), (record, "shared_folder", lambda line: clock.shared),
+                                   (context, "get_context", lambda: SimpleNamespace(line=clock.line)), (auto, "EXPORT_RULES", rules), (auto, "PET_CUSTOMERS", pet)):
+            stack.enter_context(mock.patch.object(target, name, fake))
+        for n in range(120 if many else 14):
+            clock.root = root = fresh("gw")
+            for folder in ("写し", "一つ目", "二つ目"):
+                (root / folder).mkdir()
+            how = lambda good: rng.choice(["ある"] * good + ["無い", "壊れた", "表が無い"])
+            pairs = {}
+            for name, columns, make in (("SIKALOT", GW_LOT_COLUMNS, lambda second: [gw_lot_row(rng, lot, second) for lot in GW_LOTS if rng.random() < 0.7]),
+                                        ("SIKAHIKI", ["ﾛｯﾄ番号", "受注番号", "引当番号", "引当数量", "引当調整NO"], lambda second: [[lot, rng.choice([*GW_ORDERS, " J001 ", "", None]), rng.choice(["2", "10", 1, None]), rng.choice(["5枚", 30.0, None, ""]), rng.choice([None, "", "調1"])]
+                                                                                                                 for lot in GW_LOTS for _ in range(rng.choice([0, 1, 1, 2, 3]))]),
+                                        ("SIKAODR", GW_ORDER_COLUMNS, lambda second: [gw_order_row(rng, order) for order in GW_ORDERS if rng.random() < 0.8])):
+                paths = [root / "一つ目" / f"{name}.sqlite3", root / "二つ目" / f"{name}2.db"][:rng.choice([1, 2, 2, 2])]
+                for index, path in enumerate(paths):
+                    gw_source(rng, path, columns, make(index > 0), how(6 if index == 0 else 8))
+                pairs[name] = paths
+            heavy = root / "一つ目" / "梱包資材マスタ.sqlite3"
+            if n % 7 != 6:
+                conn = sqlite3.connect(heavy)
+                kept = [m for m in GW_MATERIALS if rng.random() < (0.97 if n % 7 else 0.8)]
+                gw_table(conn, "資材", ["番号", "梱包資材名", "単位質量", "係数"], [] if n % 7 == 5 else [[i, m, rng.choice([0.5, "0.123", 1, 0.0875]), rng.choice([1, 1.05, "1.1"])] for i, m in enumerate(kept)])
+                gw_table(conn, "VC", ["品名", "単位質量", "係数"], [[f, 0 if f == "重さ無し" else rng.choice([0.06, "0.0455"]), rng.choice([1, 1, 1.2])] for f in GW_FILMS] + [[None, 1, 1], ["V325", 9, 9]])
+                conn.commit()
+                conn.close()
+                made_at = datetime(2026, 7, 1, 8, 0, 9) + timedelta(seconds=rng.randrange(10 ** 6))
+                os.utime(heavy, (made_at.timestamp(), made_at.timestamp()))
+            clock.line, clock.form, clock.shared = rng.choice(["", "機側", "A/B"]), rng.choice(["csv", "jsonl", "both"]), root / "共有" / "GW計算記録" if rng.random() < 0.6 else None
+            clock.versions = {"nippou": "4.1.0", **({"app": "1.2.3"} if rng.random() < 0.7 else {}), "stamp": "印1"}
+            blocked = [name for name in ("手元", "共有") if rng.random() < 0.12]
+            for name in blocked:
+                (root / name).mkdir()
+                (root / name / "GW計算記録").write_bytes(b"")
+            files = {str(p.relative_to(root)): sql_rows(p) if p.read_bytes()[:3] == b"SQL" else "壊れた" for p in sorted(root.glob("*つ目/*"))}
+            settings = SimpleNamespace(gw_lot_master_paths=pairs["SIKALOT"], gw_hiki_master_paths=pairs["SIKAHIKI"], gw_order_master_paths=pairs["SIKAODR"], gw_material_master_path=heavy, gw_material_master_table="資材", gw_vc_master_table="VC", gw_shared_table_name="仕掛", access_backend="cscript")
+            source_db.forget()
+            steps, last = [], {}
+            with mock.patch.object(config, "SETTINGS", settings), mock.patch.object(master, "SETTINGS", settings):
+                for _ in range(25 if many else 9):
+                    clock.at += timedelta(seconds=rng.choice([1, 50, 40000]))
+                    what = rng.choice(["calculate", "calculate", "calculate", "print", "print", "lot", "lot", "order", "names", "stamp", "records"])
+                    body = {"calculate": gw_payload, "print": gw_args, "lot": lambda r: {"lot_no": r.choice([*GW_LOTS, *GW_LOTS, "ｎ７１３１ｔ０", "a-123456789", "", "無い", None, "Z9"])},
+                            "order": lambda r: {"order_no": r.choice([*GW_ORDERS, " J001 ", "", "J9", None]), **r.choice([{}, {"vertical_bands": r.choice([0, 1, "2", "x", None])}])}}.get(what, lambda r: {})(rng)
+                    # 無限大などは、Rust は答えず日報(Python)に任せる。記録も Python が残す
+                    strange = any(w in json.dumps({k: v for k, v in body.items() if k not in ("packs", "flags")}) for w in ("1e400", '"nan"'))
+                    with heard() as said, mock.patch.object(record, "append", (lambda *a, **k: {}) if strange else record.append):
+                        try:
+                            if what == "print":
+                                got = web.get("/report/gw", query_string=body)
+                                answer, status = {"html": got.get_data(as_text=True)}, got.status_code
+                            elif what in ("names", "records"):
+                                answer, status = route._vc_names() if what == "names" else record.recent(300), 200
+                            else:
+                                got = web.open("/api/gw/" + {"stamp": "master"}.get(what, what), method="GET" if what == "stamp" else "POST", **({} if what == "stamp" else {"json": body}))
+                                answer, status = got.get_json(), got.status_code
+                        except Exception:
+                            answer, status = None, 500
+                    written = {str(p.relative_to(root)): gw_hide(p.read_bytes().decode("utf-8"), root) for p in sorted(root.glob("*/GW計算記録/*"))}
+                    steps.append({"at": clock.at.isoformat(), "what": what, "body": enc(body), "status": status, "strange": strange, "answer": gw_hide(enc(answer), root) if status != 500 and not strange else None,
+                                  "logs": gw_hide([s for s in said if s[0] != "nippou.source_db" and s[1] != "ERROR"], root) if status != 500 and not strange else None,
+                                  "problems": gw_hide(dict(record._problems), root), "files": {k: v for k, v in written.items() if last.get(k) != v}})
+                    last = written
+            scenes.append({"files": files, "blocked": blocked, "paths": {k: [str(p.relative_to(root)) for p in v] for k, v in pairs.items()}, "heavy_at": made_at.isoformat() if n % 7 != 6 else "", "line": clock.line, "format": clock.form, "shared": clock.shared is not None, "versions": clock.versions, "steps": steps})
+            record._problems.update(local="", shared="")
+    return {"rules": [dataclasses.asdict(r) for r in rules], "pet_customers": list(pet), "pet_specs": list(auto.PET_PACK_SPECS), "scenes": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
-         "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find}
+         "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw}
 
 
 def text_of(data) -> str:

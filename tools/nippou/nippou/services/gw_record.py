@@ -381,6 +381,11 @@ def recent(limit: int = 300) -> list[dict[str, Any]]:
     return rows[:limit]
 
 
+def take_problems(found: dict[str, str]) -> None:
+    """exe(Rust)が記録したときの、書けなかったわけを受け取る(画面に出す)。"""
+    _problems.update({k: str(found.get(k) or "") for k in _problems})
+
+
 def status(line: str = "") -> dict[str, str]:
     """どこへ書いているか・書けていないか(記録の画面に出す)。"""
     shared = shared_folder(line)

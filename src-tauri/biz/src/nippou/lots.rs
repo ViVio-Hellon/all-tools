@@ -24,7 +24,7 @@ use crate::pytime::iso_date;
 
 const NAME: &str = "nippou.presenters.lot_search";
 const ALL: &str = "*";
-const LOT_LENGTH: usize = 7;
+pub(super) const LOT_LENGTH: usize = 7;
 const RECALL_LOCAL: &str = "/api/settings/recall";
 const RECALL_BACKUP: &str = "/api/records/backup/open";
 

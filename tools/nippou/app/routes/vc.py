@@ -33,8 +33,10 @@ from typing import Any, Optional
 from flask import Blueprint, jsonify, render_template, request
 
 from nippou import admin_password, user_settings, work_context
+from nippou.follower import ExeFailed
 from nippou.logging_setup import get_logger, log_button_click
 from nippou.presenters import vc as view
+from nippou.services import exe_desk
 from nippou.vc import grid, masters
 from nippou.vc.calc import Fields, calculate, select_product
 from nippou.vc.masters import Snapshot
@@ -81,6 +83,12 @@ def _fields(body: dict) -> Optional[Fields]:
     return Fields.from_dict(raw or {})
 
 
+def _ask(what: str, body: dict):
+    """exe(Rust)に頼んだ答え。頼まないときは None(下の Python で計算する)。"""
+    got = exe_desk.vc(what, body)
+    return None if got is None else (jsonify(got["body"]), got["status"])
+
+
 def _bad_fields():
     return jsonify(error_body("bad_request", "fields の形が違います。")), 400
 
@@ -94,7 +102,7 @@ def _reply(snap: Snapshot, *, fields: Fields, product: Optional[str],
 
 @bp.get("/api/vc/state")
 def state():
-    return jsonify({"state": view.state(masters.current())})
+    return _ask("state", {}) or jsonify({"state": view.state(masters.current())})
 
 
 @bp.post("/api/vc/select")
@@ -104,6 +112,9 @@ def select():
     fields = _fields(body)
     if fields is None:
         return _bad_fields()
+    answer = _ask("select", body)
+    if answer is not None:
+        return answer
     name = str(body.get("product") or "")
     snap = masters.current()
     product = snap.product(name)
@@ -123,6 +134,9 @@ def choose_inside():
     fields = _fields(body)
     if fields is None:
         return _bad_fields()
+    answer = _ask("inside", body)
+    if answer is not None:
+        return answer
     name = str(body.get("product") or "")
     wanted = parse_number(str(body.get("inside") or ""))
     snap = masters.current()
@@ -150,6 +164,9 @@ def run():
     fields = _fields(body)
     if fields is None:
         return _bad_fields()
+    answer = _ask("run", body)
+    if answer is not None:
+        return answer
     snap = masters.current()
     result = calculate(fields, snap.sheets, reverse=snap.reverse_enabled())
     payload: dict[str, Any] = {"result": result.to_dict()}
@@ -171,6 +188,9 @@ def _unlocked() -> bool:
 
 
 def _quick_body(message: str = "") -> dict[str, Any]:
+    got = None if message else exe_desk.vc("quick", {})
+    if got is not None:
+        return _opened(got["body"])
     snap = masters.current()
     body = view.quick(snap)
     body["grid"] = {"can_edit": _unlocked(), "blocks": [], "products": [],
@@ -182,6 +202,13 @@ def _quick_body(message: str = "") -> dict[str, Any]:
             body["grid"]["products"] = grid.products(masters.master_path())
         except Exception as exc:                  # noqa: BLE001 - 表は出す
             log.warning("早見表の枠の一覧を読めませんでした: %s", exc)
+    return body
+
+
+def _opened(body: dict[str, Any]) -> dict[str, Any]:
+    """exe の答えに、マスタを直せる状態かを足す(鍵は日報が持つ)。"""
+    if "grid" in body:
+        body["grid"]["can_edit"] = _unlocked()
     return body
 
 
@@ -217,11 +244,20 @@ def _need_key(body: dict, what: str):
         "(設定・管理者の「鍵を開ける」でも開けられます)。")), 403
 
 
-def _grid_write(body: dict, what: str, button: str, run):
+def _grid_write(body: dict, what: str, button: str, run, do: str):
     """早見表を書く口の共通の形。鍵 → マスタに届くか → 書く → 状態一式で返す。"""
     denied = _need_key(body, what)
     if denied is not None:
         return denied
+    try:
+        got = exe_desk.vc(do, {k: v for k, v in body.items() if k != "password"}, write=True)
+    except ExeFailed as exc:
+        # 書いたあとかもしれないので、Python で書き直さない
+        log.warning("%s: exe の答えがありません: %s", what, exc)
+        return jsonify(error_body("exe_failed", "マスタに書けたか分かりません。早見表を開き直して、"
+                                                "変わっているか確かめてください。")), 503
+    if got is not None:
+        return jsonify(_opened(got["body"])), got["status"]
     # **無ければ作ってから書く。** 初めての操作がこれのこともある(開いてすぐ)
     snap = masters.current()
     if snap.source != "db":
@@ -252,7 +288,7 @@ def quick_grid():
         product=str(body.get("product", "")),
         vcatu_text=str(body.get("vcatu", "")),
         fill_empty=body.get("fill_empty", True) is not False,
-        overwrite=body.get("overwrite") is True))
+        overwrite=body.get("overwrite") is True), do="quick-grid")
 
 
 @bp.post("/api/vc/quick-block")
@@ -268,7 +304,7 @@ def quick_block_add():
         formula=body.get("length", "formula") != "fixed",
         insides_text=str(body.get("insides", "")),
         thicknesses_text=str(body.get("thicknesses", "")),
-        tone=str(body.get("tone", ""))))
+        tone=str(body.get("tone", ""))), do="quick-block")
 
 
 @bp.post("/api/vc/quick-block/delete")
@@ -276,7 +312,7 @@ def quick_block_delete():
     """早見表の枠をマスごと消す(VC品種は残す)。"""
     body = request.get_json(silent=True) or {}
     return _grid_write(body, "早見表の枠を消す", "vc_quick_block_delete",
-                       lambda path: grid.delete_block(path, str(body.get("block", ""))))
+                       lambda path: grid.delete_block(path, str(body.get("block", ""))), do="quick-block/delete")
 
 
 @bp.post("/api/vc/quick-block/source")
@@ -285,7 +321,7 @@ def quick_block_source():
     body = request.get_json(silent=True) or {}
     return _grid_write(body, "長さの出し方を変える", "vc_quick_block_source",
                        lambda path: grid.set_source(path, str(body.get("block", "")),
-                                                    str(body.get("product", ""))))
+                                                    str(body.get("product", ""))), do="quick-block/source")
 
 
 @bp.post("/api/vc/quick-cells/delete")
@@ -295,7 +331,7 @@ def quick_cells_delete():
     return _grid_write(body, "早見表のマスを消す", "vc_quick_cells_delete",
                        lambda path: grid.delete_cells(path, str(body.get("block", "")),
                                                       str(body.get("insides", "")),
-                                                      str(body.get("thicknesses", ""))))
+                                                      str(body.get("thicknesses", ""))), do="quick-cells/delete")
 
 
 @bp.post("/api/vc/product/delete")
@@ -303,7 +339,7 @@ def product_delete():
     """VC品種を、使っている早見表の枠・マス・内径の選択肢ごと消す。"""
     body = request.get_json(silent=True) or {}
     return _grid_write(body, "VC品種を消す", "vc_product_delete",
-                       lambda path: grid.delete_product(path, str(body.get("product", ""))))
+                       lambda path: grid.delete_product(path, str(body.get("product", ""))), do="product/delete")
 
 
 def _ribbon(ctx, calc):

@@ -1,7 +1,8 @@
-"""日報(台帳の 日2・日3)を、本物の exe で Rust と Python の両方に受け持たせて比べる
+"""日報(台帳の 日2〜日4)を、本物の exe で Rust と Python の両方に受け持たせて比べる
 
     月ごとの書き出し → 応答の本文・CSV・「済んだ月」の覚えが同じ。書けなかった月は、済んだことにしない
     見るだけの画面(集計・グラフ・締め・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴)→ 画面の HTML・応答の本文・CSV が同じ。ほかのラインの控えも読む
+    VC計算と GW計算 → 応答の本文・印刷画面・VC計算マスタの中身・計算の記録が同じ
     Python の処理に戻す設定 → exe に頼まない
 """
 from __future__ import annotations
@@ -17,9 +18,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests import _exe                                             # noqa: E402
+from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面の計算は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -76,7 +77,9 @@ class NippouTests(_exe.ExeCase):
     def get(self, path: str, body=None) -> list:
         status, _, data = _exe.http(self.url + path, method="GET" if body is None else "POST", body=None if body is None else json.dumps(body).encode(),
                                     headers={"X-Tool-Token": self.token, "Content-Type": "application/json"})
-        text = re.sub(r'"generated_at": ?"\d\d:\d\d"', '"generated_at": "<時刻>"', self.steady(data.decode("utf-8")))
+        text = re.sub(r'\d{4}([-/])\d\d\1\d\d[ T]\d\d:\d\d:\d\d', "<日時>", self.steady(data.decode("utf-8")))
+        text = re.sub(r'"\d{15,}-\d+"', '"<印>"', text)
+        text = re.sub(r'"generated_at": ?"\d\d:\d\d"', '"generated_at": "<時刻>"', text)
         return [path, body, status, json.loads(text)]
 
     def files(self) -> dict:
@@ -134,7 +137,7 @@ class NippouTests(_exe.ExeCase):
 
     def page(self, path: str) -> str:
         """画面の HTML(起動ごとに変わる鍵・番号・時刻は消す)。"""
-        status, _, data = _exe.http(self.url + path)
+        status, _, data = _exe.http(self.url + path, headers={"X-Tool-Token": self.token})
         text = self.steady(data.decode("utf-8")).replace(self.token, "<鍵>").replace(self.url, "<URL>")
         self.assertEqual(status, 200, text[:500])
         return re.sub(r"\d{1,2}:\d{2}(:\d{2})?|boot[-_a-z]*[\"'=: ]+[\w-]+", "<時刻>", text)
@@ -188,6 +191,56 @@ class NippouTests(_exe.ExeCase):
         self.assertEqual([r[13] for r in shifts if r[0] == "2026年10月4日"], ["25", "25"], "分ける前の 99 も、その他に数える")
         self.assertEqual([r[2] for r in by_python[4 + 16:4 + 20]], [404] * 4, "控えの無いライン")
         self.assertGreater(len(by_python[-1]), 8)
+
+    def desk(self, name: str, python: bool) -> list:
+        """VC計算(マスタを作る・書く)と GW計算(引く・計算・印刷・記録)。"""
+        self.open(name, python, "_nippou_desk.py")
+        try:
+            out = [self.page(path) for path in ("/vc", "/gw")]
+            fields = {"fields": {"thickness": "1.5", "total": "5000"}, "product": "V700"}
+            lock = {"password": desk_data.KEY}
+            block = {"block": "ためし", "new_product": "新しい品", "new_vcatu": "0.06", "new_vendor": "業者", "insides": "76, 88", "thicknesses": "1, 2"}
+            out += [self.get("/api/vc/state"), self.get("/api/vc/quick"), self.get("/api/vc/settings")]
+            first = out[2][3]["state"]["products"][0]["name"]
+            out += [self.get("/api/vc/" + path, body) for path, body in (
+                ("select", {**fields, "product": first}), ("select", fields), ("run", {**fields, "product": first}), ("run", {"fields": {}}), ("run", {"fields": 1}), ("inside", {**fields, "product": first, "inside": "1"}),
+                ("quick-block", block), ("quick-block", {**block, "password": "違う"}), ("quick-block", {**block, **lock}), ("quick-block", {**block, **lock}), ("quick-grid", {"block": "ためし", "insides": "99", "thicknesses": "3", **lock}),
+                ("quick-grid", {"block": "ためし", "insides": "x", "thicknesses": "3", **lock}), ("quick-block/source", {"block": "ためし", "product": "", **lock}), ("quick-cells/delete", {"block": "ためし", "insides": "99", **lock}),
+                ("product/delete", {"product": "新しい品", **lock}), ("quick-block/delete", {"block": "ためし", **lock}))]
+            out += [self.get("/api/vc/state"), self.get("/api/vc/settings")]
+            out += [self.get("/api/gw/lot", {"lot_no": lot}) for lot in ("a000001", "A000002", "B000001", "Z9", "")]
+            out += [self.get("/api/gw/order", {"order_no": order, "vertical_bands": 2}) for order in ("J1", "J2", "J9", "")]
+            sheet = {"thickness_mm": 1.5, "width_mm": 1000, "length_mm": 2000, "count": 100, "vertical_bands": 2, "horizontal_bands": 3, "pack_height_mm": 20000, "pallet_weight_kg": 35, "stack_pattern": 1, "band_kind": "シール無", "lot_no": "A000001"}
+            out += [self.get("/api/gw/calculate", {**sheet, **more}) for more in ({}, {"input_weight_kg": 900, "use_vc": True, "vc_side_a": True, "vc_name_a": "V1"}, {"count": 0}, {"band_kind": "無い"}, {"use_vc": True, "vc_side_a": True, "vc_name_a": "無い"})]
+            asked = "&".join(f"{k}={v}" for k, v in sheet.items() if k != "band_kind")
+            out += [self.page("/report/gw?packs=3&print=1&" + asked), self.page("/report/gw?count=0"), self.page("/gw/records")]
+            out.append(self.get("/api/gw/master"))
+            out.append(self.masters())
+            out += [re.sub(r"\d\d:\d\d:\d\d", "<時刻>", self.steady(p.read_text(encoding="utf-8-sig"))) for p in sorted(self.place.rglob("GW計算記録*.csv"))]
+            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            return out
+        finally:
+            self._end(self.run_)
+
+    def masters(self) -> dict:
+        """VC計算マスタの中身(書いた時刻は消す)。"""
+        path, = self.place.rglob("VC計算マスタ.sqlite3")
+        conn = sqlite3.connect(path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            made = conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+            return {"形": made, **{name: [[re.sub(r"\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?", "<時刻>", str(v)) for v in row] for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid')] for name, sql in made if sql and sql.startswith("CREATE TABLE")}}
+        finally:
+            conn.close()
+
+    def test_VC計算とGW計算が_Rust_と_Python_で同じ(self) -> None:
+        by_python, by_rust = self.desk("p", True), self.desk("r", False)
+        for want, got in zip(by_python, by_rust, strict=True):
+            self.assertEqual(want, got)
+        answers = [r for r in by_python if isinstance(r, list)]
+        self.assertEqual([r[2] for r in answers if r[0].startswith("/api/vc/quick-block")], [403, 403, 200, 400, 200, 200])
+        self.assertEqual([r[2] for r in answers if r[0] == "/api/gw/calculate"], [200, 200, 422, 422, 422])
+        self.assertEqual(len([t for t in by_python if isinstance(t, str) and t.startswith("時刻")]), 2, "手元と、出力先の記録")
 
 
 if __name__ == "__main__":

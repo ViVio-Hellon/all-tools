@@ -25,9 +25,9 @@ class ExeCase(RepoCase):
         # 画面の試験が `nippou` を読み直すので、ここでも読み直して、全部を同じ組にそろえる
         for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
             del sys.modules[name]
-        global exe_view, follower, month_rollover, push_flow
+        global exe_desk, exe_view, follower, month_rollover, push_flow
         from nippou import follower
-        from nippou.services import exe_view, month_rollover, push_flow
+        from nippou.services import exe_desk, exe_view, month_rollover, push_flow
         self.settings = self.tmp / "user_settings.json"
         env = mock.patch.dict(os.environ, {follower.ENV: "合言葉", "ALLTOOLS_SETTINGS_PATH": str(self.settings)})
         env.start()
@@ -78,6 +78,41 @@ class FollowerTests(ExeCase):
         self.assertEqual([(what, g["payload"]) for what, g in self.told[:2]], [("lots", payload)] * 2)
         self.assertEqual((len(asked[0]["backups"]), "HVC" in asked[0]["backups"], asked[1]["backups"]), (8, False, {}))
         self.assertEqual((asked[2]["line"], asked[3]["line"], asked[3]["staff"]), ("", "", []))
+
+    def test_VC計算とGW計算(self) -> None:
+        from nippou.services import gw_record
+        from nippou.vc import db, masters
+
+        follower.start(self.exe)
+        self.answers = [{"value": {"status": 200, "body": {"n": n}}} for n in range(2)]
+        self.assertEqual(exe_desk.vc("state", {})["body"], {"n": 0})
+        masters.invalidate()
+        self.assertEqual(exe_desk.vc("state", {})["body"], {"n": 1})
+        first, second = (given for _, given in self.told)
+        self.assertEqual(second["edits"] - first["edits"], 1, "マスタを直したら、待たずに読み直してもらう")
+        # 書く頼みは、終わったか分からなければ呼んだ側に知らせる(Python で書き直さない)。書いている最中にも数える
+        self.answers = [{"error": "途中で止まりました"}]
+        seen: list = []
+        with mock.patch.object(follower, "_teller", lambda name, **v: (seen.append(db.writing_now()), self.exe(name, **v))), self.assertRaises(follower.ExeFailed):
+            exe_desk.vc("quick-grid", {}, write=True)
+        self.assertEqual((seen, db.writing_now()), ([True], False))
+        # 引くだけの頼みは、答えが無ければ Python
+        self.answers = [{"error": "途中で止まりました"}, {"value": {"status": 200, "body": {}, "problems": {"local": "", "shared": "書けない"}}}]
+        with self.assertLogs("nippou", "WARNING"):
+            self.assertIsNone(exe_desk.gw("order", {"order_no": "J1"}))
+        given = self.told[-1][1]
+        self.assertTrue(given["rules"] and given["pet_customers"] and given["pet_specs"], "取引先の決まりは、いつもここから渡す")
+        from flask import Flask
+        with Flask("x").app_context():
+            exe_desk.gw("calculate", {}, line="HVC")
+        self.assertEqual(gw_record.status()["sharedProblem"], "書けない", "記録を書けなかったわけは、画面に出す")
+        self.assertEqual(self.told[-1][1]["record"]["line"], "HVC")
+        told = len(self.told)
+        self.assertIsNone(exe_desk.gw("calculate", ["x"]), "形の違う入力は、いままでどおり Python が断る")
+        with mock.patch.object(exe_desk, "SETTINGS") as settings:
+            settings.access_backend, settings.gw_material_master_path = "odbc", Path("x.accdb")
+            self.assertIsNone(exe_desk.gw("names", {}), "ODBC に切り替えた PC")
+        self.assertEqual(len(self.told), told)
 
     def test_頼まないとき(self) -> None:
         with mock.patch.dict(os.environ):

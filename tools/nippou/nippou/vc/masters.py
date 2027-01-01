@@ -247,12 +247,19 @@ _current: Optional[Snapshot] = None
 _ensured: set[str] = set()
 _failed_at = 0.0
 _failed_why = ""
+_edits = 0
+
+
+def edits() -> int:
+    """マスタを直した・置き場所を変えた回数。exe(Rust)は、これが変わったら待たずに読み直す。"""
+    return _edits
 
 
 def reset() -> None:
     """試験用・置き場所を変えたとき。**次の要求で作り直しから見る。**"""
-    global _current, _failed_at, _failed_why
+    global _current, _failed_at, _failed_why, _edits
     with _lock:
+        _edits += 1
         _current = None
         _ensured.clear()
         _failed_at, _failed_why = 0.0, ""
@@ -260,8 +267,9 @@ def reset() -> None:
 
 def invalidate() -> None:
     """マスタを直した直後。次の要求で必ず読み直す。"""
-    global _failed_at
+    global _failed_at, _edits
     with _lock:
+        _edits += 1
         _failed_at = 0.0
 
 

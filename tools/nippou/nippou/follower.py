@@ -4,6 +4,7 @@ exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜)
 
     月ごとの書き出し(``services/month_rollover.py``)
     見るだけの画面の計算: 集計・グラフ・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴(``services/exe_view.py``)
+    VC長さ計算と、梱包資材の重さ(GW)の計算・マスタへの書き込み・記録(``services/exe_desk.py``)
 
     ここ … 画面の鍵・送り元を確かめ、操作の記録を残す。ログに書くのも、ここ
     exe  … 知らせ ``ask`` の仕事の名前(``do``)と番号(``call``)を受け、答えを ``/api/inner/reply`` に、
@@ -67,7 +68,7 @@ def start(teller: Callable[..., None], gone: Callable[[], bool] = lambda: False)
     # 本体のログは、まだ用意できていない(起動の足跡に残す)
     note = get_launch_logger("follower", filename="guard.log")
     if _active:
-        note.info("月ごとの書き出しと、見るだけの画面の計算は exe(Rust)が受け持ちます")
+        note.info("月ごとの書き出しと、見るだけの画面・VC計算・GW計算は exe(Rust)が受け持ちます")
     elif os.environ.get(ENV):
         note.info("大設定の「処理の切り替え」により、日報の処理は Python で動きます")
     _ready.set()
@@ -131,12 +132,12 @@ def places(conn: Any) -> list[str]:
     return homes(next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"))
 
 
-def ask(what: str, **given: Any) -> Optional[dict[str, Any]]:
+def ask(what: str, *, wait_sec: float = CALL_LIMIT_SEC, **given: Any) -> Optional[dict[str, Any]]:
     """読むだけの仕事を頼む。頼まない・答えが無いときは None(Python で計算する)。"""
     if not _active or gone():
         return None
     try:
-        return order(what, limit=CALL_LIMIT_SEC, **given)
+        return order(what, limit=wait_sec, **given)
     except ExeFailed as exc:
         log.warning("exe に頼めないので、Python で確かめます(%s): %s", what, exc)
         return None

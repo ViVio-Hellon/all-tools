@@ -6,6 +6,7 @@ mod agg;
 mod code99;
 mod dashboard;
 mod formula;
+mod gw;
 mod lots;
 pub mod month;
 mod operator;
@@ -17,10 +18,17 @@ mod standard_guide;
 mod standard_view;
 pub mod store;
 mod summary;
+mod vc;
 mod view;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDateTime;
 use serde_json::{json, Value as J};
+
+use crate::source_db::Copier;
 
 /// Python から頼まれる仕事。`now` は、その PC のいまの時刻
 pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
@@ -37,6 +45,8 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "standard_guide" => standard_guide::view(),
         "lots" => lots::search(given, now),
         "push_log" => push_log::view(given),
+        "vc" => vc::answer(given, now),
+        "gw" => gw::answer(given, now),
         _ => Err(format!("知らない仕事です: {what}")),
     }
 }
@@ -44,6 +54,17 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
 /// 渡された設定の字。無ければ空
 fn text<'a>(given: &'a J, name: &str) -> &'a str {
     given[name].as_str().unwrap_or("")
+}
+
+/// 渡された場所の並び
+fn paths(list: &J) -> Vec<PathBuf> {
+    list.as_array().into_iter().flatten().filter_map(J::as_str).map(PathBuf::from).collect()
+}
+
+/// 参照用マスタを手元へ写す人。写しの置き場所ごとに1つ(写したことを覚えておく)
+fn copier(dir: &Path) -> Arc<Copier> {
+    static KNOWN: Mutex<Option<HashMap<PathBuf, Arc<Copier>>>> = Mutex::new(None);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().entry(dir.into()).or_insert_with(|| Arc::new(Copier::new(dir))).clone()
 }
 
 /// 思わぬ失敗ではなく、画面に出す断り

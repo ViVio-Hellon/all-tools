@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Optional
 
-from flask import Blueprint, Response, jsonify, render_template, request
+from flask import Blueprint, Response, current_app, jsonify, render_template, request
 
 from nippou import work_context
 from nippou.access_bridge import gw_master
@@ -31,7 +31,7 @@ from nippou.logic import gw_autoselect as autoselect
 from nippou.logic import gw_calculation as gw
 from nippou.logic import packing_figure
 from nippou.reporting import gw_print
-from nippou.services import gw_record
+from nippou.services import exe_desk, gw_record
 
 from .. import error_body, shell
 
@@ -196,6 +196,9 @@ def _vc_names() -> list[str]:
     落とします(`gw.html`)── マスタへ届かない日に、GW計算そのものが
     できなくなるほうが困ります。
     """
+    got = exe_desk.gw("names", {})
+    if got is not None:
+        return got["body"]
     try:
         return gw_master.list_vc_product_names(gw_master.load_vc_rate_rows())
     except Exception:                                # noqa: BLE001 - 画面は出す
@@ -403,9 +406,23 @@ def _master_stamp() -> str:
     return f"{st.st_mtime_ns}-{st.st_size}"
 
 
+def _stamp() -> str:
+    """画面のファイルの印(計算の記録に残す)。"""
+    return str(current_app.config.get("STATIC_STAMP", ""))
+
+
+def _ask(what: str, body: dict):
+    """exe(Rust)に頼んだ答え。頼まないときは None(下の Python で計算する)。"""
+    got = exe_desk.gw(what, body, line=work_context.get_context().line, stamp=_stamp())
+    return None if got is None else (jsonify(got["body"]), got["status"])
+
+
 @bp.get("/api/gw/master")
 def master_stamp():
     """資材マスタの印だけ(`_master_stamp`)。開いている画面の見張りが使う。"""
+    answer = _ask("stamp", {})
+    if answer is not None:
+        return answer
     return jsonify({"stamp": _master_stamp()})
 
 
@@ -427,8 +444,6 @@ def _rates_used(flags, rates, band_kind, selection, vc_a, vc_b, vc_name_a, vc_na
 
 def _keep_record(computed: _Computed, kind: str, *, packs: int = 0) -> dict:
     """計算・印刷の記録を残す(`services/gw_record`)。画面・紙に出す素性を返す。"""
-    from flask import current_app
-
     payload = computed.payload
     ctx = work_context.get_context()
     subject = {key: str(payload.get(key, "") or "").strip()
@@ -439,7 +454,7 @@ def _keep_record(computed: _Computed, kind: str, *, packs: int = 0) -> dict:
                                 else round(computed.gross_weight_kg, 2))}
     entry = gw_record.record(
         kind, material=computed.material, rates=computed.rates_used, subject=subject,
-        results=results, line=ctx.line, stamp=str(current_app.config.get("STATIC_STAMP", "")),
+        results=results, line=ctx.line, stamp=_stamp(),
         extra={"packs": packs} if packs else None)
     return {"at": entry["at"], "version": entry["version"],
             "version_label": gw_record.version_label(entry["version"]),
@@ -469,6 +484,9 @@ def calculate():
     ここは HTTP に写すだけ。
     """
     payload = request.get_json(silent=True) or {}
+    answer = _ask("calculate", payload)
+    if answer is not None:
+        return answer
     computed, refusal = _compute(payload)
     if computed is None:
         return refusal
@@ -565,8 +583,11 @@ def search_lot():
     # 直してから引きます(日報入力のLOT欄と同じ `input_rules.normalize`)
     from nippou.logic import input_rules
 
-    lot_no = input_rules.normalize(
-        "LOT", str((request.get_json(silent=True) or {}).get("lot_no", "")))
+    asked = request.get_json(silent=True) or {}
+    answer = _ask("lot", asked)
+    if answer is not None:
+        return answer
+    lot_no = input_rules.normalize("LOT", str(asked.get("lot_no", "")))
     if not lot_no:
         return jsonify(error_body("empty", "LotNoを入力してください",
                                   field="lot_no")), 400
@@ -659,6 +680,9 @@ def search_order():
     (VBA も赤色で示していただけで、変更はできました)。
     """
     payload = request.get_json(silent=True) or {}
+    answer = _ask("order", payload)
+    if answer is not None:
+        return answer
     order_no = str(payload.get("order_no", "")).strip()
     if not order_no:
         return jsonify(error_body("empty", "オーダーNoを選んでください",
@@ -837,6 +861,9 @@ def print_gw():
     返すと押した人には白紙が出るだけになります。
     """
     args = request.args.to_dict(flat=True)
+    got = exe_desk.gw("print", args, line=work_context.get_context().line, stamp=_stamp())
+    if got is not None:
+        return Response(got["body"]["html"], mimetype="text/html")
     packs = gw_print.normalize_packs(args.get("packs"))
     # 画面の「印刷」から開いたとき。**そのまま印刷の画面を出す**
     auto_print = args.pop("print", "") == "1"
@@ -871,7 +898,8 @@ def records():
     ctx = work_context.get_context()
     from ..current import current_calculator
     calc = current_calculator()
-    rows = gw_record.recent(300)
+    got = exe_desk.gw("records", {})
+    rows = gw_record.recent(300) if got is None else got["body"]
     return render_template("gw_records.html", rows=rows, where=gw_record.status(ctx.line),
                            **shell.shell_context("gw", ribbon=_ribbon(ctx, calc)))
 

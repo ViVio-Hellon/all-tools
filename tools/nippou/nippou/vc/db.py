@@ -179,6 +179,18 @@ def writing_now() -> bool:
 
 
 @contextmanager
+def writing_by_exe() -> Iterator[None]:
+    """exe(Rust)がマスタへ書いているあいだ。Python の書き込みと並べ、「書いている最中」に数える。"""
+    global _active_writes
+    with _WRITE_LOCK:
+        _active_writes += 1
+        try:
+            yield
+        finally:
+            _active_writes -= 1
+
+
+@contextmanager
 def writing(path: Path) -> Iterator[sqlite3.Connection]:
     """書く取引。入口で書き込みの鍵を取り、抜けたら確定して閉じる。
 

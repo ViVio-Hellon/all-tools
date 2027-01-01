@@ -1,0 +1,61 @@
+
+body { font-family: "Meiryo UI", "Yu Gothic", sans-serif; font-size: 12px;
+       margin: 16px; }
+h1 { font-size: 15px; margin: 0; }
+.head { display: flex; align-items: baseline; justify-content: space-between;
+        border-bottom: 2px solid #444; padding-bottom: 4px; margin-bottom: 8px; }
+.head .subject { font-size: 12px; }
+.cols { display: flex; gap: 16px; align-items: flex-start; }
+.cols > section { flex: 1; min-width: 0; }
+h2 { font-size: 12px; margin: 0 0 4px; padding: 2px 4px; background: #eee;
+     border: 1px solid #444; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #444; padding: 2px 4px; white-space: nowrap; }
+th { background: #eee; text-align: center; }
+td.label { text-align: left; }
+td.value { text-align: right; font-family: "Consolas", monospace; }
+td.unit { text-align: left; width: 3em; }
+tr.strong td { font-weight: 700; background: #f4f4f4; }
+/* 使わない資材。**行は消さない** ── 消すと「忘れたのか、使わないのか」が
+   紙から読めなくなる(VBAはチェックOFFの欄を空にしていた) */
+tr.unused td { color: #888; }
+td .sub { display: block; font-size: 10px; color: #555; }
+/* 「◯梱包ぶん」の段。**計算結果とひと目で分かれるように**枠を濃くする
+   ── 1梱包ぶんの数字と並ぶので、混ざると取り違える */
+.packs { margin-top: 10px; border: 2px solid #444; padding: 4px 6px; }
+.packs h2 { border: 0; background: transparent; padding: 0;
+            margin-bottom: 4px; }
+.packs .note { font-size: 10px; color: #555; margin: 4px 0 0; }
+.packs td.value { width: 7em; }
+.generated-at { margin-top: 10px; font-size: 10px; color: #666; }
+/* どの版で・どの資材マスタで計算したか(v4.44.0)。**紙にも出す**(生成日時と違って隠さない) */
+.provenance { margin-top: 8px; font-size: 9.5px; color: #333; border-top: 1px solid #999;
+              padding-top: 3px; }
+.provenance span { margin-right: 1.2em; }
+.provenance b { font-weight: bold; }
+@media print {
+  .generated-at { display: none; }
+  /* **紙1枚に収める。** 「◯梱包ぶん」の段まで載ると、紙の端から 7mm の
+     余白の内側に収まりきらず2枚目にはみ出していました(はみ出した続きには
+     余白がありません)。行を少し詰めます */
+  body { font-size: 11px; }
+  th, td { padding: 1px 4px; }
+  h2 { padding: 1px 4px; }
+  .packs { margin-top: 6px; }
+}
+
+/* 画面で見ているときだけの帯(`nippou/reporting/paper.py`)。**紙には出さない** */
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px;
+           padding: 6px 8px; background: #f4f4f4; border: 1px solid #ccc;
+           position: sticky; top: 0; z-index: 1; }
+.toolbar button { font: inherit; font-size: 14px; padding: 4px 16px; cursor: pointer; }
+.toolbar .hint { font-size: 11px; color: #555; }
+@media print { .toolbar { display: none !important; } }
+
+/* 紙の余白(`nippou/reporting/paper.py`)。**@page の余白に任せない** ──
+   印刷画面で「余白: なし」を選ばれると無視され、紙の端から描いてしまう */
+@page { size: A4 landscape; margin: 0; }
+@media print {
+  html, body { margin: 0 !important; padding: 0 !important; }
+  .paper { box-sizing: border-box; padding: 7mm; }
+}

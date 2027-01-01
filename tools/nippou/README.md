@@ -13361,3 +13361,12 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 共有の `標準作業時間.sqlite3` と日報データは読むだけ。入れる(`backfill`・共有へ保存)のは、まだこちら。
 - 答えが無いときは、これまでどおり Python(`presenters/standard_time.py`・`lot_search.py`・`push_log.py`)が計算する。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`。
+
+## VC計算・GW計算を exe が受け持つ (v4.60.0)
+
+- `/api/vc/*`(計算・早見表・早見表のマスタを直す)と `/api/gw/*`・`/report/gw`・`/gw/records`(LotNo・オーダーNo で探す・計算・印刷・計算の記録)の中身は、
+  日報複合ツールの exe(Rust)が作る(`services/exe_desk.py`)。画面の枠・管理者パスワードと鍵・読む場所と書く場所を決めるのは、こちら。
+- 答えが無いときは、これまでどおり Python が計算する。**VC計算マスタへ書く頼みだけは、答えが無くても Python で書き直さない**(二重に書かないため)。
+- 輸出の決まり(`logic/gw_autoselect.EXPORT_RULES`)は、ここを直せば exe にも効く。exe の側には名前を書いていない。
+- マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
