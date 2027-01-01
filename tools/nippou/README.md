@@ -13438,3 +13438,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
   (1つだけのときは、途中の例外で抜けて、速報を書けないことがあった)。
 - 速報を書いている途中にまた呼ばれたら、何もしない(`services/flash_report.write_quietly`)。ファイルの中身は変わらない。
 - 試験: `test_flash_report.test_集計を作らない直が同じ日に2つあっても終わる`。
+
+## 日報は exe の中だけで動く (v4.67.0)
+
+- 窓から開いたときは、画面の道・計算・手元DB・控え・共有・ログの全部を、日報複合ツールの exe(Rust。`src-tauri/biz/src/nippou/`)が受け持つ。**このフォルダの Python は起動しない。**
+- `templates/`・`static/`・`config/` は exe も同じ物を読む。画面を直すときは、これまでどおりここを直す。
+- お客様ごとの GW の決まりは `config/gw_rules.json` に移した(Python と exe が同じ物を読む)。
+- 大設定の「処理の切り替え」で日報を戻すと、これまでどおり Python が全部を動かす(`services/exe_*.py` などは使わない)。
+- 試験: 道ごとの見本 `scripts/rust_golden_web.py` と `src-tauri/biz/tests/nippou_screens.rs`、本物の exe は入口の `tests/test_exe_nippou.py`。
