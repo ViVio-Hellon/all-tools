@@ -215,6 +215,9 @@ class KanbanTests(_exe.ExeCase):
         for group in ((answer.get("board") or {}).get("groups") or []):
             for row in group["rows"]:
                 row["comments"] += row.pop("comments_unsent")
+        # コメントの「まだ届いていない」の印も同じ。届いたあとに消えていることは、送り終えてから確かめる
+        for comment in (answer.get("open") or []) if path.startswith("/api/comments") else []:
+            comment.pop("unsent", None)
         self.steps.append([path, shown, status, answer])
         return json.loads(text)
 
@@ -269,6 +272,9 @@ class KanbanTests(_exe.ExeCase):
             self.do("/api/comments?line=LVC&mgmt_no=1")
             self.do("/api/board/batch-reset", {"line": "LVC", "items": [self.item(n) for n in ("8", "12")]})
             self.sent()
+            comments = self.do("/api/comments?line=LVC&mgmt_no=1")["open"]
+            self.assertEqual([c["unsent"] for c in comments], [False] * len(comments))
+            self.assertTrue(comments)
             self.do("/api/refresh?line=LVC", {})
             self.steps.append(["DB", *self.dbs()])
             # 共有DB を見えなくする(通信が切れた)→ 押せる → 戻したら届く
