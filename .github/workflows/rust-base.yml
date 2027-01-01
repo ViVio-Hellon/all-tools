@@ -12,7 +12,8 @@ on:
 jobs:
   same-answers:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 見本作りと、最適化したビルドと、全件の比べで20分あまり
+    timeout-minutes: 60
     name: Python と同じ答えか
     steps:
       - uses: actions/checkout@v4

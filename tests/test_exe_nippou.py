@@ -411,12 +411,18 @@ class NippouTests(_exe.ExeCase):
                 cells = lambda n: {"LOT": f"G{n:06}", "KEN": "10", "MAI": "10", "TUT": "1", "CON": "10"}        # noqa: E731
                 return {"rows": {str(at): cells(n) for at, n in enumerate(rows, 1)}, "header": {"worker": "乙"}, "checks": {}, **more}
 
+            def even(text):
+                return re.sub(r"(あと|から)\d+(分|秒)", r"\1<数>\2", text)      # 2回のあいだに、時計が進む
+
+            def top():
+                return even(self.page("/"))
+
             def post(what, body):
                 path, _, status, found = self.get(f"/api/entry/{what}", body)
                 text = re.sub(r"\d{1,2}:\d{2}(:\d{2})?", "<時刻>", json.dumps(found, ensure_ascii=False, sort_keys=True))
-                return [path, status, json.loads(re.sub(r"(あと|から)\d+(分|秒)", r"\1<数>\2", re.sub(r'("minutes_(?:left|over)": )-?\d+', r"\g<1>0", text)))]
+                return [path, status, json.loads(even(re.sub(r'("minutes_(?:left|over)": )-?\d+', r"\g<1>0", text)))]
 
-            out = [self.page("/"), post("state", sheet([1], row=1, changed="MAI")), post("state", {**sheet([1, 1]), "header": {}}), post("check", sheet([1], name="HdCh1")), post("check", sheet([1], name="無い")),
+            out = [top(), post("state", sheet([1], row=1, changed="MAI")), post("state", {**sheet([1, 1]), "header": {}}), post("check", sheet([1], name="HdCh1")), post("check", sheet([1], name="無い")),
                    post("mark", sheet([1], key="ex", row=1)), post("save", {**sheet([1]), "silent": True}), post("handover", {"worker": ""}), post("save", sheet([1])), post("handover", {"worker": "乙"}), post("prev-shift-ack", {})]
             out += [post("save", sheet([1])), self.hand(), post("save", {**sheet([1, 2]), "draft": True}), post("save", sheet([])), post("newpage", sheet([1]))]
             times = [f"{n * 10 // 60:02}{n * 10 % 60:02}" for n in range(13)]
@@ -425,7 +431,7 @@ class NippouTests(_exe.ExeCase):
             for n, cells in enumerate(full["rows"].values()):
                 (a, b), (c, d) = ((f"{(start + int(x[:2])) % 24:02}", x[2:]) for x in times[n:n + 2])
                 cells.update(KZ=a, KH=b, SZ=c, SH=d)
-            out += [post("newpage", {**full, "confirm": True}), self.get("/api/shift/key?shift=1%E7%9B%B4&page=2"), self.page("/")]
+            out += [post("newpage", {**full, "confirm": True}), self.get("/api/shift/key?shift=1%E7%9B%B4&page=2"), top()]
             key = {k: out[1][2][k] for k in ("report_date", "line", "shift")}
             out += [post("save", sheet([20, 21], opened={**key, "page": 1})), post("save", sheet([20, 21], opened={**key, "page": 2})), post("verify", {}), post("verify", sheet([20], opened={**key, "page": 2}))]
             self.assertTrue(self.raw("/api/settings/admin", {"enable": True, "password": desk_data.KEY})["admin"])
@@ -433,13 +439,13 @@ class NippouTests(_exe.ExeCase):
             ended = sheet([20], focus_row=1)
             ended["rows"]["1"].update(SZ=f"{(start + 4) % 24:02}", SH="00")       # 最後のロットは、終わりの時刻を打ってから
             out += [post("distribute-lot", ended), post("distribute-times", {"dry_run": True, **sheet([20, 21])}), post("distribute-times", sheet([20, 21]))]
-            out += [self.raw("/api/settings/recall", {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1})["message"], post("state", {}), post("newpage", {}), post("start-next", {}), post("pick-shift", {}), self.page("/")]
+            out += [self.raw("/api/settings/recall", {"report_date": "2026年12月3日", "line": "HVC", "shift": "1直", "page": 1})["message"], post("state", {}), post("newpage", {}), post("start-next", {}), post("pick-shift", {}), top()]
             self.raw("/api/settings/back", {})
             out += [post("lot", {**sheet([1, 2]), "row": at, **more, "rows": {str(at): {"LOT": number}}}) for at, number, more in ((3, "A000001", {}), (1, "A000002", {}), (1, "A000002", {"hiki_no": "1"}), (2, "B000001", {}), (1, "Z999999", {}), (1, "A1", {}), (0, "A000001", {}))]
             out += [self.get("/api/staff/members"), self.get("/api/staff/preselect", {"current": "甲 丙　無", "roster": ["丙", "甲"]}), self.get("/api/staff/apply", {"current": "甲 助", "names": ["丙"], "roster": ["丙", "甲"]}), self.get("/api/formstop/reasons")]
             stop = {"reason": "段取り変更", "worker": "乙"}
             out += [self.get("/api/formstop/execute", body) for body in ({}, {**stop, "worker": ""}, {**stop, "reason": "無い"}, stop, {"code": "イ", "worker": "乙"})]
-            out += [post("close", {}), self.page("/")]
+            out += [post("close", {}), top()]
             out.append(self.settled())
             self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False), self.log()[-3000:])
             return out
