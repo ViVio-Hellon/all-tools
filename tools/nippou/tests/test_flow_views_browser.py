@@ -82,6 +82,9 @@ class RecordsAggGraphFlowTests(ViewsCase):
                          ["2026年10月20日", "2026年10月21日", "2026年10月22日"])
 
         # ロットを探す(小文字・Enter)→ CSV
+        # 既定の期間は2か月前の月初から。試験の日付は決めてあるので、期間も入れる
+        page.fill("#lot-start", "2026-10-01")
+        page.fill("#lot-end", "2026-10-31")
         page.fill("#lot-no", "n72")
         page.press("#lot-no", "Enter")
         page.wait_for_function("document.getElementById('lot-rows').textContent.includes('N72')")
@@ -123,8 +126,9 @@ class RecordsAggGraphFlowTests(ViewsCase):
         page.select_option("#mode", "period")
         page.fill("#start", "2026-10-20")
         page.fill("#end", "2026-10-22")
-        page.click("#reload")
-        page.wait_for_function("document.getElementById('graph-lead').textContent.includes('2026')")
+        with page.expect_response(lambda r: "/api/graph/dashboard" in r.url
+                                  and "2026-10-22" in (r.request.post_data or "")):
+            page.click("#reload")
         page.click("#csv")
         page.wait_for_selector("#csv-note:not([hidden])")
         self.assertIn("3日ぶん", page.inner_text("#csv-note"))

@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -60,6 +61,14 @@ class WebTestCase(unittest.TestCase):
     #: この端末のライン。**決めてある端末として始める**(v4.3.0 から、決まって
     #: いないと日報入力は打てない)。決めていない端末を試すテストは None にする
     terminal_line: str | None = "L-1"
+
+    def business_day(self) -> date:
+        """いまの業務日。**画面が出すのはこの日付**(0時から3直が終わるまでは、時計の前の日)。"""
+        from app.current import current_calculator
+        from nippou.work_context import get_context
+
+        with self.client.application.app_context():
+            return get_context().business_date(current_calculator())
 
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()

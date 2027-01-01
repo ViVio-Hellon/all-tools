@@ -45,7 +45,7 @@ def seed_month(case: WebTestCase) -> None:
 
     repo = case.repo()
     line = get_context().line
-    today = date.today()
+    today = case.business_day()
     day = today.replace(day=1)
     while day <= today:
         label = f"{day.year}年{day.month}月{day.day}日"

@@ -165,7 +165,7 @@ class ReviewFitTests(WebTestCase):
 
         repo = self.repo()
         line = get_context().line
-        today = date.today()
+        today = self.business_day()
         day = today.replace(day=1)
         while day <= today:
             label = f"{day.year}年{day.month}月{day.day}日"
@@ -216,7 +216,7 @@ class ReviewFitTests(WebTestCase):
                                        ticks: [...f.querySelectorAll('text.label')].map(t => t.textContent),
                                        legend: f.querySelector('.dlg')?.textContent || ''}]))""")
         self.assertEqual(set(got), {"weight", "count", "rate_1直", "rate_2直", "rate_3直"})
-        days = date.today().day
+        days = self.business_day().day
         for key in ("weight", "count"):
             self.assertGreaterEqual(got[key]["bars"], 2 * days, key)   # 高さ0の段は描かない
             self.assertGreaterEqual(got[key]["values"], 1, f"{key} の合計が棒の上に出ていない")

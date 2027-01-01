@@ -199,7 +199,12 @@ class KanbanTests(_exe.ExeCase):
     def do(self, path: str, body=None) -> dict:
         status, _, text = self.get(path, "GET" if body is None else "POST", body)
         shown = json.loads(self.steady(json.dumps(body, ensure_ascii=False)))
-        self.steps.append([path, shown, status, json.loads(self.steady(text))])
+        answer = json.loads(self.steady(text))
+        # 看板の「コメントの数」は、共有へ届いた数と、まだの数(comments_unsent)に分かれる。届く時はまちまちなので、足して比べる
+        for group in ((answer.get("board") or {}).get("groups") or []):
+            for row in group["rows"]:
+                row["comments"] += row.pop("comments_unsent")
+        self.steps.append([path, shown, status, answer])
         return json.loads(text)
 
     def item(self, no: str, line: str = "LVC") -> dict:
