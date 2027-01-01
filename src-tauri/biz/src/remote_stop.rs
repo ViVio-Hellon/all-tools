@@ -309,10 +309,10 @@ impl Desk {
     pub fn default_root(&self) -> Result<PathBuf, String> {
         let env = self.env("ALLTOOLS_REMOTE_STOP_DIR");
         if !env.is_empty() {
-            return Ok(env.into());
+            return Ok(pyos::plain(&env));
         }
         let wanted = [self.integrated_setting()?, self.distributed_setting(), self.env("ALLTOOLS_SHARED_DB_DIR")];
-        Ok(wanted.into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| self.setup.default_shared.clone()).into())
+        Ok(pyos::plain(&wanted.into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| self.setup.default_shared.clone())))
     }
 
     pub fn shared_root(&self) -> Result<PathBuf, String> {
