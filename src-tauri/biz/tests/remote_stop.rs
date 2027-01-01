@@ -166,7 +166,14 @@ fn 管理者以外停止() {
             let rust = json!({"got": got, "state": state, "screen": pc.watcher.as_ref().and_then(|w| w.screen_state()), "stopped": pc.hand.lock().unwrap().stopped,
                               "files": files, "log": std::mem::take(&mut *said.lock().unwrap())});
             let python = json!({"got": step["got"], "state": step["state"], "screen": step["screen"], "stopped": step["stopped"], "files": step["files"], "log": step["log"]});
-            d.same(|| format!("場面{n} 手{k} {i} {act} {arg}"), &no_place(&python, &root.0), &no_place(&rust, &root.0));
+            let (mut python, mut rust) = (no_place(&python, &root.0), no_place(&rust, &root.0));
+            if cfg!(windows) && act == "overview" {
+                // ファイル名の並びは、Windows では大文字と小文字を分けない(Python も同じ)。見本は Linux で作ったので、並びだけをそろえて比べる
+                for side in [&mut python, &mut rust] {
+                    side["got"]["pcs"].as_array_mut().unwrap().sort_by_key(J::to_string);
+                }
+            }
+            d.same(|| format!("場面{n} 手{k} {i} {act} {arg}"), &python, &rust);
             before = after;
         }
     }
