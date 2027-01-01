@@ -34,12 +34,6 @@ fn hide(v: &J, root: &Path) -> J {
     }
 }
 
-/// `<場所>` に続く道の区切りだけを `/` に
-fn slashes(t: &str) -> String {
-    static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<場所>[^ "',)(:]*"#).unwrap());
-    PLACE.replace_all(t, |c: &regex::Captures<'_>| c[0].replace('\\', "/")).into_owned()
-}
-
 /// `12.0` と `12` は、画面(JavaScript)では同じ数
 fn alike(v: &J) -> J {
     match v {

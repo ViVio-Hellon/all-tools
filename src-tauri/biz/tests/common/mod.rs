@@ -4,8 +4,10 @@
 pub mod kanban;
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use alltools_biz::pynum::{repr, Num, Value};
+use regex::Regex;
 use serde_json::{json, Value as J};
 
 pub fn repo() -> PathBuf {
@@ -247,11 +249,17 @@ pub fn plain(v: &J) -> J {
     }
 }
 
-/// 答えの中の、試すたびに変わる場所を消す
+/// `<場所>` に続く道の区切りだけを `/` に
+pub fn slashes(t: &str) -> String {
+    static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<場所>[^ "',)(:]*"#).unwrap());
+    PLACE.replace_all(t, |c: &regex::Captures<'_>| c[0].replace('\\', "/")).into_owned()
+}
+
+/// 答えの中の、試すたびに変わる場所を消す。`<場所>` に続く道の区切りは `/` にそろえる(見本は Linux で作るので)
 pub fn placed(v: &J, root: &Path) -> J {
     let root = root.display().to_string();
     match v {
-        J::String(t) => json!(t.replace(&root, "<場所>").replace("<場所>\\", "<場所>/")),
+        J::String(t) => json!(slashes(&t.replace(&root, "<場所>"))),
         J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), placed(x, Path::new(&root)))).collect()),
         J::Array(a) => a.iter().map(|x| placed(x, Path::new(&root))).collect(),
         v => v.clone(),
