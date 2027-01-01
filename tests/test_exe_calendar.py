@@ -162,7 +162,10 @@ class CalendarTests(_exe.ExeCase):
         """実行のたびに変わる値(いまの時刻・送信ID・置き場所・記録番号)を、決まった字に替える。"""
         if not isinstance(value, str):
             return value
-        value = value.replace(json.dumps(str(self.place))[1:-1], "<場所>").replace(str(self.place), "<場所>")
+        # 例外の文の中の道(repr)を JSON に入れると、「\」がもう1回重なる
+        once = json.dumps(str(self.place))[1:-1]
+        for shown in (json.dumps(once)[1:-1], once, str(self.place)):
+            value = value.replace(shown, "<場所>")
         value = re.sub(r"\b[0-9a-f]{32}\b", "<送信ID>", value)
         value = re.sub(r"pbkdf2\$[^\"\s]+", "<撹拌した値>", value)
 
