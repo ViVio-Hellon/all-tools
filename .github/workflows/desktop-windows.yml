@@ -30,7 +30,12 @@ jobs:
       matrix:
         part:
           - { name: 入口, dir: ".", args: "-s tests -t .", browser: "1" }
-          - { name: 日報, dir: "tools/nippou", args: "-s tests", browser: "1" }
+          # 日報は件数が多い(1つで50分)ので、ファイル名の頭で5つに分けて同時に流す。最後は「残り全部」
+          - { name: 日報1, dir: "tools/nippou", args: "-s tests -p 'test_[a-f]*.py'", browser: "1" }
+          - { name: 日報2, dir: "tools/nippou", args: "-s tests -p 'test_[g-o]*.py'", browser: "1" }
+          - { name: 日報3, dir: "tools/nippou", args: "-s tests -p 'test_[p-r]*.py'", browser: "1" }
+          - { name: 日報4, dir: "tools/nippou", args: "-s tests -p 'test_s*.py'", browser: "1" }
+          - { name: 日報5, dir: "tools/nippou", args: "-s tests -p 'test_[!a-s]*.py'", browser: "1" }
           - { name: 看板, dir: "tools/kanban", args: "-s tests", browser: "1" }
           - { name: カレンダー, dir: "tools/calendar", args: "-s tests -t .", browser: "1" }
           - { name: 点検表, dir: "tools/inspection", args: "-s tests -t .", browser: "1" }
