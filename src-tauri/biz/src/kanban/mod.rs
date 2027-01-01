@@ -7,16 +7,22 @@ pub mod closed_day;
 pub mod comments;
 pub mod conf;
 pub mod desk;
+pub mod diary;
+pub mod dist;
+mod doors;
 pub mod events;
+pub mod front;
 pub mod keys;
 pub mod line_names;
 pub mod lines;
+pub mod marks;
 pub mod master;
 pub mod models;
 pub mod panel;
 pub mod presence;
 pub mod refresh;
 pub mod report;
+pub mod screens;
 pub mod settings;
 pub mod shared;
 pub mod site;
@@ -65,7 +71,17 @@ fn refused(status: u16, code: &str, message: &str) -> J {
 }
 
 fn stats_work(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
-    let args = &given["args"];
+    let minutes = given["minutes"].as_i64().ok_or("分がありません")?;
+    let db = |key: &str| {
+        let path = text(&given[key], "path");
+        shared::follow_generation(&path, given[key]["generation"].as_i64().unwrap_or(0));
+        SharedDb { path, cache: Path::new(&text(given, "cache")).into(), busy: Duration::from_millis(given["busy_ms"].as_u64().unwrap_or(10_000)), max_retry: 3, copies: Default::default() }
+    };
+    stats_of(what, &given["args"], minutes, &db("shared"), &db("history"), now)
+}
+
+/// 看板集計(`stats`)と、その CSV(`stats_csv`)
+fn stats_of(what: &str, args: &J, minutes: i64, shared: &SharedDb, history: &SharedDb, now: NaiveDateTime) -> Result<J, String> {
     let arg = |k: &str| if args[k].is_null() { String::new() } else { py_text(&args[k]) };
     let kind = arg("kind");
     if what == "stats_csv" && !stats::CSV_KINDS.iter().any(|(k, _)| *k == kind) {
@@ -75,13 +91,7 @@ fn stats_work(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
     let mut months = stats::months_between(&stats::parse_month(&arg("from")).unwrap_or(from), &stats::parse_month(&arg("to")).unwrap_or(to));
     months.drain(..months.len().saturating_sub(36)); // 3年を上限に
     let line = Some(arg("line")).map(|l| crate::pynum::strip(&l).to_string()).filter(|l| lines::line_info(l).is_some()).unwrap_or_default();
-    let minutes = given["minutes"].as_i64().ok_or("分がありません")?;
-    let db = |key: &str| {
-        let path = text(&given[key], "path");
-        shared::follow_generation(&path, given[key]["generation"].as_i64().unwrap_or(0));
-        SharedDb { path, cache: Path::new(&text(given, "cache")).into(), busy: Duration::from_millis(given["busy_ms"].as_u64().unwrap_or(10_000)), max_retry: 3, copies: Default::default() }
-    };
-    let data = stats::load(&db("shared"), &db("history"))?;
+    let data = stats::load(shared, history)?;
     if what == "stats" {
         return Ok(json!({"status": 200, "body": stats::view(&data, &months, &line, minutes, now)}));
     }
@@ -117,17 +127,23 @@ fn report_work(what: &str, given: &J, now: NaiveDateTime) -> J {
         material: text(i, "material"), size: text(i, "size"), want: text(i, "want"), shipped: text(i, "shipped"), hold: text(i, "hold"),
         permanent: text(i, "permanent"), ordered_at: text(i, "ordered_at"), ..KanbanItem::default()
     }).collect();
-    let (line, kinds) = (text(given, "line"), Kind::of_mode(given["mode"].as_str().unwrap_or("")));
-    if what == "reports" {
-        let found: Vec<J> = kinds.iter().map(|k| json!({"kind": k.name(), "label": k.label(), "count": report::build(*k, &line, &items, now).count(),
+    let kind = (what == "report").then(|| given["kind"].as_str().unwrap_or(""));
+    report_page(kind, &text(given, "line"), &text(given, "mode"), &items, given["auto_print"] == true, now)
+}
+
+/// 帳票(`kind`)。無ければ、いま出せる帳票の一覧
+fn report_page(kind: Option<&str>, line: &str, mode: &str, items: &[KanbanItem], auto_print: bool, now: NaiveDateTime) -> J {
+    let kinds = Kind::of_mode(mode);
+    let Some(kind) = kind else {
+        let found: Vec<J> = kinds.iter().map(|k| json!({"kind": k.name(), "label": k.label(), "count": report::build(*k, line, items, now).count(),
                                                         "url": format!("/report/{}?line={line}", k.name())})).collect();
         return json!({"status": 200, "body": {"line": line, "reports": found}});
-    }
-    match kinds.iter().find(|k| k.name() == given["kind"]) {
+    };
+    match kinds.iter().find(|k| k.name() == kind) {
         None => json!({"status": 404}),
         Some(kind) => {
-            let doc = report::build(*kind, &line, &items, now);
-            let html = if doc.count() == 0 { report::empty_page(*kind, &line) } else { doc.html(given["auto_print"] == true) };
+            let doc = report::build(*kind, line, items, now);
+            let html = if doc.count() == 0 { report::empty_page(*kind, line) } else { doc.html(auto_print) };
             json!({"status": 200, "count": doc.count(), "text": html})
         }
     }

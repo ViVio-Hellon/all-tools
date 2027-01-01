@@ -262,7 +262,7 @@ impl Calendar {
         if !self.conf.load_error.is_empty() {
             self.warn(LAUNCHER, &format!("{} — 既定値で起動します", self.conf.load_error));
         }
-        let guard = kit::runtime_locks(&home::all_roots("CALENDAR_LOCAL_DIR", &self.conf.text("local_dir_name"), &self.local)).map_err(|browser| {
+        let guard = kit::runtime_locks(&home::all_roots("CALENDAR_LOCAL_DIR", &self.conf.text("local_dir_name"), &self.local), true).map_err(|browser| {
             if browser {
                 self.warn(LAUNCHER, "ブラウザ版が動いているので、デスクトップ版は起動しません");
             }
@@ -717,7 +717,7 @@ impl Inside for Calendar {
 
     fn answer(&self, ask: &Ask) -> Answer {
         if ask.body.len() > MAX_BODY {
-            return http::too_large();
+            return http::too_large(MAX_BODY / 1024 / 1024);
         }
         let mut ask = ask.clone();
         let looking = ask.method == "HEAD";

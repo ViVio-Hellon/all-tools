@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value as J};
 
+use super::access::Grant;
 use super::board::{item_json, Ask};
 use super::lines::warehouse_codes;
 use super::panel;
@@ -120,8 +121,16 @@ impl Desk {
     pub fn shared(&self) -> Arc<SharedDb> {
         lock(&self.shared).clone()
     }
-    fn history(&self) -> Arc<SharedDb> {
+    pub fn history(&self) -> Arc<SharedDb> {
         lock(&self.history).clone()
+    }
+    /// 起動したとき(またはあとで読み直した)アクセス権限
+    pub fn grant(&self) -> Option<Arc<Grant>> {
+        lock(&self.office).as_ref().map(|o| o.grant())
+    }
+    /// 印刷するラインと、その盤のモード
+    pub fn line_to_print(&self, asked: &str, first: bool) -> Result<Option<(String, String)>, String> {
+        Ask::new(self, &J::Null).to_print(asked, first)
     }
     pub fn scene(&self) -> (String, bool) {
         lock(&self.scene).clone()
@@ -177,7 +186,8 @@ impl Desk {
             "writing" => Ok(matches!(self.sync.try_lock(), Err(TryLockError::WouldBlock)).into()),
             "last" => {
                 let import = lock(&self.last_import).as_ref().map_or(J::Null, Imported::json);
-                Ok(json!({"import": import, "export": lock(&self.last_export).as_ref().map(exported)}))
+                let export = lock(&self.last_export);
+                Ok(json!({"import": import, "export": export.as_ref().map(exported), "told": export.as_ref().map(told)}))
             }
             _ => Err(format!("知らない仕事です: {what}")),
         }
@@ -211,11 +221,10 @@ impl Desk {
             let codes = self.lines();
             let shown: Vec<J> = codes.iter().map(|c| c.as_str().into()).collect();
             log::info(START, &format!("起動時の取り込みを開始します: lines={}", if codes.is_empty() { "(全部)".into() } else { py_repr(&shown.into()) }));
-            let done = {
+            {
                 let _one = lock(&self.sync);
-                sync::import_all(&self.store, &self.shared(), &codes, self.mode == WAREHOUSE)?
-            };
-            *lock(&self.last_import) = Some(done);
+                sync::import_all(&self.store, &self.shared(), &codes, self.mode == WAREHOUSE)?;
+            }
             log::info(START, "起動時の取り込み: sqlite");
         }
         self.prepare_records(if view_site { SITE } else { &self.mode }, &self.shared());
@@ -527,6 +536,25 @@ fn every(seconds: u64, name: &str) -> bool {
     seconds > 0
 }
 
+/// 記録に添える、書き戻しの結果(Python の `str(ExportResult)`)
+fn told(r: &Exported) -> String {
+    format!(
+        "ExportResult(attempted={}, succeeded={}, failed={}, skipped_reason={}, errors={}, conflicts={})",
+        r.attempted, r.succeeded, r.failed, py_repr(&r.skipped.as_str().into()), py_repr(&json!(r.errors)), r.conflicts
+    )
+}
+
 fn exported(r: &Exported) -> J {
     json!({"attempted": r.attempted, "succeeded": r.succeeded, "failed": r.failed, "skipped_reason": r.skipped, "errors": r.errors, "conflicts": r.conflicts})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 書き戻しの結果は_見本と同じ字で記録に残る() {
+        let r = Exported { attempted: 3, succeeded: 1, failed: 1, skipped: "it's".into(), errors: vec!["L/1: 'だめ'".into(), "二".into()], conflicts: 1 };
+        assert_eq!(told(&r), r#"ExportResult(attempted=3, succeeded=1, failed=1, skipped_reason="it's", errors=["L/1: 'だめ'", '二'], conflicts=1)"#);
+    }
 }

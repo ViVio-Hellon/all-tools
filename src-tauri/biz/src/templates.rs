@@ -8,7 +8,7 @@ use minijinja::value::{Kwargs, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, Value};
 use serde_json::Value as J;
 
-use crate::pyjson::{dumps_sorted, py_str};
+use crate::pyjson::{ascii_only, dumps_sorted, py_str};
 
 /// markupsafe の `escape`
 pub fn escape(text: &str) -> String {
@@ -58,7 +58,7 @@ pub fn static_url(name: &str, version: &str) -> String {
     if version.is_empty() { format!("/static/{quoted}") } else { format!("/static/{quoted}?v={version}") }
 }
 
-fn quote(text: &str, keep: &[u8]) -> String {
+pub fn quote(text: &str, keep: &[u8]) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
@@ -97,6 +97,15 @@ impl Pages {
             _ => Err(Error::from(ErrorKind::UnknownMethod)),
         });
         Self { env }
+    }
+
+    /// `tojson` を `\uXXXX` で書く(Flask の既定のままのツール)
+    pub fn ascii(mut self) -> Self {
+        self.env.add_filter("tojson", |v: Value| -> Result<Value, Error> {
+            let v = serde_json::to_value(&v).map_err(|e| Error::new(ErrorKind::BadSerialization, e.to_string()))?;
+            Ok(Value::from_safe_string(ascii_only(&to_json(&v))))
+        });
+        self
     }
 
     pub fn env(&mut self) -> &mut Environment<'static> {

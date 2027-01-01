@@ -86,6 +86,36 @@ pub enum Kind {
     Sqlite,
 }
 
+/// 受け取れる大きさの上限は、画面の道(`doors.rs`)が見る
+const ACCEPTS: [&str; 5] = [".accdb", ".mdb", ".sqlite3", ".sqlite", ".db"];
+
+/// 画面に落とされたファイルを、手元の作業フォルダへ置く。同じ名前なら置き換える。
+/// 画面の言う大きさと違えば置かない(欠けたファイルを読ませない)
+pub fn save_upload(name: &str, content: &[u8], folder: &Path, expected: Option<i64>) -> Result<PathBuf, String> {
+    let name = file_name(Path::new(&name.replace('\\', "/")));
+    if !ACCEPTS.contains(&crate::pypath::splitext(&name).1.to_lowercase().as_str()) {
+        return Err("Access(.accdb / .mdb)か sqlite3(.sqlite3 / .db)のファイルを落としてください。".into());
+    }
+    let target = folder.join(&name);
+    let drop_it = || {
+        let _ = std::fs::remove_file(&target);
+    };
+    pyos::make_dirs(folder)?;
+    std::fs::write(&target, content).map_err(|e| {
+        drop_it();
+        format!("ファイルを受け取れませんでした({})", pyos::error_text(&e, &target))
+    })?;
+    let size = content.len() as i64;
+    if let Some(expected) = expected.filter(|n| *n != size) {
+        drop_it();
+        log::warn(NAME, &format!("入れ替えに使うファイルが欠けて届きました: {name} ({size} / {expected} バイト)"));
+        return Err(format!("{name} が欠けて届きました({} / {} バイト)。もう一度落とすか、「参照...」でファイルの場所を選んでください。", comma(size as usize), comma(expected as usize)));
+    }
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    log::info(NAME, &format!("入れ替えに使うファイルを受け取りました: {} ({size} バイト)", target.display()));
+    Ok(target)
+}
+
 /// ファイルの頭を見て、中身の種類を言う。読めないものなら、そのわけ
 pub fn sniff(path: &Path) -> Result<Kind, String> {
     let name = file_name(path);

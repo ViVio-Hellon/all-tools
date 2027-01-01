@@ -257,6 +257,29 @@ impl<'a> Conf<'a> {
     pub fn text(&self, key: &str) -> String {
         self.get(key).as_str().unwrap_or("").into()
     }
+    /// 設定ファイルを読めているか(無いのは読めている)
+    pub fn readable(&self) -> Done<()> {
+        if self.unreadable.is_empty() { Ok(()) } else { Err(Trouble::Unreadable(self.unreadable.clone())) }
+    }
+    pub fn number(&self, key: &str) -> u64 {
+        self.get(key).as_u64().unwrap_or(0)
+    }
+    /// 起動の記録に残す、どの設定ファイルを読んだか。読めなければ `Err`
+    pub fn described(&self) -> Result<String, String> {
+        let path = Path::new(&self.path);
+        match read_raw(path) {
+            Err(why) => Err(format!("設定ファイル: 読めませんでした({why})")),
+            Ok(None) => Err(format!("設定ファイル: 読めませんでした(JSON の形が違います: {})", self.path)),
+            Ok(Some(_)) if !path.is_file() => Ok(format!("設定ファイル: なし(組み込みの既定で動きます: {})", self.path)),
+            Ok(Some(_)) => {
+                let found = read_local(path, &self.facts.builtin).map_err(|why| format!("設定ファイル: 読めませんでした({why})"))?;
+                let mut keys: Vec<&String> = found.keys().collect();
+                keys.sort();
+                let names = keys.iter().map(|k| label(k)).collect::<Vec<_>>().join("、");
+                Ok(format!("設定ファイル: 読み込みました({} / {})", self.path, if names.is_empty() { "(既定のまま)" } else { &names }))
+            }
+        }
+    }
     pub fn has(&self, key: &str) -> bool {
         !strip(&self.text(key)).is_empty()
     }

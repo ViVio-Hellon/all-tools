@@ -97,41 +97,11 @@ def _cfg() -> config.Config:
     return config.load_config(current_app.config.get("CONFIG_PATH") or None)
 
 
-#: exe に頼まず、ここで答えるもの(画面の枠・集計と CSV・届いたファイルを置く・配布用フォルダを作る)
-_HERE = {"page", "stats_view", "stats_csv", "stats_csv_save", "table_refresh_upload", "distribution_build"}
-
-
-@bp.before_request
-def _ask_exe():
-    """設定・権限・配布設定の持ち主が exe なら、管理者パスワードの確かめから先を頼む(``kanban/desk.py``)。
-
-    受け持っていなければ何もしない(この下の Python の処理で答える)。
-    """
-    desk, route = current_app.config.get("DESK"), request.endpoint.rpartition(".")[2]
-    if desk is None or route in _HERE:
-        return None
-    status, body = ask_exe(desk, route, request.args.to_dict(), request.get_json(silent=True))
-    return jsonify(body), status
-
-
-def ask_exe(desk, route: str, args: dict, body) -> tuple[int, dict]:
-    """設定画面の仕事を1つ exe に頼み、担当ラインと併用が変わっていれば、こちらにも写す。"""
-    from kanban import trace
-
-    status, answer, scene = desk.settings(route, args, body, f"{request.method} {request.path}")
-    conf = current_app.config
-    if (conf["LINE"] or "", bool(conf["VIEW_SITE"])) != (scene["line"], scene["view_site"]):
-        conf["LINE"], conf["VIEW_SITE"] = scene["line"], scene["view_site"]
-        trace.set_context(line=scene["line"])
-    return status, answer
-
-
 @bp.get("/settings")
 def page():
-    desk = current_app.config.get("DESK")
     return render_template(
         "settings.html",
-        state=_state(_cfg(), get_store()) if desk is None else ask_exe(desk, "state", {}, None)[1],
+        state=_state(_cfg(), get_store()),
         **shell_context("settings"),
     )
 
@@ -248,33 +218,13 @@ def _stats_data():
     return stats.load(shared, history.open_db(_cfg()))
 
 
-def _stats_exe(what: str, args):
-    """exe に集計を頼む(共有DB・看板履歴を読むのも exe)。頼まない・答えが無いときは None。"""
-    from kanban import app_config, follower
-    from kanban.db import shared as shared_db
-
-    cfg = _cfg()
-
-    def place(path: str) -> dict:
-        # 世代 = 「写し直せ」と言われた回数。変わっていれば、exe も共有DBを写し直す
-        return {"path": path, "generation": shared_db._generation(path)}
-
-    return follower.ask(what, args=args, minutes=cfg.mistake_minutes, busy_ms=cfg.busy_timeout_ms,
-                        cache=str(app_config.local_dir("cache")), shared=place(cfg.resolved_shared_db_path()),
-                        history=place(cfg.resolved_history_db_path()))
-
-
 @bp.get("/api/stats")
 def stats_view():
     from kanban.presenters import stats
 
     cfg = _cfg()
-    got = _stats_exe("stats", request.args.to_dict())
-    if got:
-        data = got["body"]
-    else:
-        months, line = _stats_args()
-        data = stats.view(_stats_data(), months, line, cfg.mistake_minutes)
+    months, line = _stats_args()
+    data = stats.view(_stats_data(), months, line, cfg.mistake_minutes)
     data["csv_dir"] = cfg.resolved_csv_dir()
     return jsonify(data)
 
@@ -312,11 +262,6 @@ def _csv_request(args):
     """``(ファイルの名前, 中身)``。断るときは ``(None, 応答)``。"""
     from kanban.presenters import stats
 
-    got = _stats_exe("stats_csv", dict(args))
-    if got:
-        if got["status"] != 200:
-            return None, (jsonify(got["body"]), got["status"])
-        return (got["name"], ("\ufeff" + got["text"]).encode("utf-8")), None
     kind = str(args.get("kind", ""))
     if kind not in stats.CSV_KINDS:
         return None, (jsonify(_err("bad_kind", "その種類の CSV はありません")), 400)
@@ -422,9 +367,7 @@ def table_refresh_upload():
                                            expected=int(size) if str(size).isdigit() else None)
     if saved is None:
         return jsonify(_err("bad_file", why)), 400
-    desk = current_app.config.get("DESK")
-    plan = (table_refresh.plan_dict(table_refresh.plan(str(saved), _shared_db()[0])) if desk is None
-            else ask_exe(desk, "plan", {}, {"path": str(saved)})[1])
+    plan = table_refresh.plan_dict(table_refresh.plan(str(saved), _shared_db()[0]))
     return jsonify({"path": str(saved), "plan": plan})
 
 
@@ -807,10 +750,6 @@ def _check_admin(body: dict) -> tuple[bool, object]:
     ``config.verify_admin_password``)。以前は既定の値が無く、最初に鍵を開けようと
     した人がその場で新しいパスワードを決められた。
     """
-    desk = current_app.config.get("DESK")
-    if desk is not None:            # 鍵を持つのは1か所だけ
-        status, answer = ask_exe(desk, "check", {}, body)
-        return status == 200, (jsonify(answer), status)
     cfg = _cfg()
     supplied = str(body.get("password", ""))
 

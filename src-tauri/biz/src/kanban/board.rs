@@ -210,6 +210,16 @@ impl<'a> Ask<'a> {
         lines.retain(|l| there.contains(l));
         Ok(lines)
     }
+    /// 印刷するラインと、その盤のモード。見えないラインを言われたら、`first` なら先頭のライン
+    pub fn to_print(&self, asked: &str, first: bool) -> Result<Option<(String, String)>, String> {
+        let lines = match self.visible() {
+            Ok(lines) => lines,
+            Err(Stop::Broken(why)) => return Err(why),
+            Err(Stop::Say(_)) => Vec::new(),
+        };
+        let line = if lines.iter().any(|l| l == asked) { Some(asked.to_string()) } else { lines.into_iter().next().filter(|_| first) };
+        Ok(line.map(|l| (l.clone(), self.mode_for(&l).to_string())))
+    }
     fn resolve(&self, asked: &J) -> Page<Option<String>> {
         let lines = self.visible()?;
         if !truthy(asked) {

@@ -18,6 +18,7 @@ pub mod calendar_source_db;
 pub mod source_db;
 // 土3 手元DB
 pub mod connection;
+pub mod process;
 pub mod pyjson;
 pub mod pyjson_read;
 pub mod pyos;

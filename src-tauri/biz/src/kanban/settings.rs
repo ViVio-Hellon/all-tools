@@ -60,7 +60,7 @@ impl Office {
         let grant = grant_for(&SharedDb { path: path.clone(), ..(*desk.shared()).clone() }, &desk.store, &facts.me);
         Self { facts, grant: Mutex::new(Arc::new(grant)), key: Mutex::default(), access_at_start: path }
     }
-    fn grant(&self) -> Arc<Grant> {
+    pub fn grant(&self) -> Arc<Grant> {
         lock(&self.grant).clone()
     }
     fn unlock(&self) {

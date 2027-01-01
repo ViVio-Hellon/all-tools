@@ -44,26 +44,6 @@ bp = Blueprint("board", __name__)
 write_bp = Blueprint("board_write", __name__)
 
 
-# ------------------------------------------------------------------
-# exe(Rust)が受け持っているとき
-# ------------------------------------------------------------------
-@bp.before_request
-@write_bp.before_request
-def _ask_exe():
-    """盤と共有DB の持ち主が exe なら、画面の鍵・錠を確かめたあとの仕事を頼む(``kanban/desk.py``)。
-
-    受け持っていなければ何もしない(この下の Python の処理で答える)。
-    """
-    desk = current_app.config.get("DESK")
-    route = request.endpoint.rpartition(".")[2]
-    if desk is None or route == "home":
-        return None
-    status, body = desk.screen(route, request.args.to_dict(), request.get_json(silent=True))
-    if route == "page":
-        return _render(**body)
-    if route == "status":
-        body["closed_day"] = closed_day.notice()
-    return jsonify(body), status
 
 
 # ------------------------------------------------------------------

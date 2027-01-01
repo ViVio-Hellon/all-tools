@@ -224,6 +224,7 @@ impl SharedDb {
             let empty = std::fs::metadata(&target).is_ok_and(|m| m.len() == 0);
             if !empty && is_usable(&target) {
                 self.copies.fetch_add(1, Ordering::Relaxed);
+                log::debug(NAME, &format!("共有DBを手元へ写しました: {} → {}", self.path, target.display()));
                 *slot = Some(Copied { stamp, path: target.clone(), generation: turn });
                 sweep(&self.cache, &stem, &ext, &target);
                 return Ok(target);

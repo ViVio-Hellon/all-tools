@@ -45,6 +45,24 @@ impl Ask {
         (force || named).then(|| loads(decode(&self.body).ok()?).ok()).flatten()
     }
 
+    /// 画面の記入欄(`multipart/form-data`)
+    pub fn form(&self) -> Vec<Part<'_>> {
+        let kind = self.head("content-type");
+        let Some((_, mark)) = kind.split_once("boundary=").filter(|_| kind.to_ascii_lowercase().starts_with("multipart/form-data")) else { return Vec::new() };
+        let mark = format!("--{}", mark.split(';').next().unwrap_or("").trim().trim_matches('"'));
+        let find = |from: usize, what: &[u8]| self.body[from..].windows(what.len()).position(|w| w == what).map(|i| from + i);
+        let (mut out, next) = (Vec::new(), format!("\r\n{mark}"));
+        let mut at = find(0, mark.as_bytes()).map(|i| i + mark.len());
+        while let Some(from) = at.filter(|i| self.body[*i..].starts_with(b"\r\n")) {
+            let (Some(head_end), Some(end)) = (find(from, b"\r\n\r\n"), find(from + 2, next.as_bytes())) else { break };
+            let head = String::from_utf8_lossy(&self.body[from..head_end]).into_owned();
+            let named = |key: &str| head.split_once(&format!("{key}=\"")).and_then(|(_, rest)| rest.split_once('"')).map_or_else(String::new, |(v, _)| v.to_string());
+            out.push(Part { name: named("; name"), filename: named("; filename"), content: &self.body[(head_end + 4).min(end)..end] });
+            at = Some(end + next.len());
+        }
+        out
+    }
+
     /// 辞書でなければ空の辞書
     pub fn fields(&self) -> Map<String, J> {
         match self.json(false) {
@@ -52,6 +70,13 @@ impl Ask {
             _ => Map::new(),
         }
     }
+}
+
+/// 記入欄の1つ。`filename` は、ファイルの欄だけ
+pub struct Part<'a> {
+    pub name: String,
+    pub filename: String,
+    pub content: &'a [u8],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,8 +129,8 @@ pub fn not_allowed() -> Answer {
     standard(405, "Method Not Allowed", "The method is not allowed for the requested URL.")
 }
 
-pub fn too_large() -> Answer {
-    let v = json!({"error": {"code": "too_large", "message": "送ったものが大きすぎます(上限 64MB)。小さくしてから送ってください"}});
+pub fn too_large(limit_mb: usize) -> Answer {
+    let v = json!({"error": {"code": "too_large", "message": format!("送ったものが大きすぎます(上限 {limit_mb}MB)。小さくしてから送ってください")}});
     Answer::new(413, "application/json; charset=utf-8", dumps(&v))
 }
 

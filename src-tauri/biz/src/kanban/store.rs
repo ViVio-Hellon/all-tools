@@ -135,6 +135,12 @@ impl Unsent {
     pub fn to_shared(&self) -> bool {
         self.retryable + self.comments + self.marks > 0
     }
+    /// 止めてはいけない理由。空なら止めてよい。**待てば減るものだけ**を数える
+    pub fn busy_reason(&self) -> String {
+        let parts: Vec<String> = [("未反映の操作が", self.retryable), ("送っていないコメントが", self.comments), ("看板履歴へ送っていない記録が", self.recent_events)]
+            .into_iter().filter(|(_, n)| *n > 0).map(|(what, n)| format!("{what} {n} 件")).collect();
+        if parts.is_empty() { String::new() } else { format!("共有DBへ{}あります", parts.join("・")) }
+    }
     pub fn to_history(&self) -> bool {
         self.events > 0
     }

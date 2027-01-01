@@ -43,7 +43,7 @@ import socket
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 from . import applog, config
 from .db.shared import SharedDb, _ident
@@ -368,14 +368,6 @@ class Heartbeat:
 # プロセスに 1 つ
 # ------------------------------------------------------------------
 _current: Heartbeat | None = None
-#: 名乗るのが exe のとき(``kanban/desk.py``)の頼み口。``(名乗る名前, いま名乗っているものだけを変えるか)``
-_remote: Callable[[str, bool], None] | None = None
-
-
-def use(remote: Callable[[str, bool], None] | None) -> None:
-    """名乗りを exe に任せる。"""
-    global _remote
-    _remote = remote
 
 
 def install(
@@ -388,9 +380,6 @@ def install(
     if not line:
         applog.info("ラインが決まっていないので状態管理には名乗りません")
         return None
-    if _remote is not None:
-        _remote(line, False)
-        return None
     _current = Heartbeat(gateway, store, line, **kwargs)
     _current.start()
     return _current
@@ -402,8 +391,7 @@ def get() -> Heartbeat | None:
 
 def reset() -> None:
     """テスト用。立っていれば止める。"""
-    global _current, _remote
-    _remote = None
+    global _current
     if _current is not None:
         _current._stop.set()
         _current._thread = None
@@ -434,9 +422,6 @@ def set_line(line: str) -> Heartbeat | None:
     ラインを切り替えながら試すと必ず踏みます。
     """
     global _current
-    if _remote is not None:
-        _remote(line, True)
-        return None
     if _current is None:
         return None
     if _current.line == line:

@@ -147,8 +147,6 @@ impl Within {
     }
 }
 
-type ClosingHook = Mutex<Option<Arc<dyn Fn(Duration) + Send + Sync>>>;
-
 pub struct Bridge {
     spec: Spec,
     token: String,
@@ -165,7 +163,6 @@ pub struct Bridge {
     on_remote_stop: Hook,
     /// Python が「受け持ってください」と言った(`Some`)・Python が替わった(`None`)
     on_ask: AskHook,
-    on_closing: ClosingHook,
     maker: Mutex<Option<Maker>>,
     within: Mutex<Option<Arc<Within>>>,
     /// 待ちの締め切りを測る時計(試験は止まっていた時間を差し込める時計を渡す)
@@ -202,7 +199,6 @@ impl Bridge {
             on_lost: Mutex::new(None),
             on_remote_stop: Mutex::new(None),
             on_ask: Mutex::new(None),
-            on_closing: Mutex::new(None),
             maker: Mutex::new(None),
             within: Mutex::new(None),
             clock,
@@ -280,17 +276,8 @@ impl Bridge {
         *self.on_ask.lock().unwrap() = Some(Box::new(f));
     }
 
-    /// Python の標準入力を閉じる**前に**呼ぶもの(待ってよい上限を渡す)
-    pub fn set_on_closing(&self, f: impl Fn(Duration) + Send + Sync + 'static) {
-        *self.on_closing.lock().unwrap() = Some(Arc::new(f));
-    }
-
-    /// 後始末を頼んでから、標準入力を閉じる(= もう要求は来ない)
-    fn close_stdin(&self, limit: Duration) {
-        let closing = self.on_closing.lock().unwrap().clone();
-        if let Some(f) = closing {
-            f(limit);
-        }
+    /// 標準入力を閉じる(= もう要求は来ない)
+    fn close_stdin(&self) {
         self.stdin.lock().unwrap().take();
     }
 
@@ -762,7 +749,7 @@ impl Bridge {
             within.begin_close();
             return within.wait_closed(&mut self.deadline(limit));
         }
-        self.close_stdin(limit);
+        self.close_stdin();
         let mut deadline = self.deadline(limit);
         loop {
             match self.child.lock().unwrap().as_mut().map(|c| c.try_wait()) {
@@ -783,7 +770,7 @@ impl Bridge {
             self.within.lock().unwrap().take();
             return;
         }
-        self.close_stdin(grace);
+        self.close_stdin();
         let mut child = self.child.lock().unwrap();
         if let Some(child) = child.as_mut() {
             // 書き戻しを済ませて自分で終わるのを待つ。**× で閉じている途中に蓋を閉じても、

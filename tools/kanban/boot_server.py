@@ -27,7 +27,7 @@ import os
 import threading
 from typing import Optional, Any, Callable
 
-from kanban import app_config, boot_screen, follower
+from kanban import app_config, boot_screen
 from kanban.applog import get_logger
 
 log = get_logger("boot_server")
@@ -137,16 +137,6 @@ class BootApp:
         return _json(start_response, {"stopped": True, "message": "終了します"})
 
     # -- WSGI ---------------------------------------------------------
-    @staticmethod
-    def inner(path: str, environ: dict, start_response: Callable) -> list:
-        try:
-            size = int(environ.get("CONTENT_LENGTH") or 0)
-            data = json.loads(environ["wsgi.input"].read(size) or b"null")
-        except (ValueError, KeyError, OSError):
-            data = None
-        status = follower.receive(path, environ.get("HTTP_X_ALLTOOLS_INNER", ""), data)
-        return _json(start_response, {"ok": status == 200}, status="200 OK" if status == 200 else "404 Not Found")
-
     def __call__(self, environ: dict, start_response: Callable) -> list:
         path = environ.get("PATH_INFO", "/")
         if path == "/api/health":
@@ -163,9 +153,6 @@ class BootApp:
                 ],
             )
             return [body]
-        if path.startswith(follower.INNER):
-            # 日報複合ツールの exe から(本体ができる前に、手元DB を渡して取り込みまで頼む)
-            return self.inner(path, environ, start_response)
         if path == "/api/shutdown":
             return self.shutdown(environ, start_response)
         # 業務の要求。まだ答えられないので、そう言う

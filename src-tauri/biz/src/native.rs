@@ -104,9 +104,10 @@ pub mod kit {
 
     /// デスクトップ版の錠 → ブラウザ版の入口の錠の順に握る。取れなければ「ブラウザ版が動いているか」。
     /// 錠を置けないだけなら止めない。立て直しの終わり際の重なりは、少し待って取り直す
-    pub fn runtime_locks(roots: &[PathBuf]) -> Result<RuntimeLocks, bool> {
+    /// `entrance` は、ブラウザ版の入口の錠も使うツール(看板は、モードごとの印を別に見る)
+    pub fn runtime_locks(roots: &[PathBuf], entrance: bool) -> Result<RuntimeLocks, bool> {
         let mut held = vec![];
-        for (name, browser, wait) in [("desktop.lock", false, 3000), ("instance.lock", true, 2000)] {
+        for (name, browser, wait) in [("desktop.lock", false, 3000), ("instance.lock", true, 2000)].into_iter().take(1 + usize::from(entrance)) {
             let end = Instant::now() + Duration::from_millis(wait);
             for root in roots {
                 let path = root.join("runtime").join(name);
@@ -174,14 +175,15 @@ mod tests {
     fn 錠は後から来たほうを断る() {
         let base = std::env::temp_dir().join(format!("alltools_locks_{}", std::process::id()));
         let roots = [base.join("a"), base.join("b")];
-        let held = runtime_locks(&roots).unwrap();
-        assert!(!runtime_locks(&roots[1..]).unwrap_err(), "ほかの窓");
+        let held = runtime_locks(&roots, true).unwrap();
+        assert!(!runtime_locks(&roots[1..], true).unwrap_err(), "ほかの窓");
         drop(held);
         let browser = std::fs::File::create(roots[1].join("runtime/instance.lock")).unwrap();
         browser.lock().unwrap();
-        assert!(runtime_locks(&roots).unwrap_err(), "ブラウザ版");
+        assert!(runtime_locks(&roots, true).unwrap_err(), "ブラウザ版");
+        drop(runtime_locks(&roots, false).unwrap());
         drop(browser);
-        drop(runtime_locks(&roots).unwrap());
+        drop(runtime_locks(&roots, true).unwrap());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -20,6 +20,12 @@ pub const MIN_LENGTH: usize = 4;
 /// 変えていないときのパスワードを撹拌した値(値そのものは、どこにも書かない)
 pub const FIRST: &str = "pbkdf2$200000$B8kmD2rZWvajB8jhP14vZw==$F0OTvoFxxkkuxhkwhLBiqYCX0QGiycPN+Kb7IgJS2GY=";
 
+/// [`FIRST`] を、看板の形(`塩$値`。どちらも16進)で
+pub fn first_hex() -> String {
+    let hex = |text: &str| STANDARD.decode(text).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    FIRST.rsplitn(3, '$').take(2).map(hex).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("$")
+}
+
 /// 毎回ちがう16バイト
 pub fn salt() -> [u8; SALT_BYTES] {
     std::array::from_fn(|_| random_below(256) as u8)

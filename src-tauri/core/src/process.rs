@@ -1,53 +1,6 @@
 //! プロセスまわり(OS を直に呼ぶ所はここに集める)。
 
-/// 起動時刻(OS の値そのまま)。動いていなければ `None`。
-/// 番号は使い回されるので、必ずこの値と組で本人かを確かめる
-#[cfg(windows)]
-pub fn started(pid: u32) -> Option<u64> {
-    unsafe {
-        let h = win::OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-        if h.is_null() {
-            return None;
-        }
-        let (mut c, mut e, mut k, mut u, mut code) = (0u64, 0u64, 0u64, 0u64, 0u32);
-        let ok = win::GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0;
-        let alive = win::GetExitCodeProcess(h, &mut code) != 0 && code == 259; // STILL_ACTIVE
-        win::CloseHandle(h);
-        (ok && alive).then_some(c)
-    }
-}
-
-#[cfg(not(windows))]
-pub fn started(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    if fields.first() == Some(&"Z") {
-        return None; // 終わったが親が片付けていない
-    }
-    fields.get(19)?.parse().ok()
-}
-
-/// 落とす(--stop --force で答えなかったときだけ。本人かは呼ぶ側が確かめる)
-#[cfg(windows)]
-pub fn kill(pid: u32) -> bool {
-    unsafe {
-        let h = win::OpenProcess(0x0001, 0, pid); // PROCESS_TERMINATE
-        if h.is_null() {
-            return false;
-        }
-        let ok = win::TerminateProcess(h, 1) != 0;
-        win::CloseHandle(h);
-        ok
-    }
-}
-
-#[cfg(not(windows))]
-pub fn kill(pid: u32) -> bool {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    unsafe { kill(pid as i32, 9) == 0 }
-}
+pub use alltools_biz::process::{kill, started};
 
 /// 自分の標準入出力を、これから起こす子へ引き継がせない。
 ///
@@ -129,14 +82,8 @@ mod win {
     use std::ffi::c_void;
     pub type Handle = *mut c_void;
 
-
     #[link(name = "kernel32")]
     extern "system" {
-        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
-        pub fn GetProcessTimes(h: Handle, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
-        pub fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
-        pub fn TerminateProcess(h: Handle, code: u32) -> i32;
-        pub fn CloseHandle(h: Handle) -> i32;
         pub fn GetStdHandle(n: u32) -> Handle;
         pub fn SetHandleInformation(h: Handle, mask: u32, flags: u32) -> i32;
         pub fn AttachConsole(pid: u32) -> i32;
@@ -148,23 +95,5 @@ mod win {
         pub fn IsWindowVisible(w: Handle) -> i32;
         pub fn GetClassNameW(w: Handle, name: *mut u16, max: i32) -> i32;
         pub fn MessageBoxW(w: Handle, text: *const u16, caption: *const u16, kind: u32) -> i32;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 自分は動いていて_終わった子は居ない() {
-        assert!(started(std::process::id()).is_some());
-        let mut child = std::process::Command::new(if cfg!(windows) { "whoami" } else { "true" })
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        drop(child);
-        assert!(started(pid).is_none());
     }
 }

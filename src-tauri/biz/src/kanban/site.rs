@@ -163,6 +163,32 @@ fn show(key: &str, value: &J) -> String {
     }
 }
 
+/// 配るフォルダに入れた配布設定の中身(メモと画面に出す)
+pub(super) fn packed(facts: &Facts, folder: &Path) -> Vec<String> {
+    let mut there = facts.clone();
+    (there.dist, there.dist_whole) = (folder.display().to_string(), None);
+    let Ok(Some(bundle)) = read_folder(&there, false) else {
+        return vec!["  (読めませんでした)".into()];
+    };
+    let mut lines: Vec<String> = bundle.settings.iter().map(|(k, v)| format!("  {}: {}", label(k), show(k, v))).collect();
+    if !bundle.created_at.is_empty() {
+        lines.push(format!("  (作成 {} / {})", bundle.created_at, bundle.created_on));
+    }
+    if lines.is_empty() { vec!["  (中身がありません)".into()] } else { lines }
+}
+
+/// 起動の記録に残す、何を読むかの1行
+pub(super) fn describe(facts: &Facts) -> String {
+    let (folder, found) = (Path::new(&facts.dist), read(facts, false).ok().flatten());
+    let what = |b: &Bundle| format!("設定 {}件: {}", b.settings.len(), labels(b.settings.keys()).join("、"));
+    match found {
+        Some(b) if b.integrated => format!("配布設定を読みます: {}(日報複合ツールの大設定がまとめたファイル。{})", b.file, what(&b)),
+        _ if !folder.is_dir() => format!("配布設定はありません({})", folder.display()),
+        None => format!("配布設定を読めません({}): 無い・JSON の形が違う・format が違う・知っている項目が1つも無い、のどれか(無いものとして続けます)", folder.join(SETTINGS).display()),
+        Some(b) => format!("配布設定を読みます: {}({})", folder.display(), what(&b)),
+    }
+}
+
 /// 一式の中に入っているときの、配り方の案内。単体なら空
 fn inside(folder: &Path) -> String {
     let found = folder.parent().and_then(|tool| Some((tool, tool.parent()?, tool.parent()?.parent()?)));

@@ -198,19 +198,23 @@ class Screens(ExeCase):
         page = self.open(tool="kanban")
         inside = self.frame(page, "kanban", "nav")
         base = page.eval_on_selector("#panel-kanban iframe", "f => new URL(f.src).origin")
-        before = json.loads(http(f"{base}/api/health")[2])["pid"]
+        page.wait_for_timeout(2000)
+        before = self._began(base)
         inside.locator("body").evaluate(
             "() => fetch('/__alltools__/restart', {method: 'POST', headers: {'X-Tool-Token': window.APP.token}})"
             ".then(() => { location.href = '/'; })")
-        self.wait_page(page, lambda: self._pid(base) not in (None, before), 60)
-        self.assertNotEqual(self._pid(base), before)
+        again = lambda: (self._began(base) or 0) > before + 1  # noqa: E731
+        self.wait_page(page, again, 60)
+        self.assertTrue(again(), "起こし直していない")
         self.frame(page, "kanban", "nav")
 
     @staticmethod
-    def _pid(base: str):
+    def _began(base: str):
+        """本体が動き始めた時刻(看板は exe の中で動くので、プロセス番号では見分けられない)。準備中なら None。"""
         try:
-            return json.loads(http(f"{base}/api/health")[2]).get("pid")
-        except ValueError:
+            now = json.loads(http(f"{base}/api/health")[2])
+            return time.time() - now["uptime_sec"] if now["ready"] else None
+        except (ValueError, KeyError):
             return None
 
 

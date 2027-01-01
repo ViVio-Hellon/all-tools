@@ -15,7 +15,7 @@ use crate::pyos::{self, file_name, read_text};
 use crate::pystr::{casefold, head};
 use crate::pytime::strptime;
 
-const PREFIX: &str = "kanban_記録_";
+pub(super) const PREFIX: &str = "kanban_記録_";
 /// 前の場所に紛れていても、看板の記録として読まないもの
 const OTHERS: [&str; 5] = ["nippou_", "calendar_", "inspection_", "portal_", "dbviewer_"];
 const KINDS: [(&str, &str); 6] = [("error", "エラー"), ("warning", "警告"), ("refused", "断った操作"), ("operation", "操作"), ("client", "画面のエラー"), ("startup", "起動・終了")];
@@ -112,7 +112,7 @@ fn cause(r: &J) -> String {
 
 // ------------------------------------------------------------------ 場所と名前
 /// 読む場所と、そこでの名前の頭。(実際の道, 画面に出す道, 頭)。新しい場所が先
-fn roots(place: &Place) -> Vec<(PathBuf, PathBuf, &'static str)> {
+pub(super) fn roots(place: &Place) -> Vec<(PathBuf, PathBuf, &'static str)> {
     let mut out = vec![(place.read.clone(), place.shown.clone(), PREFIX)];
     // いまの置き場所(…/kanban/記録)なら、前の場所(…/KanbanSystem/記録)も読む
     let old = |root: &Path| Some(root.parent()?.parent()?.join("KanbanSystem").join("記録"));
@@ -128,7 +128,7 @@ fn there(place: &Place) -> bool {
 }
 
 /// 記録のファイル名から(PC名, 日付)。看板の記録の形でなければ None
-fn parse_name(name: &str, prefix: &str) -> Option<(String, NaiveDate)> {
+pub(super) fn parse_name(name: &str, prefix: &str) -> Option<(String, NaiveDate)> {
     let name = name.strip_suffix(".jsonl")?;
     let name = if !prefix.is_empty() {
         name.strip_prefix(prefix)?
@@ -144,7 +144,7 @@ fn parse_name(name: &str, prefix: &str) -> Option<(String, NaiveDate)> {
     Some((pc.into(), strptime(day, "%Y%m%d")?.date()))
 }
 
-fn pc_tag(pc: &str) -> String {
+pub(super) fn pc_tag(pc: &str) -> String {
     let (mut out, mut last) = (String::new(), false);
     for c in strip(pc).chars() {
         let bad = is_space(c) || "\\/:*?\"<>|".contains(c);
@@ -373,7 +373,7 @@ pub fn query(args: &J, me: &str, today: NaiveDate) -> Result<Query, String> {
     let pc = strip(&given("pc")).to_string();
     let limit = match given("limit") {
         t if t.is_empty() => 500,
-        t => py_int(&t).ok_or("limit が数ではありません")?,
+        t => py_int(&t).ok_or_else(|| format!("ValueError: invalid literal for int() with base 10: {}", py_repr(&t.as_str().into())))?,
     };
     Ok(Query {
         since: since.min(until), until: since.max(until), kinds,

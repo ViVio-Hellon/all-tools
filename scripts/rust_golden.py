@@ -3136,7 +3136,7 @@ def panel_scene(rng, m, root, length):
         pc.app.config["CONFIG_PATH"] = ""
         first = json.loads(desk_steady(json.loads(pc.conf.read_text(encoding="utf-8")), root))
         grant = pc.app.config["ACCESS_GRANT"]
-        facts = {**panel_json(m.desk.facts(pc.app.config), root), "started_at": 1.5, "admin_hash": m.config.DEFAULT_ADMIN_PASSWORD_HASH}
+        facts = {**panel_json(panel_facts(m, pc.app.config), root), "started_at": 1.5, "admin_hash": m.config.DEFAULT_ADMIN_PASSWORD_HASH}
         rights_at = panel_json(grant.path, root)
         given = {"path": f"{PLACE}/{name}/kanban.sqlite3", "host": name, "pc": f"{name}-本体", "mode": mode, "line": line, "view_site": view, "shared": f"{PLACE}/{shared.name}", "history": f"{PLACE}/{past.name}",
                  "busy_ms": 200, "max_retry": 0, "import_every": 30, "export_every": 60, "still": True}
@@ -3199,8 +3199,31 @@ def panel_scene(rng, m, root, length):
 PANEL_LOGS = {"kanban.app.routes.settings", "kanban.config", "kanban.distribution", "kanban", "kanban.fs_browse", "kanban.launcher", "kanban.app"}
 
 
+def panel_facts(m, conf) -> dict:
+    """設定画面の答えに要る、この PC の事情(置き場所・版・名前・既定の値)。``conf`` は ``app.config``。"""
+    import socket
+
+    access_control, app_config, config, distribution = m.access_control, m.app_config, m.config, m.distribution
+    me, whole = access_control.current_identity(), distribution.integrated_path()
+    return {
+        "config": str(conf.get("CONFIG_PATH") or ""), "settings": str(config.settings_path()),
+        "legacy": str(config.legacy_app_settings_path()), "builtin": config.Config().to_dict(),
+        "shared": config.Config().resolved_shared_db_path(),
+        "admin_env": os.environ.get(config.ADMIN_PASSWORD_ENV, ""), "admin_hash": config.DEFAULT_ADMIN_PASSWORD_HASH,
+        "dist": str(distribution.directory()), "dist_whole": str(whole) if whole else None,
+        "local": str(app_config.local_root()), "login": me.login_id, "pc": me.pc_name, "host": socket.gethostname(),
+        "started_at": conf.get("STARTED_AT", 0),
+        "app": {
+            "app_id": app_config.app_id(), "version": app_config.version(), "version_label": app_config.version_label(),
+            "version_problem": app_config.version_problem(), "path": str(app_config.CONFIG_PATH),
+            "error": app_config.load_error(), "level": app_config.monitor_level(),
+            "ports": {mode: app_config.port(mode) for mode in config.ALL_MODES},
+        },
+    }
+
+
 def kanban_panel(rng, many):
-    with kanban_stage(extra=("admin_lock", "access_control", "distribution", "desk", "app_config")) as m, mock.patch.object(m.distribution, "datetime", m.Clock), mock.patch.object(m.access_control, "datetime", m.Clock), \
+    with kanban_stage(extra=("admin_lock", "access_control", "distribution", "app_config")) as m, mock.patch.object(m.distribution, "datetime", m.Clock), mock.patch.object(m.access_control, "datetime", m.Clock), \
             mock.patch.object(m.distribution.socket, "gethostname", lambda: "この端末"), mock.patch.object(m.app_config, "version", lambda: "9.9.9"), mock.patch.object(m.app_config, "CONFIG_PATH", Path("アプリ設定")), \
             mock.patch.object(m.config, "DEFAULT_ADMIN_PASSWORD_HASH", panel_hash(PANEL_WORDS[0])), mock.patch.object(m.config.time, "sleep", lambda s: None):
         out = []

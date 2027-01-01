@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use alltools_biz::calendar::desk::Calendar;
 use alltools_biz::inspection::desk::Inspection;
+use alltools_biz::kanban::front::Kanban;
 use alltools_biz::native::{Inside, Setup};
 use alltools_biz::home;
 
@@ -50,6 +51,7 @@ fn claim(app_id: &str, local: &Path) -> Result<Box<dyn Any + Send + Sync>, bool>
 pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo: bool) {
     let make: fn(Setup) -> Arc<dyn Inside> = match tool.id.as_str() {
         "calendar" => |s| Calendar::new(s),
+        "kanban" => |s| Kanban::new(s),
         "inspection" => |s| Inspection::new(s),
         _ => return,
     };

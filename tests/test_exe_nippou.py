@@ -285,8 +285,10 @@ class NippouTests(_exe.ExeCase):
 
     def test_日報の紙と一覧が_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.papers("p", True), self.papers("r", False)
+        # 直の終わりまでの残り(あとN分)は、2つの版を順に動かす間に進む
+        left = lambda v: re.sub(r"あと\d+分", "あと<分>", v) if isinstance(v, str) else v  # noqa: E731
         for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
-            self.assertEqual(want, got, number)
+            self.assertEqual(left(want), left(got), number)
         by = by_python
         self.assertEqual(["該当するデータが見つかりません" in by[n] for n in (2, 3, 4, 5)], [False, False, True, True])
         self.assertEqual((by[6][3]["found"], by[7][3]["found"], by[8]), (True, False, {}), "見るだけでは残さない")

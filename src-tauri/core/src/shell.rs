@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{kanban, native, nippou};
+use crate::{native, nippou};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -167,9 +167,6 @@ impl Shell {
                 env.push((name.clone(), if demo { "1" } else { "0" }.to_string()));
             }
             let secret = bridge::new_token();
-            if tool.id == kanban::ID {
-                env.push((kanban::ENV.to_string(), secret.clone()));
-            }
             if tool.id == nippou::ID {
                 env.push((nippou::ENV.to_string(), secret.clone()));
             }
@@ -185,19 +182,9 @@ impl Shell {
             let made = Bridge::new(spec, bridge::new_token());
             native::install(&made, &root, tool, view.mode(), demo);
             if tool.id == nippou::ID {
-                let (weak, secret) = (Arc::downgrade(&made), secret.clone());
+                let (weak, secret) = (Arc::downgrade(&made), secret);
                 made.set_on_ask(move |ask| if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
                     nippou::begin(&bridge, &secret, ask);
-                });
-            }
-            if tool.id == kanban::ID {
-                let front = Arc::new(kanban::Front::default());
-                let last = front.clone();
-                made.set_on_closing(move |limit| last.close(limit));
-                let (weak, secret) = (Arc::downgrade(&made), secret);
-                made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
-                    (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
-                    _ => front.leave(),
                 });
             }
             bridges.insert(tool.id.clone(), made);

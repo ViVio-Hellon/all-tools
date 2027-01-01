@@ -256,6 +256,18 @@ impl Grant {
     pub fn startup_mode<'a>(&self, asked: &'a str) -> &'a str {
         if self.allows(asked) { asked } else { MODES.into_iter().find(|m| self.allows(m)).unwrap_or(VIEW) }
     }
+    /// 起動の記録に残す1行
+    pub(super) fn describe(&self) -> String {
+        let (names, reason) = (self.labels(), if self.reason.is_empty() { String::new() } else { format!(" / {}", self.reason) });
+        let said = match self.source { "fresh" => "いま読んだ", "cache" => "前回読めた内容", "none" => "読めない", _ => "" };
+        let source = if said.is_empty() { String::new() } else { format!("({said}: {})", self.path) };
+        format!("{} → {}{source}{reason}", self.me.label(), if names.is_empty() { "なし".into() } else { names.join("・") })
+    }
+    /// 表のラインについて、言うことがあれば
+    pub(super) fn line_note(&self) -> Option<String> {
+        let unread = if self.ignored.is_empty() { String::new() } else { format!("(読まなかった権限: {})", self.ignored.join("・")) };
+        (!self.line_problem.is_empty() || !unread.is_empty()).then(|| format!("{}{unread}", if self.line_problem.is_empty() { "決まり" } else { &self.line_problem }))
+    }
     pub fn how_to_allow(&self, mode: &str) -> String {
         let Some(need) = need(mode) else {
             return String::new();
