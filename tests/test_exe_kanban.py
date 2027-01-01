@@ -325,7 +325,7 @@ class KanbanTests(_exe.ExeCase):
             return self.steps, sorted(set(re.sub(r"\s+\[記録 .*", "", line.split(" | ", 3)[-1]) for line in logs.splitlines() if "コメント: " in line or "一括" in line or "名乗り" in line))
         finally:
             # 食い違ったときに、共有DBを読めなかった・写し直した、の記録も見せる
-            self.warned = getattr(self, "warned", []) + [line for line in self.log().splitlines(True) if "共有DB" in line][-20:]
+            self.warned = getattr(self, "warned", []) + [line for line in self.log().splitlines(True) if "共有DB" in line and " | DEBUG " not in line]
             self._end(self.run_)
 
     def panel(self) -> None:

@@ -30,6 +30,9 @@ pub const COPY_RETRY: u32 = 3;
 pub const COPY_RETRY_WAIT: Duration = Duration::from_millis(400);
 pub const SWAP_RETRY: u32 = 30;
 pub const SWAP_RETRY_WAIT: Duration = Duration::from_millis(100);
+/// 消えかけの付属のファイルを見直す回数と間
+const SIDE_RETRY: u32 = 20;
+const SIDE_RETRY_WAIT: Duration = Duration::from_millis(25);
 const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 pub(crate) const TABLES: &str = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
 
@@ -69,10 +72,26 @@ pub(crate) fn do_copy(src: &Path, target: &Path) -> io::Result<()> {
         let (side, beside) = (with_suffix(src, extra), with_suffix(target, extra));
         pyos::unlink(&beside)?;
         if side.exists() {
-            copy_bytes(&side, &beside)?;
+            copy_side(&side, &beside)?;
         }
     }
     copy_bytes(src, target)
+}
+
+/// 付属のファイルを写す。**写す前に消えたら、書き終わったということ**なので、写さずに進む。
+/// Windows では、消えかけのあいだ「断られた」になるので、少し待って見直す
+pub(crate) fn copy_side(side: &Path, beside: &Path) -> io::Result<()> {
+    let mut left = SIDE_RETRY;
+    let mut from = loop {
+        match std::fs::File::open(side) {
+            Ok(file) => break file,
+            Err(e) if pyos::is_missing(&e) => return Ok(()),
+            Err(e) if pyos::is_held(&e) && left > 0 => left -= 1,
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(SIDE_RETRY_WAIT);
+    };
+    io::copy(&mut from, &mut std::fs::File::create(beside)?).map(|_| ())
 }
 
 fn is_intact(path: &Path) -> bool {

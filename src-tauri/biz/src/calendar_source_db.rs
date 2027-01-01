@@ -15,7 +15,7 @@ use crate::log;
 use crate::pynum::Value;
 use crate::pyos::{self, abspath, file_name, with_suffix};
 use crate::pystr::casefold;
-use crate::source_db::{looks_like_sqlite, names, Pairs, SIDECARS, SUFFIXES};
+use crate::source_db::{copy_side, looks_like_sqlite, names, Pairs, SIDECARS, SUFFIXES};
 use crate::sqlite_toolkit::{error_text, run, select_text, Row};
 
 const NAME: &str = "calendar.source_db";
@@ -233,7 +233,7 @@ fn copy_of(full: &Path) -> io::Result<PathBuf> {
     for extra in SIDECARS {
         let side = with_suffix(full, extra);
         if side.exists() {
-            std::fs::copy(side, with_suffix(&copy, extra))?;
+            copy_side(&side, &with_suffix(&copy, extra))?;
         }
     }
     std::fs::copy(full, &copy)?;

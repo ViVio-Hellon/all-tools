@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "all-tools-desktop"
-version = "1.29.2"
+version = "1.29.3"
 dependencies = [
  "alltools-core",
  "serde",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "alltools-core"
-version = "1.29.2"
+version = "1.29.3"
 dependencies = [
  "alltools-biz",
  "axum",

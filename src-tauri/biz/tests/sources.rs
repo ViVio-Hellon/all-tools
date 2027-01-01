@@ -264,3 +264,23 @@ fn カレンダーは使用中なら待ち_WALなら別の開き方をする() {
     }
     assert_eq!(std::fs::read_dir(&place).unwrap().count(), 2, "古い控えは消える");
 }
+
+/// 書いている途中だけあるファイル(`-journal`)は、写している間に消える。消えたのは「書き終わった」なので、写しをあきらめない
+#[test]
+fn 写している間に書き終わっても_写せる() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let temp = Temp::new("vanish");
+    let (path, journal) = (temp.0.join("元.sqlite3"), temp.0.join("元.sqlite3-journal"));
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (a); INSERT INTO t VALUES (1)").unwrap();
+    let (copier, end) = (alltools_biz::source_db::Copier::new(&temp.0.join("写し")), AtomicBool::new(false));
+    std::thread::scope(|all| {
+        all.spawn(|| while !end.load(Ordering::SeqCst) {
+            let _ = std::fs::write(&journal, [0u8; 64]);
+            std::thread::yield_now();
+            let _ = std::fs::remove_file(&journal);
+        });
+        let bad: Vec<String> = (0..1500).filter_map(|_| { copier.forget(None); copier.local_copy(&path).err() }).collect();
+        end.store(true, Ordering::SeqCst);
+        assert!(bad.is_empty(), "{} 回 失敗: {}", bad.len(), bad[0]);
+    });
+}
