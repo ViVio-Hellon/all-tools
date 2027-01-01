@@ -1,7 +1,8 @@
-"""日報(台帳の 日2〜日4)を、本物の exe で Rust と Python の両方に受け持たせて比べる
+"""日報(台帳の 日2〜日4・日7)を、本物の exe で Rust と Python の両方に受け持たせて比べる
 
     月ごとの書き出し → 応答の本文・CSV・「済んだ月」の覚えが同じ。書けなかった月は、済んだことにしない
     見るだけの画面(集計・グラフ・締め・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴)→ 画面の HTML・応答の本文・CSV が同じ。ほかのラインの控えも読む
+    日報の紙・下見・出力先に残す紙・保存した直と控えの一覧 → HTML と応答の本文が同じ。手元 → 控え → 共有 の順に探す
     VC計算と GW計算 → 応答の本文・印刷画面・VC計算マスタの中身・計算の記録が同じ
     Python の処理に戻す設定 → exe に頼まない
 """
@@ -15,12 +16,13 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -135,11 +137,11 @@ class NippouTests(_exe.ExeCase):
         self.assertEqual(len(by_python[3]), 2 * 4 * 8, "3本と読み方を、2か所に(3ライン×3か月から中板の9月を除く)")
         self.assertEqual(len(by_python[4]), 3)
 
-    def page(self, path: str) -> str:
+    def page(self, path: str, wanted: tuple = (200,)) -> str:
         """画面の HTML(起動ごとに変わる鍵・番号・時刻は消す)。"""
         status, _, data = _exe.http(self.url + path, headers={"X-Tool-Token": self.token})
         text = self.steady(data.decode("utf-8")).replace(self.token, "<鍵>").replace(self.url, "<URL>")
-        self.assertEqual(status, 200, text[:500])
+        self.assertIn(status, wanted, text[:500])
         return re.sub(r"\d{1,2}:\d{2}(:\d{2})?|boot[-_a-z]*[\"'=: ]+[\w-]+", "<時刻>", text)
 
     def views(self, name: str, python: bool) -> list:
@@ -241,6 +243,49 @@ class NippouTests(_exe.ExeCase):
         self.assertEqual([r[2] for r in answers if r[0].startswith("/api/vc/quick-block")], [403, 403, 200, 400, 200, 200])
         self.assertEqual([r[2] for r in answers if r[0] == "/api/gw/calculate"], [200, 200, 422, 422, 422])
         self.assertEqual(len([t for t in by_python if isinstance(t, str) and t.startswith("時刻")]), 2, "手元と、出力先の記録")
+
+    def papers(self, name: str, python: bool) -> list:
+        """紙(見るだけ・残す)・下見・一覧。控えと共有を、順に見えなくする。"""
+        self.open(name, python, "_nippou_views.py")
+        try:
+            day, late = "2026年10月3日", "2026年10月20日"
+            sheet = lambda line, shift="1直", on=day, **more: self.page("/report/nippou?" + urlencode({"report_date": on, "line": line, "shift": shift, **more}), (200, 404))  # noqa: E731
+            look = lambda line, page=1, on=day: self.get("/api/print/load", {"report_date": on, "line": line, "shift": "1直", "page": page})  # noqa: E731
+            out = [self.page("/records"), self.page("/records?" + urlencode({"line": "機側"})), sheet("HVC", page=1), sheet("HVC", page="all"), sheet("HVC", page=9), sheet("HVC", on="x"), look("HVC"), look("HVC", 9)]
+            out.append(self.sheets())                                              # 見るだけでは、残さない
+            out += [sheet("HVC", page=1, save=1), sheet("HVC", "2直", page="all", save=1), self.sheets()]
+            out += [self.get("/api/records/backup?" + urlencode({"line": line})) for line in ("機側", "HVC", "中板")]
+            out += [sheet("機側", page="all"), sheet("機側", page=1, save=1, on=late), look("機側"), look("機側", 9), look("中板"), self.sheets()]
+            kept, = self.place.rglob("LocalBackup/機側")
+            kept.rename(kept.with_name("よけた"))
+            out += [sheet("機側", page="all"), look("機側"), self.get("/api/records/backup?" + urlencode({"line": "機側"}))]   # 共有から
+            shared = self.place / "access" / "日報データ.sqlite3"
+            shared.rename(shared.with_name("よけた"))
+            out += [sheet("機側", page=1), look("機側")]                            # どこにも無い
+            shared.with_name("よけた").rename(shared)
+            (self.place / "一つ目").rename(self.place / "よけた出力先")
+            (self.place / "一つ目").write_text("ふさぐ", encoding="utf-8")
+            out.append(sheet("HVC", page=1, save=1))                               # 残せなくても、紙は出る
+            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            return out
+        finally:
+            self._end(self.run_)
+
+    def sheets(self) -> dict:
+        return {p.relative_to(self.place).as_posix(): re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "<日時>", p.read_text(encoding="utf-8")) for p in sorted((self.place / "一つ目").rglob("*.html"))}
+
+    def test_日報の紙と一覧が_Rust_と_Python_で同じ(self) -> None:
+        by_python, by_rust = self.papers("p", True), self.papers("r", False)
+        for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
+            self.assertEqual(want, got, number)
+        by = by_python
+        self.assertEqual(["該当するデータが見つかりません" in by[n] for n in (2, 3, 4, 5)], [False, False, True, True])
+        self.assertEqual((by[6][3]["found"], by[7][3]["found"], by[8]), (True, False, {}), "見るだけでは残さない")
+        self.assertEqual((len(by[11]), len(by[20])), (2, 3), "残すと頼んだ3つだけ")
+        self.assertEqual([r[2] for r in by[12:15]], [200, 200, 200])
+        self.assertTrue(by[12][3]["shifts"])
+        where = [(r[3]["found"], r[3].get("from_backup"), r[3].get("from_shared")) for r in (by[17], by[22], by[25])]
+        self.assertEqual(where, [(True, True, False), (True, False, True), (False, None, None)], "控え → 共有 → どこにも無い")
 
 
 if __name__ == "__main__":

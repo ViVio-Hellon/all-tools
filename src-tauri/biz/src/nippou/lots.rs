@@ -225,11 +225,8 @@ pub fn search(given: &J, now: NaiveDateTime) -> Done<J> {
         Ok(query) => query,
         Err(why) => return Ok(answer(Err(why))),
     };
-    let (editor, limit, at) = (given["editor"] == true, given["most"].as_u64().unwrap_or(200) as usize, &given["shared"]);
-    let shared = Shared {
-        place: first_file(&at["places"]).into(), shown: text(at, "shown").into(), header: text(at, "header").into(), detail: text(at, "detail").into(),
-        seconds: at["seconds"].as_f64().unwrap_or(8.0), cap: at["cap"].as_u64().unwrap_or(2000) as usize,
-    };
+    let (editor, limit) = (given["editor"] == true, given["most"].as_u64().unwrap_or(200) as usize);
+    let shared = Shared::of(&given["shared"]);
     let mut g = gather(given, &Store::open(first_file(&given["places"]))?, &query, &shared, own, editor)?;
     g.found.sort_by(|a, b| order(a).cmp(&order(b)));
     let (total, lot) = (g.found.len(), &query.wanted.lot);

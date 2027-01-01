@@ -5,6 +5,7 @@ exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜)
     月ごとの書き出し(``services/month_rollover.py``)
     見るだけの画面の計算: 集計・グラフ・内訳番号99・標準作業時間・ロットを探す・共有保存の履歴(``services/exe_view.py``)
     VC長さ計算と、梱包資材の重さ(GW)の計算・マスタへの書き込み・記録(``services/exe_desk.py``)
+    直の紙(印刷)・下見・出力先に残す紙・保存した直と控えの一覧(``services/exe_paper.py``)
 
     ここ … 画面の鍵・送り元を確かめ、操作の記録を残す。ログに書くのも、ここ
     exe  … 知らせ ``ask`` の仕事の名前(``do``)と番号(``call``)を受け、答えを ``/api/inner/reply`` に、
@@ -38,6 +39,8 @@ KEY_PYTHON_TOOLS = "python_tools"
 CALL_LIMIT_SEC = 60.0
 #: exe だけが受け持つ仕事の答えを待つ上限。Python が共有フォルダを待つのと同じく、遅くても待つ
 ORDER_LIMIT_SEC = 600.0
+#: 起動のとき、外枠につながるのを待つ上限
+START_LIMIT_SEC = 30.0
 
 #: Store 版の Python の置き場所(カレンダーの ``follower.py`` と同じ読み方)
 _STORE_FAMILY = re.compile(
@@ -68,7 +71,7 @@ def start(teller: Callable[..., None], gone: Callable[[], bool] = lambda: False)
     # 本体のログは、まだ用意できていない(起動の足跡に残す)
     note = get_launch_logger("follower", filename="guard.log")
     if _active:
-        note.info("月ごとの書き出しと、見るだけの画面・VC計算・GW計算は exe(Rust)が受け持ちます")
+        note.info("月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷は exe(Rust)が受け持ちます")
     elif os.environ.get(ENV):
         note.info("大設定の「処理の切り替え」により、日報の処理は Python で動きます")
     _ready.set()
@@ -83,7 +86,7 @@ def stop() -> None:
 
 def wanted() -> bool:
     """exe に頼むか。外枠につながるまで待つ(ブラウザ版の単体では待たない)。"""
-    return bool(os.environ.get(ENV)) and _ready.wait(30) and _active
+    return bool(os.environ.get(ENV)) and _ready.wait(START_LIMIT_SEC) and _active
 
 
 def gone() -> bool:

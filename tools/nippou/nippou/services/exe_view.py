@@ -111,7 +111,8 @@ def guide() -> Optional[dict[str, Any]]:
 # ----------------------------------------------------------------------
 # 共有の日報データを読む画面
 # ----------------------------------------------------------------------
-def _shared() -> dict[str, Any]:
+def shared_place() -> dict[str, Any]:
+    """共有の日報データの場所と、読み方の決まり。"""
     path = shared_reports.default_path()
     return {"places": follower.homes(path), "shown": str(path), "header": SETTINGS.access_header_table_template, "detail": SETTINGS.access_detail_table_template,
             "seconds": shared_reports.SECONDS, "cap": shared_reports.CAP}
@@ -124,7 +125,7 @@ def lots(own_repo: NippouRepository, payload: dict[str, Any], own_line: str, edi
     if not follower.wanted():
         return None
     others = [ln for ln in lot_search.known_lines(own_line) if ln != own_line] if editor else []
-    return _ask("lots", {"places": follower.places(own_repo.conn), "payload": payload, "own_line": own_line, "editor": bool(editor), "most": lot_search.LIMIT, "shared": _shared(),
+    return _ask("lots", {"places": follower.places(own_repo.conn), "payload": payload, "own_line": own_line, "editor": bool(editor), "most": lot_search.LIMIT, "shared": shared_place(),
                          "backups": {ln: {"places": follower.homes(local_backup.path_for(ln))} for ln in others}})
 
 
@@ -132,4 +133,4 @@ def push_log(own_repo: NippouRepository, line: Optional[str], start: date, end: 
     """共有保存の履歴(``push_log.build`` の ``as_dict`` と同じ形)。"""
     if not follower.wanted():
         return None
-    return _ask("push_log", {"places": follower.places(own_repo.conn), "shared": _shared(), "line": line or "", "start": start.isoformat(), "end": end.isoformat()})
+    return _ask("push_log", {"places": follower.places(own_repo.conn), "shared": shared_place(), "line": line or "", "start": start.isoformat(), "end": end.isoformat()})

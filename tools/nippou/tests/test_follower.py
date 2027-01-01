@@ -25,9 +25,10 @@ class ExeCase(RepoCase):
         # 画面の試験が `nippou` を読み直すので、ここでも読み直して、全部を同じ組にそろえる
         for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
             del sys.modules[name]
-        global exe_desk, exe_view, follower, month_rollover, push_flow
+        global exe_desk, exe_paper, exe_view, follower, month_rollover, push_flow
         from nippou import follower
-        from nippou.services import exe_desk, exe_view, month_rollover, push_flow
+        from nippou.services import exe_desk, exe_paper, exe_view, month_rollover, push_flow
+        follower.START_LIMIT_SEC = 0.1
         self.settings = self.tmp / "user_settings.json"
         env = mock.patch.dict(os.environ, {follower.ENV: "合言葉", "ALLTOOLS_SETTINGS_PATH": str(self.settings)})
         env.start()
@@ -79,6 +80,26 @@ class FollowerTests(ExeCase):
         self.assertEqual((len(asked[0]["backups"]), "HVC" in asked[0]["backups"], asked[1]["backups"]), (8, False, {}))
         self.assertEqual((asked[2]["line"], asked[3]["line"], asked[3]["staff"]), ("", "", []))
 
+    def test_日報の紙と一覧(self) -> None:
+        """控えの場所は読んでよいときだけ渡す。残す先は、残すときだけ渡す。"""
+        from nippou.services import paper_files
+
+        key = ("2026年10月1日", "HVC", "1直")
+        self.assertIsNone(exe_paper.recent(self.repo, "HVC", 20), "外枠につながっていない")
+        follower.start(self.exe)
+        self.answers = [{"value": {"view": {"html": str(n)}}} for n in range(2)] + [{"error": "途中で止まりました"}, {"value": {"view": {"files": [], "errors": []}}}, {"value": {"view": []}}, {"value": {"view": [1]}}]
+        self.assertEqual(exe_paper.report(self.repo, *key, 1, at="いま", save=False, readable=False), {"html": "0"})
+        self.assertEqual(exe_paper.report(self.repo, *key, None, at="いま", save=True, readable=True), {"html": "1"})
+        with self.assertLogs("nippou", "WARNING"):
+            self.assertIsNone(exe_paper.preview(self.repo, *key, 1, readable=True), "答えが無ければ Python")
+        self.assertEqual(paper_files.save_shift(self.repo, *key), {"files": [], "errors": []}, "残すだけの頼み")
+        self.assertEqual((exe_paper.recent(self.repo, "HVC", 20), exe_paper.shelf(self.repo, "HVC")), ([], [1]))
+        asked = [given for _, given in self.told]
+        self.assertEqual([g["act"] for g in asked], ["report", "report", "preview", "keep", "recent", "shelf"])
+        self.assertEqual([bool(g.get("backup")) for g in asked], [False, True, True, False, False, True])
+        self.assertEqual([bool(g.get("save")) for g in asked], [False, True, False, True, False, False])
+        self.assertEqual([g["page"] for g in asked[:3]], [1, None, 1])
+
     def test_VC計算とGW計算(self) -> None:
         from nippou.services import gw_record
         from nippou.vc import db, masters
@@ -102,9 +123,7 @@ class FollowerTests(ExeCase):
             self.assertIsNone(exe_desk.gw("order", {"order_no": "J1"}))
         given = self.told[-1][1]
         self.assertTrue(given["rules"] and given["pet_customers"] and given["pet_specs"], "取引先の決まりは、いつもここから渡す")
-        from flask import Flask
-        with Flask("x").app_context():
-            exe_desk.gw("calculate", {}, line="HVC")
+        exe_desk.gw("calculate", {}, line="HVC")
         self.assertEqual(gw_record.status()["sharedProblem"], "書けない", "記録を書けなかったわけは、画面に出す")
         self.assertEqual(self.told[-1][1]["record"]["line"], "HVC")
         told = len(self.told)

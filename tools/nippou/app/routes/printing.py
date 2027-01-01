@@ -82,7 +82,7 @@ from nippou.logging_setup import get_logger, log_button_click
 from nippou.logic.shift import SHIFT_NAMES
 from nippou.presenters.agg_admin import table_of
 from nippou.reporting import csv_export, print_format
-from nippou.services import exe_view
+from nippou.services import exe_paper, exe_view
 
 from .. import error_body, get_repo, shell
 
@@ -190,6 +190,9 @@ def _recent_shifts(line: str, limit: int = 20) -> list[dict]:
     「未」です ── 「済」と出ているのに一部だけ送られていない、が
     いちばん困ります。
     """
+    got = exe_paper.recent(get_repo(), line, limit)
+    if got is not None:
+        return got
     found: dict[tuple[str, str, str], dict] = {}
     sent_shifts = 0
     for row in _page_rows(line):
@@ -433,6 +436,12 @@ def load():
     if not (report_date and line and shift):
         return jsonify(error_body("empty", "報告日・ライン・直を指定してください")), 400
 
+    got = exe_paper.preview(get_repo(), report_date, line, shift, page, readable=_may_read_backup(work_context.get_context(), line))
+    if got is not None:
+        if isinstance(got["message"], dict):
+            got["message"] = _missing_text(got["message"]["missing"])
+        return jsonify(got)
+
     saved, loaded, where, why = _load_any(report_date, line, shift, page)
     if loaded is None:
         return jsonify({
@@ -487,11 +496,21 @@ def report():
     args = request.args.to_dict()
     report_date, line, shift, page = _key_from(args)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    aggregate = _aggregate_of(report_date, line, shift)
-    stamps = _backfill_stamps(report_date, line, shift)
     # 日報入力の「印刷」から開いたときは、出力先へも残す(`save=1`。v4.39.0)。
     # 記録を見るの「紙を見る」・紙の札は見るだけなので残さない
     keep = str(args.get("save", "")).strip() == "1"
+
+    got = exe_paper.report(get_repo(), report_date, line, shift, None if _wants_all(args) else page, at=now, save=keep,
+                           readable=_may_read_backup(work_context.get_context(), line))
+    if got is not None:
+        if "html" not in got:
+            return _missing(report_date, line, shift, got["missing"])
+        pages_text = f"全{got['pages']}ページ" if _wants_all(args) else str(page)
+        log_button_click("print_report", line=line, extra=f"{report_date}/{shift}/{pages_text}")
+        return Response(got["html"], mimetype="text/html")
+
+    aggregate = _aggregate_of(report_date, line, shift)
+    stamps = _backfill_stamps(report_date, line, shift)
 
     if _wants_all(args):
         pages, why = _all_pages(report_date, line, shift)
@@ -701,12 +720,14 @@ def backup_list():
             "not_admin", "ほかのラインの控えを見るには、アクセス権限の表で Administrator の"
                          "PCか、管理者モードが要ります")), 403
     try:
-        shifts = local_backup.list_shifts(line)
+        shifts = exe_paper.shelf(get_repo(), line)
+        if shifts is None:
+            shifts = local_backup.list_shifts(line)
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("%s の控えを開けませんでした: %s", line, local_backup.path_for(line))
         return jsonify(error_body("backup_unreadable", backup_unreadable_message(line, exc))), 500
     repo = get_repo()
-    for s in shifts:
+    for s in (s for s in shifts if "in_local" not in s):
         # 手元にもあるか(あれば「呼び出して直す」は手元のほうが新しいページを残す)
         s["in_local"] = bool(repo.saved_pages(s["report_date"], s["line"], s["shift"]))
     return jsonify({"line": line, "shifts": shifts, "path": str(local_backup.path_for(line)),

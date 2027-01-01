@@ -120,6 +120,59 @@ pub struct Head {
 
 pub type PageKey = (String, String, String, i64);
 
+/// 紙に載る明細の欄(手元の名前)。共有の列は、この大文字
+pub const SHEET_CELLS: [&str; 26] = ["lot", "zai", "siz", "ken", "kz", "kh", "sz", "sh", "hit", "ai", "mai", "tut", "vc", "et", "s", "th", "ss", "ths", "sth", "tht", "s4", "th4", "s5", "th5", "con", "wei"];
+
+/// 紙の明細1行
+pub struct SheetRow {
+    pub row_no: i64,
+    /// [`SHEET_CELLS`] の順
+    pub cells: [String; 26],
+}
+
+impl SheetRow {
+    pub fn get(&self, name: &str) -> &str {
+        SHEET_CELLS.iter().position(|c| *c == name).map_or("", |i| &self.cells[i])
+    }
+}
+
+/// 紙1枚の中身。数も、打ってある字のまま
+#[derive(Default)]
+pub struct Sheet {
+    pub report_date: String,
+    pub line: String,
+    pub shift: String,
+    pub page: i64,
+    pub worker: String,
+    pub day_shift: String,
+    pub count: String,
+    pub weight_kg: String,
+    pub lot_count: String,
+    pub coefficient_lot_count: String,
+    pub reason: String,
+    pub details: Vec<SheetRow>,
+}
+
+/// 一覧に出すページの選び方
+pub enum Which {
+    All,
+    /// まだ共有へ送っていない
+    Unsent,
+    /// 保存の新しい順に200枚
+    Newest,
+}
+
+/// 一覧に出すページ1枚
+pub struct Saved {
+    pub report_date: String,
+    pub shift: String,
+    pub page: i64,
+    pub saved_at: String,
+    pub dirty: bool,
+    pub worker: String,
+    pub test: bool,
+}
+
 impl Head {
     pub fn key(&self) -> PageKey {
         (self.report_date.clone(), self.line.clone(), self.shift.clone(), self.page)
@@ -200,6 +253,47 @@ impl Store {
             }
             Ok(((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?, r.get("page")?), r.get("row_no")?, cells))
         })
+    }
+
+    /// その直の紙の中身。ページの順
+    pub fn sheets(&self, date: &str, line: &str, shift: &str) -> Done<Vec<Sheet>> {
+        let given = [date, line, shift];
+        let mut rows: HashMap<i64, Vec<SheetRow>> = HashMap::new();
+        for (page, row) in self.all("SELECT * FROM daily_detail WHERE report_date=? AND line=? AND shift=? ORDER BY row_no", given, |r| {
+            let mut cells = SHEET_CELLS.map(|_| String::new());
+            for (cell, name) in cells.iter_mut().zip(SHEET_CELLS).filter(|(_, name)| r.as_ref().column_index(name).is_ok()) {
+                *cell = text(r, name)?;
+            }
+            Ok((r.get("page")?, SheetRow { row_no: r.get("row_no")?, cells }))
+        })? {
+            rows.entry(page).or_default().push(row);
+        }
+        self.all("SELECT * FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", given, |r| {
+            let page = r.get("page")?;
+            Ok(Sheet {
+                report_date: text(r, "report_date")?, line: text(r, "line")?, shift: text(r, "shift")?, page, worker: text(r, "worker")?, day_shift: text(r, "day_shift")?, count: text(r, "count")?, weight_kg: text(r, "weight_kg")?,
+                lot_count: text(r, "lot_count")?, coefficient_lot_count: text(r, "coefficient_lot_count")?, reason: text(r, "reason")?, details: rows.remove(&page).unwrap_or_default(),
+            })
+        })
+    }
+
+    pub fn has_shift(&self, date: &str, line: &str, shift: &str) -> Done<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM daily_header WHERE report_date=? AND line=? AND shift=?)", [date, line, shift], |r| r.get(0)).map_err(why)
+    }
+
+    /// そのラインのページ。同じ時刻に保存したページの並びも Python と同じになるように、文は Python と揃える
+    pub fn saved_pages(&self, line: &str, which: Which) -> Done<Vec<Saved>> {
+        let read = |r: &Row| {
+            let test = r.as_ref().column_index("test_mark").is_ok() && number(r, "test_mark")? != 0.0;
+            let own = text(r, "line")? == line;
+            Ok(own.then_some(Saved { report_date: text(r, "report_date")?, shift: text(r, "shift")?, page: r.get("page")?, saved_at: text(r, "saved_at")?, dirty: number(r, "dirty")? != 0.0, worker: text(r, "worker")?, test }))
+        };
+        let found = match which {
+            Which::All => self.all("SELECT * FROM daily_header WHERE line=?", [line], read),
+            Which::Unsent => self.all("SELECT * FROM daily_header WHERE dirty=1", [], read),
+            Which::Newest => self.all("SELECT * FROM daily_header WHERE line=? ORDER BY saved_at DESC LIMIT 200", [line], read),
+        };
+        Ok(found?.into_iter().flatten().collect())
     }
 
     /// 手元の時間用の行

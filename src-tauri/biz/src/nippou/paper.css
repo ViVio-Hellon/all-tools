@@ -1,0 +1,99 @@
+
+body { font-family: "Meiryo UI", "Yu Gothic", sans-serif; font-size: 12px; margin: 16px; }
+h1 { font-size: 16px; margin: 0 0 8px; }
+table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+th, td { border: 1px solid #444; padding: 2px 4px; text-align: center; white-space: nowrap; }
+th { background: #eee; }
+/* ------------------------------------------------------------------
+   紙の頭 ── 実物の Excel と同じ並び
+
+   左に 作業日・直 / 梱包ライン / 作業者名 の3行、中央に題、右に
+   昼稼働(有・無)と「ヨ：その他（理由を記載）」。実物を読んで写しました
+   (`2026年8月31日3直_HVC` の A1:O3)。
+   ------------------------------------------------------------------ */
+.head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
+/* **全幅にしない。** `table { width: 100% }` がここにも効いてしまい、
+   左の3行が紙いっぱいに伸びて、題が縦書きのように潰れていました */
+.head__keys { border-collapse: collapse; width: auto; margin: 0; flex: none; }
+.head__keys th, .head__keys td {
+  border: 1px solid #444; padding: 1px 6px; text-align: left;
+  white-space: nowrap; font-size: 11px; background: #fff; font-weight: normal;
+}
+.head__keys th { background: #eee; }
+.head__title { flex: 1 1 auto; display: flex; align-items: center;
+               justify-content: center; align-self: stretch; min-width: 0; }
+.head__title h1 { font-size: 16px; margin: 0; letter-spacing: 2px;
+                  white-space: nowrap; }
+.head__right { display: flex; gap: 8px; align-items: stretch; flex: none; }
+.head__box { border: 1px solid #444; padding: 1px 6px; font-size: 11px;
+             min-width: 5em; }
+.head__box b { display: block; font-weight: normal; background: #eee;
+               margin: -1px -6px 2px; padding: 0 6px; }
+.head__box--reason { min-width: 16em; }
+/* 紙の3行目にある注意書き */
+.note { font-size: 11px; margin: 4px 0 0; }
+.generated-at { margin-top: 12px; font-size: 10px; color: #666; }
+.backfill-stamp { display: inline-block; margin: 4px 0 0; padding: 1px 8px;
+  border: 1.5px solid #000; font-size: 12px; font-weight: 700; }
+/* ------------------------------------------------------------------
+   表の下の合計 ── 紙の21〜24行目
+
+       S21:T21  負荷計算後      → 係数Lot数
+       U21:W21  直実績合計      → ﾛｯﾄ数 / 枚数 / 重量
+
+   **重量は Kg と T の2行**です。実物は1つのセルに改行で
+   「4379.4 Kg」「4.38 T」と入っていました(W24)。
+   ------------------------------------------------------------------ */
+.totals { display: flex; justify-content: flex-end; margin-top: 4px; }
+.totals table { width: auto; margin: 0; }
+.totals th, .totals td { padding: 1px 10px; }
+.totals .kg { display: block; }
+.totals .ton { display: block; font-size: 11px; }
+
+/* 紙には無い、このツールが足した集計。**紙の姿のあとに置く** */
+.agg { border: 1px solid #444; margin: 12px 0 0; padding: 4px 6px; }
+.agg h2 { font-size: 12px; margin: 0 0 4px; }
+.agg dl { display: grid; grid-template-columns: repeat(6, auto);
+          gap: 2px 16px; margin: 0; justify-content: start; }
+.agg div { white-space: nowrap; }
+/* 停止の並びは**折り返す**。長い直だと1行が紙の幅を超え、ブラウザが
+   紙ごと縮めて、余白が紙の端から 5mm を割っていました */
+.agg .stops { margin-top: 4px; font-size: 11px; white-space: normal; }
+/* 1ページ = 1枚の紙。**2枚目からは改ページ** ── 直ぶんをまとめて開いても、
+   刷れば紙の枚数は1ページずつに分かれる */
+.sheet + .sheet { page-break-before: always; break-before: page; }
+@media screen {
+  /* 画面で続けて見るときだけ、紙の切れ目が分かるように */
+  .sheet + .sheet { border-top: 2px dashed #999; margin-top: 24px;
+                    padding-top: 16px; }
+}
+@media print {
+  .generated-at { display: none; }
+  /* **紙に収める。** 22列の表は紙の幅より広く、ブラウザが 91% ほどに
+     縮めて刷っていました ── 縮めると余白も縮むので、端から 5mm を
+     割ることがあります。縮めたのと同じ大きさで組んでおきます */
+  body { font-size: 11px; }
+  th, td { padding: 1px 2px; }
+  .sheet { break-inside: avoid; }
+  /* **明細の見出しは折り返してよい。** 22列の表は紙の幅いっぱいで、見出しを1行に
+     固めると、字の幅が広い書体(現場の Windows の Meiryo UI)では表が紙の右へはみ出し、
+     右の端から 4.1mm まで刷っていました(5mm を割る。Windows の CI の画面の試験で
+     見つかった)。見出しが折り返せれば表は幅に収まり、いつもの書体では何も変わりません */
+  .sheet > table th { white-space: normal; }
+}
+
+/* 画面で見ているときだけの帯(`nippou/reporting/paper.py`)。**紙には出さない** */
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px;
+           padding: 6px 8px; background: #f4f4f4; border: 1px solid #ccc;
+           position: sticky; top: 0; z-index: 1; }
+.toolbar button { font: inherit; font-size: 14px; padding: 4px 16px; cursor: pointer; }
+.toolbar .hint { font-size: 11px; color: #555; }
+@media print { .toolbar { display: none !important; } }
+
+/* 紙の余白(`nippou/reporting/paper.py`)。**@page の余白に任せない** ──
+   印刷画面で「余白: なし」を選ばれると無視され、紙の端から描いてしまう */
+@page { size: A4 landscape; margin: 0; }
+@media print {
+  html, body { margin: 0 !important; padding: 0 !important; }
+  .sheet { box-sizing: border-box; padding: 7mm; }
+}

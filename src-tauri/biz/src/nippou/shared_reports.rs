@@ -2,16 +2,19 @@
 //!
 //! **読むだけ。** 決めた秒数で読み終わらなければあきらめる(共有が重い日に、画面を待たせない)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use rusqlite::{Connection, Row};
+use serde_json::Value as J;
 
 use super::lots::{day_of, tidy_lot, Hit, Wanted};
-use super::store::{raw, Head, PageKey};
+use super::store::{raw, Head, PageKey, Sheet, SheetRow, SHEET_CELLS};
+use super::summary::first_file;
+use super::text;
 use crate::connection::{connect_readonly, OpenError};
 use crate::line_names;
 use crate::pynum::{format_g, py_float, strip, Value};
@@ -158,64 +161,135 @@ impl Shared {
         }
     }
 
-    /// 探しているロットの行。`lines` の順に読む
-    pub fn lot_rows(&self, lines: &[String], wanted: &Wanted) -> Readout {
+    /// `given` の `places`(場所の候補)`shown` `header` `detail` `seconds` `cap`
+    pub fn of(given: &J) -> Self {
+        Self {
+            place: first_file(&given["places"]).into(), shown: text(given, "shown").into(), header: text(given, "header").into(), detail: text(given, "detail").into(),
+            seconds: given["seconds"].as_f64().unwrap_or(8.0), cap: given["cap"].as_u64().unwrap_or(2000) as usize,
+        }
+    }
+
+    /// 決めた秒数の中で読む。読めなければ、(様子, わけ)
+    fn within<T: Send + 'static>(&self, work: impl FnOnce(&Self, &Connection, &HashSet<String>) -> Result<T, OpenError> + Send + 'static) -> Result<T, (Status, String)> {
         if !is_sqlite(Path::new(&self.shown)) {
-            return Readout::of(Status::Access, String::new());
+            return Err((Status::Access, String::new()));
         }
         let limit = Duration::from_secs_f64(self.seconds.max(0.0));
         let deadline = Instant::now() + limit;
         let (tell, told) = mpsc::channel();
-        let (own, lines, wanted) = (self.clone(), lines.to_vec(), wanted.clone());
+        let own = self.clone();
         // 届かない共有は、開くだけで何十秒も戻らないことがある。別のスレッドに任せて、先に答える
         let started = std::thread::Builder::new().name("shared-reports".into()).spawn(move || {
-            let _ = tell.send(own.read(&lines, &wanted, deadline));
+            let _ = tell.send(own.open(deadline, work));
         });
         let found = match started {
             Err(e) => Err(OpenError::Refused(e.to_string())),
             Ok(_) => match told.recv_timeout(limit + Duration::from_millis(500)) {
                 Ok(found) => found,
-                Err(_) => return self.late(),
+                Err(_) => return Err(self.late()),
             },
         };
         match found {
-            Ok(found) => found,
-            Err(e) if e.to_string().to_lowercase().contains("interrupted") => self.late(),
+            Ok(found) => found.map_err(|status| (status, String::new())),
+            Err(e) if e.to_string().to_lowercase().contains("interrupted") => Err(self.late()),
             Err(e) => {
                 log::warn(NAME, &format!("共有の日報データを読めませんでした {}: {e}", self.shown));
-                Readout::of(Status::Error, e.to_string())
+                Err((Status::Error, e.to_string()))
             }
         }
     }
 
-    fn late(&self) -> Readout {
+    fn late(&self) -> (Status, String) {
         log::warn(NAME, &format!("共有の日報データを {}秒で読み終われませんでした: {}", format_g(self.seconds, 6), self.shown));
-        Readout::of(Status::Timeout, String::new())
+        (Status::Timeout, String::new())
     }
 
-    fn read(&self, lines: &[String], wanted: &Wanted, deadline: Instant) -> Result<Readout, OpenError> {
+    fn open<T>(&self, deadline: Instant, work: impl FnOnce(&Self, &Connection, &HashSet<String>) -> Result<T, OpenError>) -> Result<Result<T, Status>, OpenError> {
         if !self.place.is_file() {
             let reachable = self.place.parent().is_some_and(Path::is_dir);
-            return Ok(Readout::of(if reachable { Status::Missing } else { Status::Unreachable }, String::new()));
+            return Ok(Err(if reachable { Status::Missing } else { Status::Unreachable }));
         }
         let conn = connect_readonly(&self.place, deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(500)))?;
         conn.progress_handler(2000, Some(move || Instant::now() > deadline));
         let tables: HashSet<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        work(self, &conn, &tables).map(Ok)
+    }
+
+    /// そのラインの(見出しの表, 明細の表)のうち、あるもの。前の名前の表は、あと
+    fn pairs(&self, tables: &HashSet<String>, line: &str) -> Vec<(String, String)> {
+        let old = line_names::by_official(line).filter(|d| d.official != d.old).map(|d| d.old);
+        [Some(line), old].into_iter().flatten().map(|name| (table_name(&self.header, name), table_name(&self.detail, name))).filter(|(h, d)| tables.contains(h) && tables.contains(d)).collect()
+    }
+
+    /// 探しているロットの行。`lines` の順に読む
+    pub fn lot_rows(&self, lines: &[String], wanted: &Wanted) -> Readout {
+        let (lines, wanted) = (lines.to_vec(), wanted.clone());
+        self.within(move |own, conn, tables| own.read(conn, tables, &lines, &wanted)).unwrap_or_else(|(status, why)| Readout::of(status, why))
+    }
+
+    /// その直の紙の中身。ページの順
+    pub fn shift_sheets(&self, date: &str, line: &str, shift: &str) -> (Status, Vec<Sheet>) {
+        let key = [date, line, shift].map(String::from);
+        match self.within(move |own, conn, tables| own.sheets(conn, tables, &key)) {
+            Ok(pages) => (Status::Ok, pages),
+            Err((status, _)) => (status, Vec::new()),
+        }
+    }
+
+    fn sheets(&self, conn: &Connection, tables: &HashSet<String>, [date, line, shift]: &[String; 3]) -> Result<Vec<Sheet>, OpenError> {
+        let mut found: BTreeMap<i64, Sheet> = BTreeMap::new();
+        for (header, detail) in self.pairs(tables, line) {
+            let have = Columns::of(conn, &header)?;
+            let mut pages: BTreeMap<i64, Sheet> = BTreeMap::new();
+            let mut st = conn.prepare(&format!("SELECT * FROM {} WHERE \"報告日\"=? AND \"直\"=?", quote_identifier(&header)))?;
+            let mut rows = st.query([date, shift])?;
+            while let Some(r) = rows.next()? {
+                let t = |name: &str| have.text(r, name);
+                let page = if have.has_page() { have.page(r)? } else { Some(1) };
+                let own = line_names::upgrade(&t("ライン")?);
+                let Some(page) = page.filter(|n| own == *line && !found.contains_key(n)) else { continue };
+                pages.insert(page, Sheet {
+                    report_date: t("報告日")?, line: own, shift: t("直")?, page, worker: t("担当者")?, day_shift: t("昼勤")?, count: t("枚数")?, weight_kg: t("重量Kg")?, lot_count: t("Lot数")?, coefficient_lot_count: t("係数Lot数")?, reason: t("理由")?,
+                    details: Vec::new(),
+                });
+            }
+            if pages.is_empty() {
+                continue;
+            }
+            let have = Columns::of(conn, &detail)?;
+            let mut st = conn.prepare(&format!("SELECT * FROM {} WHERE \"報告日\"=? AND \"直\"=?", quote_identifier(&detail)))?;
+            let mut rows = st.query([date, shift])?;
+            while let Some(r) = rows.next()? {
+                let Some(sheet) = have.page(r)?.and_then(|n| pages.get_mut(&n)) else { continue };
+                if line_names::upgrade(&as_text(&have.must(r, "ライン")?)) != *line {
+                    continue;
+                }
+                let Some(row_no) = whole(&have.must(r, "行番号")?) else { continue };
+                let mut cells = SHEET_CELLS.map(|_| String::new());
+                for (cell, name) in cells.iter_mut().zip(SHEET_CELLS) {
+                    *cell = have.text(r, &name.to_uppercase())?;
+                }
+                sheet.details.push(SheetRow { row_no, cells });
+            }
+            for (page, mut sheet) in pages {
+                sheet.details.sort_by_key(|d| d.row_no);
+                found.insert(page, sheet);
+            }
+        }
+        Ok(found.into_values().collect())
+    }
+
+    fn read(&self, conn: &Connection, tables: &HashSet<String>, lines: &[String], wanted: &Wanted) -> Result<Readout, OpenError> {
         let mut out = Readout::of(Status::Ok, String::new());
         for line in lines {
             let mut taken: HashSet<PageKey> = HashSet::new();
-            let old = line_names::by_official(line).filter(|d| d.official != d.old).map(|d| d.old);
-            for name in [Some(line.as_str()), old].into_iter().flatten() {
-                let (header, detail) = (table_name(&self.header, name), table_name(&self.detail, name));
-                if !tables.contains(&header) || !tables.contains(&detail) {
-                    continue;
-                }
-                let mut heads = self.heads(&conn, &header, line, wanted)?;
+            for (header, detail) in self.pairs(tables, line) {
+                let mut heads = self.heads(conn, &header, line, wanted)?;
                 heads.retain(|key, _| !taken.contains(key));
                 if heads.is_empty() {
                     continue;
                 }
-                self.hits(&conn, &detail, &heads, wanted, &mut out.rows)?;
+                self.hits(conn, &detail, &heads, wanted, &mut out.rows)?;
                 taken.extend(heads.into_keys());
                 if out.rows.len() > self.cap {
                     out.truncated = true;

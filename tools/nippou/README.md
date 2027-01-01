@@ -13370,3 +13370,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 輸出の決まり(`logic/gw_autoselect.EXPORT_RULES`)は、ここを直せば exe にも効く。exe の側には名前を書いていない。
 - マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
+
+## 日報の印刷を exe が受け持つ (v4.61.0)
+
+- `/report/nippou`(紙)・`/api/print/load`(下見)・出力先に残す印刷用HTML(`services/paper_files.save_shift`)・「保存した直」と「ほかのPCの日報」の一覧は、
+  日報複合ツールの exe(Rust)が作る(`services/exe_paper.py`)。足りない集計を作る・後日作成とテストの印・控えを読んでよいかを決めるのは、こちら。
+- 答えが無いときは、これまでどおり Python が作る。紙は同じ名前に上書きするので、作り直しても増えない。
+- 紙の見た目(`reporting/print_format._STYLE`)を直したら、Rust の `src-tauri/biz/src/nippou/paper.css` も同じにする(違うと試験が落ちる)。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_paper.rs`。

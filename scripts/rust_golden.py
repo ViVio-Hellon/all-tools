@@ -3755,6 +3755,139 @@ def nippou_find(rng, many):
 
 
 # ==================================================================
+# 日7 直の紙(印刷)・下見・出力先に残す紙・保存した直と控えの一覧
+# ==================================================================
+PAPER_TABLES = (*VIEW_TABLES, "backfill")
+PAPER_NOW = datetime(2026, 8, 20, 9, 5, 7)
+PAPER_TIMES = ["2026-08-01T12:36:23", "2026-08-01T12:36:23", "2026-08-02T00:00:01", "2026-08-03 23:59:59", "2026/08/03 10:00:00", "2026-07-31T01:02:03.456", "x", ""]
+
+
+def paper_page(rng, m, key):
+    """紙に載る欄を、空・端・HTML の記号・12行に入らない行で埋めた1ページ。"""
+    head, rows = nippou_page(rng, m, key)
+    for name, values in (("count", ["", "10", "x"]), ("weight_kg", ["", "4379.4", "0", " 12 ", "1,234", "x", "５"]), ("lot_count", ["", " ", "3"]), ("coefficient_lot_count", ["", "2.50"])):
+        setattr(head, name, rng.choice(values))
+    head.worker = rng.choice(["", "人1", "人2", "人1 人3", "<人>&'4\""])
+    for d in rows:
+        d.siz = rng.choice([d.siz, "<b>1×2</b>", "1&2"])
+    if rows and rng.random() < 0.15:
+        rows[-1].row_no = rng.choice([13, 20])
+    return head, rows
+
+
+def paper_cut(html, style):
+    """長い見た目の決まりと、OS ごとに違う失敗の文を除く。"""
+    return re.sub(r"(残せませんでした: |残せなかったページ: ).*?</span>", r"\1…</span>", html.replace(style, "<見た目>"))
+
+
+def nippou_paper(rng, many):
+    from flask import Flask
+
+    m = nippou_parts()
+    for name, full in (("paper_files", "services.paper_files"), ("shared_reports", "services.shared_reports"), ("local_backup", "services.local_backup"), ("line_names", "logic.line_names"), ("print_format", "reporting.print_format")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    with tool_modules("nippou"):
+        pages = importlib.import_module("app.routes.printing")
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: PAPER_NOW)})
+    web, labels, style, scenes = Flask("見本"), m.summary.StopLabels(STOPS), m.print_format._STYLE, []
+    rules = m.agg_exclude.Rules({"人2"}, set(), {})
+    for n in range(70 if many else 8):
+        root = fresh("paper")
+        out, shared, backup = root / "出力先", root / "置き場" / "日報.sqlite3", root / "控え.db"
+        kind = ["ある", "ある", "ある", "無い", "届かない", "壊れた", "Access", "ある"][n % 8]
+        if kind == "Access":
+            shared = shared.with_suffix(".accdb")
+        if kind != "届かない":
+            shared.parent.mkdir()
+        repo, other = (m.repository.NippouRepository(m.connection.connect(p)) for p in (root / "手元.db", backup))
+        keys = []
+        for _ in range(rng.choice([0, 6, 20, 60]) if many else 16):
+            key = (day_text(rng, view_date(rng)), rng.choice(["HVC", "HVC", "HVC", "機側"]), rng.choice(["1直", "2直", "3直", "日勤", "4直"]), rng.choice([1, 1, 2, 3]))
+            where, test = rng.choice(["手元", "手元", "共有", "控え", "全部"]), rng.random() < 0.1
+            head, rows = paper_page(rng, m, key)
+            keys.append(key)
+            if where in ("手元", "全部"):
+                repo.save(head, rows, test=test)
+            if where in ("控え", "全部"):
+                other.save(head, rows, test=test)
+            if where in ("共有", "全部") and kind == "ある":
+                head.test = test
+                names = m.line_names.by_official(key[1]).old if rng.random() < 0.3 else key[1]
+                assert m.sqlite_backend.push_records(shared, head, rows, m.pusher.header_table_name(names), m.pusher.detail_table_name(names), "2026-08-01T00:00:00").success
+        for key in rng.sample(keys, min(len(keys), 4)):
+            repo.conn.execute("INSERT OR IGNORE INTO backfill (report_date, line, shift, page, opened_at, terminal, note) VALUES (?,?,?,?,?,?,?)", (*key, rng.choice(["2026-08-05T10:00:00", ""]), rng.choice(["PC-1", ""]), rng.choice(["わけ<1>", ""])))
+        for one in (repo, other):
+            for (number,) in one.conn.execute("SELECT rowid FROM daily_header").fetchall():
+                one.conn.execute("UPDATE daily_header SET saved_at=?, dirty=?, saved_pc='', synced_at=NULL WHERE rowid=?", (rng.choice(PAPER_TIMES), rng.choice([0, 0, 1]), number))
+            one.conn.commit()
+        if kind == "ある" and rng.random() < 0.5 and shared.exists():
+            old_shared(rng, m, shared)
+        if kind == "壊れた":
+            shared.write_bytes(b"x" * 5000)
+        if rng.random() < 0.3:
+            for column in ("s5", "th5"):
+                other.conn.execute(f"ALTER TABLE daily_detail DROP COLUMN {column}")
+            other.conn.execute("ALTER TABLE daily_header DROP COLUMN test_mark")
+            other.conn.commit()
+        other.conn.close()
+        kept, lost = sql_rows(backup, VIEW_TABLES[:2]), rng.random() < 0.2
+        if lost:
+            backup.unlink()
+        asks = []
+        with (mock.patch.object(m.summary, "stop_labels", lambda: labels), mock.patch.object(m.agg_exclude, "load", lambda **_k: rules), mock.patch.object(pages, "datetime", stopped), mock.patch.object(m.paper_files, "datetime", stopped),
+              mock.patch.object(pages, "get_repo", lambda: repo), mock.patch.object(m.shared_reports, "default_path", lambda: shared), mock.patch.object(m.local_backup, "path_for", lambda _line: backup), mock.patch.object(m.local_backup, "_exists", Path.is_file),
+              mock.patch.object(pages, "log_button_click", lambda *_a, **_k: None), mock.patch.object(pages, "_missing_text", lambda why="": {"missing": why}), mock.patch.object(pages, "_missing", lambda *a: {"missing": a[3]})):
+            for i in range(24 if many else 9):
+                date_, line, shift, page = rng.choice(keys) if keys and rng.random() < 0.95 else ("2026年8月9日", "HVC", "1直", 1)
+                act, editor = ["report", "report", "preview", "report", "keep", "recent", "shelf", "preview", "report"][i % 9], rng.random() < 0.8
+                page = rng.choice([page, page, page, 1, 2]) if act == "preview" or rng.random() < 0.5 else None
+                base = root / f"{out.name}{i}" if act == "keep" or (act == "report" and rng.random() < 0.5) else None
+                blocked = ""
+                if base and rng.random() < 0.15:
+                    base.write_text("ふさぐ", encoding="utf-8")
+                    blocked = "."
+                elif base and rng.random() < 0.2:
+                    target = m.print_format.default_output_path(base, SimpleNamespace(report_date=date_, line=line, shift=shift, page=page or 1))
+                    target.mkdir(parents=True)
+                    blocked = target.relative_to(base).as_posix()
+                most = rng.choice([20, 20, 3])
+                given = {"act": act, "report_date": date_, "line": line, "shift": shift, "page": page, "editor": editor, "save": base.name if base else "", "blocked": blocked, "most": most}
+                context = SimpleNamespace(editor=editor, terminal_line="LVC")
+                settings = SimpleNamespace(report_output_dir=base)
+                with mock.patch.object(pages.work_context, "get_context", lambda: context), mock.patch.object(m.paper_files, "SETTINGS", settings):
+                    asked = {"report_date": date_, "line": line, "shift": shift, "page": page or "all", "save": "1" if base else ""}
+                    if act == "report":
+                        with web.test_request_context("/report/nippou", query_string=asked):
+                            got = pages.report()
+                        answer = got if isinstance(got, dict) else {"html": paper_cut(got.get_data(as_text=True), style)}
+                    elif act == "preview":
+                        with web.test_request_context("/api/print/load", json=asked):
+                            answer = pages.load().get_json()
+                    elif act == "keep":
+                        answer = m.paper_files.save_shift(repo, date_, line, shift)
+                        answer["errors"] = [e.split(": ")[0] for e in answer["errors"]]
+                    elif act == "recent":
+                        answer = pages._recent_shifts(line, most)
+                    else:
+                        answer = m.local_backup.list_shifts(line, most) if backup.exists() else None
+                        for one in answer or []:
+                            one["in_local"] = bool(repo.saved_pages(one["report_date"], one["line"], one["shift"]))
+                    stamps = m.paper_files.backfill_stamps(repo, date_, line, shift) if act in ("report", "keep") else {}
+                    given.update(stamps={str(k): v for k, v in stamps.items()}, test=repo.is_test_shift(date_, line, shift), shared_ok=kind)
+                files = {p.relative_to(base).as_posix(): paper_cut(p.read_text(encoding="utf-8"), style) for p in sorted(base.rglob("*.html")) if p.is_file()} if base and base.is_dir() else {}
+                asks.append({"given": given, "answer": placed(answer, root), "files": files})
+        for table, columns in (("daily_header", ("saved_pc",)), *((name, ("created_at", "updated_at")) for name in VIEW_TABLES[2:])):
+            for name in columns:
+                repo.conn.execute(f"UPDATE {table} SET {name}=''")
+        start = table_rows(repo.conn, PAPER_TABLES)
+        scenes.append({"kind": kind, "shared": shared.name, "db": sql_rows(shared) if kind == "ある" else {}, "start": start, "backup": None if lost else kept, "asks": asks})
+        repo.conn.close()
+    # 同じ時刻に保存したページの並びは、索引の順になる
+    indexes = [re.sub(r"\s+", " ", part) for part in re.findall(r"CREATE INDEX[^;]*?ON daily_header[^;]*", m.schema.DDL)]
+    return {"schema": schema_of(m, PAPER_TABLES), "indexes": indexes, "now": PAPER_NOW.isoformat(), "at": PAPER_NOW.strftime("%Y-%m-%d %H:%M:%S"), "style": style, "tables": [m.config.SETTINGS.access_header_table_template, m.config.SETTINGS.access_detail_table_template], "scenes": scenes}
+
+
+# ==================================================================
 # 日4 VC計算(計算・早見表・マスタの作成と更新・早見表のマス)
 # ==================================================================
 VC_NUMBERS = ["5", "8.25", "12", "47.5", "０.１", "0.1", "0.06", "0.125", "87", "95", "83", "198.4", "1e2", "0", "0.004", "-1", "x", "", "", " 20 ", ".5", "3000", "1_0", "٣", "1e30", "2510"]
@@ -4100,7 +4233,8 @@ PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
-         "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw}
+         "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
+         "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

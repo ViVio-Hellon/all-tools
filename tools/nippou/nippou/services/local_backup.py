@@ -720,7 +720,11 @@ def _refresh_after_drop(repo: NippouRepository, shifts: set[ShiftKey]) -> None:
 # ----------------------------------------------------------------------
 # 記録を見る: 控えの直を並べる / 手元へ入れる
 # ----------------------------------------------------------------------
-def list_shifts(line: str, limit: int = 60) -> list[dict[str, Any]]:
+#: 控えの一覧に出す直の数
+LIST_LIMIT = 60
+
+
+def list_shifts(line: str, limit: int = LIST_LIMIT) -> list[dict[str, Any]]:
     """そのラインの控えにある直(新しい保存が先)。**直の単位で**、ページは添え物。"""
     from ..logic.shift import parse_business_date
 

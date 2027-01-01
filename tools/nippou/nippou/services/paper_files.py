@@ -108,6 +108,12 @@ def save_shift(repo: Any, report_date: str, line: str, shift: str, pages: Option
                *, generated_at: str = "") -> dict:
     """その直の紙を**ページごとに1ファイル**で残す。`pages` を省くと手元の全ページ。"""
     out: dict = {"files": [], "errors": [], "dir": ""}
+    if pages is None:
+        from . import exe_paper
+
+        got = exe_paper.keep(repo, report_date, line, shift, at=generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        if got is not None:
+            return got
     try:
         if pages is None:
             pages = local_pages(repo, report_date, line, shift)

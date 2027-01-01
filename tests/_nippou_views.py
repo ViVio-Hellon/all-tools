@@ -91,6 +91,8 @@ def main() -> int:
             repo.save(head, rows)
             summary.refresh_shift(repo, *key[:3], labels=labels)
     shared_files(repo, rng)
+    # 保存した時刻は、並び順が毎回同じになるように決めておく(続けて保存すると、秒の境目で順が変わる)
+    repo.conn.execute("UPDATE daily_header SET saved_at=strftime('%Y-%m-%dT%H:%M:%S', '2026-12-01', '+' || rowid || ' minutes')")
     repo.conn.commit()
     repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     repo.conn.close()

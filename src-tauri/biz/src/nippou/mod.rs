@@ -10,6 +10,7 @@ mod gw;
 mod lots;
 pub mod month;
 mod operator;
+mod paper;
 mod push_log;
 mod shared_reports;
 mod shift;
@@ -45,6 +46,7 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "standard_guide" => standard_guide::view(),
         "lots" => lots::search(given, now),
         "push_log" => push_log::view(given),
+        "paper" => paper::answer(given),
         "vc" => vc::answer(given, now),
         "gw" => gw::answer(given, now),
         _ => Err(format!("知らない仕事です: {what}")),
