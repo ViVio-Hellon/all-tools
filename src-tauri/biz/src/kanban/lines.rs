@@ -48,6 +48,10 @@ pub fn display_name(code: &str) -> &str {
 pub fn warehouse_codes() -> impl Iterator<Item = &'static str> {
     LINE_MASTER.iter().filter(|l| l.warehouse_target).map(|l| l.code)
 }
+pub const TABLE_PREFIX: &str = "看板_";
 pub fn table_name_for(code: &str) -> String {
-    format!("看板_{code}")
+    format!("{TABLE_PREFIX}{code}")
+}
+pub fn is_kanban_table(name: &str) -> bool {
+    name.starts_with(TABLE_PREFIX)
 }

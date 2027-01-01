@@ -2643,10 +2643,249 @@ def kanban_desk(rng, many):
     return {"scenes": out}
 
 
+# ==================================================================
+# 看4 看板: マスタ管理・アクセス権限の表・表の中身の入れ替え
+# ==================================================================
+MASTER_ME = ("User1", "PC-1")
+#: ライン名・権限の打ち間違いの字
+RIGHT_WORDS = ["mode:field", "mode:material", "Mode:Field", "mode:feild", "mode:materials", "L-1", "L1", "l-1", "LS", "機側", "大板小板", "トット、バランサー", "L-1、mode:field",
+               "ＬＶＣ", "L 1", "コイル/HVC", "NS1", "master:edit", "Administrator", "administrator, L-1", "", "  ", "中板3"]
+
+
+def master_shared(rng, k):
+    """看板マスタの作り物。番号の型・重なり・空・字の番号・知らない表・rowid の無い表。"""
+    out = []
+    for code in ("LVC", "HVC", "AIM", "L1"):
+        columns = [*k.REQUIRED_COLUMNS, *[c for c in (k.COL_PERMANENT, k.COL_HOLD, k.COL_HOLD_AT) if rng.random() < .9]]
+        kind = rng.choice(["", "INTEGER", "TEXT", "DOUBLE"])
+        dates = rng.choice(["TEXT", "DATETIME"])
+        name = f"看板_{code}"
+        out.append([f"CREATE TABLE [{name}] (" + ", ".join(
+            f"[{c}] {kind if c == k.COL_KEY else dates if c in (k.COL_ORDERED_AT, k.COL_HOLD_AT) else 'TEXT'}" for c in columns) + ")"])
+        for n in range(rng.randint(0, 9)):
+            out.append(desk_row(rng, k, code, columns, rng.choice([n + 1] * 8 + [f"{n + 1}", f"{n + 1}.0", float(n + 1), f"A-{n}", None, "", 1, 2.5])))
+    out.append(["CREATE TABLE [Form状態管理] ([管理番号], [ライン名], [状態], [更新日時], [ホスト名])"])
+    out.append(["INSERT INTO [Form状態管理] VALUES (1, '倉庫', '開', '2026/07/14 08:00:00', 'PC-9')"])
+    out.append(["CREATE TABLE [並べ] ([番号] INTEGER, [数] REAL, [日] DATETIME, [字] TEXT)"])
+    for _ in range(rng.randint(0, 12)):
+        out.append(["INSERT INTO [並べ] VALUES (?,?,?,?)", rng.choice([1, 2, 10, None]), rng.choice([1.5, 10, 9, -3, None, "x"]),
+                    rng.choice(["2026/9/1", "2026/10/1", "2026/10/01 08:00", "", None, "x", "5"]), rng.choice(["10", "9", "あ", "い", " ", "", None, "nan", "1e3"])])
+    if rng.random() < .3:
+        out += [["CREATE TABLE [看板履歴] ([ID], [日時])"], ["CREATE TABLE [対応] ([a] TEXT PRIMARY KEY, [b]) WITHOUT ROWID"], ["INSERT INTO [対応] VALUES ('1', 2)"]]
+    return out
+
+
+def master_rights(rng, ac, rows):
+    out = [[ac.DDL]] if rng.random() < .85 else []
+    out.append(["CREATE TABLE [資材] ([a])"])
+    for n in range(rows if len(out) == 2 else 0):
+        out.append(["INSERT INTO [アクセス権限] VALUES (?,?,?,?,?,?)", n + 1, rng.choice(["User1", "user1", "x", "", None]), rng.choice(["PC-1", "pc-1", "PC-2", "", None]),
+                    rng.choice(RIGHT_WORDS), rng.choice([1, 0, None, "", "×"]), rng.choice(["", None, "メモ"])])
+    return out
+
+
+def refresh_source(rng, k, shared):
+    """Access から変換した sqlite3 の作り物。共有DB と少しずつ違う中身にする。"""
+    out = []
+    for st in shared:
+        m = re.match(r"CREATE TABLE \[(看板_\w+|並べ|Form状態管理)\] \((.*)\)$", st[0])
+        if not m or rng.random() < .15:
+            continue
+        name = m.group(1)
+        columns = [c for c in re.findall(r"\[([^\]]+)\]", m.group(2)) if rng.random() < .97]
+        if not columns:
+            continue
+        if rng.random() < .3:
+            columns.append("Access だけ")
+        out.append([f"CREATE TABLE [{name}] (" + ", ".join(f"[{c}]" for c in columns) + ")"])
+        for n in range(rng.randint(0, 8)):
+            number = rng.choice([float(n + 1)] * 8 + [n + 1, f"{n + 1}"] + ([None, 1.0, "x"] if rng.random() < .2 else []))
+            values = {k.COL_KEY: number, k.COL_MATERIAL: rng.choice(["紙", "木", "箱", None]), k.COL_SIZE: rng.choice(["大", "中", 5.0, 5, True]), "数": rng.choice([1, 1.0, "1", "1.50", None]),
+                      "字": rng.choice(["あ", "い", "\ufffd"] if rng.random() < .1 else ["あ", "い"])}
+            out.append([f"INSERT INTO [{name}] VALUES ({','.join('?' * len(columns))})", *[values.get(c, rng.choice(["", "〇", None])) for c in columns]])
+    if rng.random() < .5:
+        out += [["CREATE TABLE [MSysX] ([a])"], ["CREATE TABLE [ほか] ([a])"], ["CREATE TABLE [並 べ] ([a])"], ["CREATE TABLE [看板_ＬＶＣ] ([管理番号])"]]
+    return out
+
+
+def master_do(m, root, db_of, step):
+    """1つの手順。答えは、画面へ渡す前の形。"""
+    what, args = step[0], step[1]
+    db = db_of(args.get("access", False))
+    given = {"configured": args["configured"]} if "configured" in args else {}
+    for name, key in (("expect_key", "key"), ("expect_before", "before")):
+        if key in args:
+            given[name] = args[key]
+    if what == "frame":
+        return m.master.to_dict(m.master.frame(db, **given))
+    if what == "open":
+        db.forget_copy()
+        return m.master.to_dict(m.master.open_table(db, args["table"], args.get("page", 0), sort=args.get("sort", ""), sort_dir=args.get("dir", "asc")))
+    if what == "update":
+        got = m.master.update_cell(db, args["table"], args.get("row_key"), args["column"], args.get("value"), **given)
+    elif what == "insert":
+        got = m.master.insert_row(db, args["table"], args["values"], **given)
+    elif what == "delete":
+        unsent = None if args.get("access") else lambda key: key in args.get("unsent", [])
+        got = m.master.delete_row(db, args["table"], args.get("row_key"), unsent=unsent, **given)
+    elif what == "table":
+        return list(m.access_control.ensure_table(db))
+    elif what == "problem":
+        return m.access_control.path_problem(str(root / args["path"]) if args["path"] else "")
+    elif what == "plan":
+        seen = m.table_refresh.plan_dict(m.table_refresh.plan(args["path"] and str(root / args["path"]), db))
+        for facts in (seen["source_facts"], seen["dest_facts"]):
+            facts["size"] = facts["size"] > 0            # 大きさは SQLite の版で変わる
+        return seen
+    elif what == "refresh":
+        r = m.table_refresh.refresh(args["path"] and str(root / args["path"]), db, args["tables"], root / "backup")
+        return {"ok": r.ok, "message": r.message, "reason": r.reason, "refreshed": [list(x) for x in r.refreshed], "notes": r.notes, "backup": r.backup,
+                "written": r.written, "written_at": bool(r.written_at), "verified": r.verified}
+    else:
+        raise AssertionError(what)
+    return {"ok": got.ok, "message": got.message, "reason": got.reason, "key": got.key}
+
+
+def master_pick(rng, m, state_, tables):
+    """手順を1つ選ぶ。`state_` は、その表のいまの行(rowid を添えたもの)。"""
+    k = m.config
+    access = rng.random() < .25
+    table = "アクセス権限" if access else rng.choice([*tables, tables[0], tables[1], "並べ", "Form状態管理", "無い表"])
+    rows = state_(access, table)
+    at = {"table": table, **({"access": True} if access else {})}
+    row = rng.choice(rows) if rows else {"__行": 1}
+    names = [n for n in row if n != "__行"] or [k.COL_KEY]
+    if rng.random() < .1:
+        names.append("無い列")
+    words = (RIGHT_WORDS + ["User1", "PC-1", "1", "0"]) if access else ["紙", "木", "大", "中", "", " ", "〇", "○", "×", "x", "5", "1.50", "2026/9/1", "nan", "１", None, 5, 2.5, True]
+    what = rng.choice(["open", "update", "update", "update", "insert", "insert", "delete", "delete"])
+    if what == "open":
+        return [what, {**at, "page": rng.choice([0, 0, 1, -1, 99]), "sort": rng.choice([*names, ""]), "dir": rng.choice(["asc", "desc", "x"])}]
+    if what == "insert":
+        values = {n: rng.choice(words) for n in names if rng.random() < .5 or n in (k.COL_MATERIAL, k.COL_SIZE, "権限")}
+        for c in m.master.STATE_COLUMNS:
+            if rng.random() < .85:
+                values.pop(c, None)
+        if rng.random() < .8:
+            values[names[0]] = rng.choice([str(rng.randint(1, 20)), str(rng.randint(20, 99)), "A-9", "3.0", "", "１２", 7])
+        if k.COL_PERMANENT in values and rng.random() < .8:
+            values[k.COL_PERMANENT] = rng.choice(["〇", "×", ""])
+        return [what, {**at, "values": values}]
+    key = row.get(names[0])
+    more = {"row_key": rng.choice([row["__行"]] * 9 + [str(row["__行"]), 99, "", None, "x"])}
+    if rng.random() < .8:
+        more["key"] = rng.choice([key, key, key, str(key), "違う"]) if key is not None else None
+    if what == "delete":
+        return [what, {**at, **more, **({"unsent": ["1", "2"]} if rng.random() < .2 else {})}]
+    column = rng.choice(names)
+    if rng.random() < .7:
+        more["before"] = rng.choice([row.get(column)] * 9 + ["違う"])
+    return [what, {**at, **more, "column": column, "value": rng.choice(words)}]
+
+
+def kanban_master(rng, many):
+    kanban_parts()
+    with tool_modules("kanban"):
+        m = SimpleNamespace(**{n.split(".")[-1]: importlib.import_module(f"kanban.{n}") for n in (
+            "config", "access_control", "db.shared", "presenters.master", "table_refresh", "line_names")})
+        me = m.access_control.Identity(*MASTER_ME)
+        with mock.patch.object(m.access_control, "current_identity", lambda: me), mock.patch.object(m.shared.time, "sleep", lambda s: None):
+            words = [[w, m.access_control.near_known(w), m.master._access_note({"権限": w}), m.line_names.hint(w), m.line_names.check(w)] for w in RIGHT_WORDS]
+            sizes = [[name, m.table_refresh.sniff(path)] for name, path in _sniffed()]
+            return {"words": words, "sniff": sizes, "scenes": [_master_scene(rng, m, 60 if many else 30) for _ in range(60 if many else 12)]}
+
+
+SNIFFED = {"空.accdb": b"", "零.accdb": bytes(4096), "表.accdb": b"PK\x03\x04" + bytes(40), "古い.mdb": b"\xd0\xcf\x11\xe0" + bytes(40), "字.sqlite3": "名前だけ変えたファイル".encode() * 100,
+           "a.db": b"SQLite format 3\x00", "j.mdb": b"\x00\x01\x00\x00Standard Jet DB\x00"}
+
+
+def _sniffed():
+    folder = WORK / "頭"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, raw in SNIFFED.items():
+        (folder / name).write_bytes(raw)
+        yield name, folder / name
+
+
+def _master_scene(rng, m, length):
+    with tempfile.TemporaryDirectory(dir=WORK) as folder:
+        root = Path(folder).resolve()
+        made = {"share.sqlite3": master_shared(rng, m.config), "rights.sqlite3": master_rights(rng, m.access_control, rng.randint(0, 6))}
+        made["new.sqlite3"] = refresh_source(rng, m.config, made["share.sqlite3"])
+        made["other.sqlite3"] = [["CREATE TABLE [アクセス権限] ([a])"], ["CREATE TABLE [ほか] ([a])"]]
+        made["empty.sqlite3"] = []
+        for name, statements in made.items():
+            with contextlib.closing(sqlite3.connect(root / name)) as db:
+                for sql, *values in statements:
+                    db.execute(sql, values)
+                db.execute("PRAGMA user_version = 1")
+                db.commit()
+        (root / "text.accdb").write_bytes(SNIFFED["字.sqlite3"])
+        here = str(root)
+        place = {"share": "share.sqlite3", "rights": "rights.sqlite3"}
+
+        def db_of(access):
+            path = place["rights" if access else "share"]
+            path = str(root / path) if path else ""
+            return m.access_control.AccessDb(path, busy_timeout_ms=100) if access else m.shared.SharedDb(path, busy_timeout_ms=100)
+
+        def rows(access, table):
+            with contextlib.closing(sqlite3.connect(root / ("rights.sqlite3" if access else "share.sqlite3"))) as db:
+                db.row_factory = sqlite3.Row
+                try:
+                    return [dict(r) for r in db.execute(f"SELECT rowid AS [__行], * FROM [{table}]")]
+                except sqlite3.Error:
+                    return []
+
+        def state_():
+            out = {}
+            for name in ("share.sqlite3", "rights.sqlite3"):
+                with contextlib.closing(sqlite3.connect(root / name)) as db:
+                    for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                        q = t.replace("]", "]]")
+                        out[f"{name}/{t}"] = [list(map(enc, r)) for r in db.execute(f"SELECT * FROM [{q}]")]
+            return out
+
+        def show(v):
+            if isinstance(v, str):
+                v = re.sub(r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>", v.replace(here, "<場所>").replace("\\", "/"))
+                return re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?=$)", "<更新>", v) if v.startswith("20") and len(v) == 19 and v[:10] == f"{datetime.now():%Y/%m/%d}" else v
+            if isinstance(v, dict):
+                return {k: show(x) for k, x in v.items()}
+            return [show(x) for x in v] if isinstance(v, list) else v
+        tables = ["看板_LVC", "看板_HVC", "看板_AIM", "看板_L1"]
+        start = [["frame", {}], ["frame", {"access": True, "configured": False}], ["table", {"access": True}], ["frame", {"access": True}], *[["open", {"table": t}] for t in tables],
+                 ["open", {"table": "アクセス権限", "access": True}], ["problem", {"path": rng.choice(["share.sqlite3", "other.sqlite3", "無い.sqlite3", "", "text.accdb"])}]]
+        steps, last = [], state_()
+
+        def play(step):
+            nonlocal last
+            try:
+                answer = show(master_do(m, root, db_of, step))
+            except Exception as exc:                                                                             # noqa: BLE001
+                answer = {"crash": type(exc).__name__}
+            now = state_()
+            steps.append([*step, answer, {n: t for n, t in now.items() if last.get(n) != t}])
+            last = now
+        for step in start:
+            play(step)
+        for _ in range(length):
+            play(master_pick(rng, m, rows, tables))
+        for path in ("new.sqlite3", "", "無い.accdb", "share.sqlite3", "text.accdb", "other.sqlite3", "empty.sqlite3"):
+            play(["plan", {"path": path}])
+        for chosen in ([], ["無い"], ["看板履歴", "Form状態管理"], *[[t] for t in tables], [tables[0], "並べ", tables[0]], ["並べ"], tables):
+            play(["refresh", {"path": "new.sqlite3", "tables": chosen}])
+        play(["plan", {"path": "new.sqlite3"}])
+        place["share"] = rng.choice(["無い.sqlite3", "other.sqlite3", "text.accdb", ""])
+        for step in (["frame", {}], ["frame", {"configured": False}], ["open", {"table": "看板_LVC"}], ["insert", {"table": "看板_LVC", "values": {}}], ["plan", {"path": "new.sqlite3"}]):
+            play(step)
+        return {"made": {n: [[sql, *map(enc, v)] for sql, *v in st] for n, st in made.items()}, "share": place["share"], "moved": len(steps) - 5, "steps": steps}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master}
 
 
 def text_of(data) -> str:

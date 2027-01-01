@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use rusqlite::{Connection, OpenFlags};
 use sha1::{Digest, Sha1};
 
+use super::lines::is_kanban_table;
 use crate::log;
 use crate::pynum::Value;
 use crate::pyos::{self, file_name, with_suffix};
@@ -39,6 +40,23 @@ impl std::fmt::Display for Fail {
         f.write_str(t)
     }
 }
+
+/// 共有DB を読めなかったときだけ、画面に理由を出す(思わぬ失敗は、そのまま上げる)
+pub trait Soft<T> {
+    fn soft(self) -> Result<Result<T, String>, String>;
+}
+impl<T> Soft<T> for Read<T> {
+    fn soft(self) -> Result<Result<T, String>, String> {
+        match self {
+            Ok(v) => Ok(Ok(v)),
+            Err(Fail::Shared(why)) => Ok(Err(why)),
+            Err(Fail::Crash(why)) => Err(why),
+        }
+    }
+}
+
+/// 行を1つだけ指す番号(SQLite の rowid)を、行に添えるときの名前
+pub const ROW_KEY: &str = "__行";
 
 /// 書く1文と値
 pub type Statement = (String, Vec<Value>);
@@ -108,17 +126,31 @@ pub fn ident(name: &str) -> String {
 
 /// 無いと確かめられたか(親フォルダには届いていて、ファイルだけが無い)
 pub fn confirmed_missing(path: &Path) -> bool {
-    std::fs::metadata(path).is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+    std::fs::metadata(path).is_err_and(|e| pyos::is_missing(&e))
         && path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).is_some_and(|p| p.is_dir())
 }
 
 /// あるファイルだけを開く(無ければ作らない)
-fn connect_existing(path: &Path) -> rusqlite::Result<Connection> {
+pub fn connect_existing(path: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
 }
 
-fn is_usable(path: &Path) -> bool {
+pub fn is_usable(path: &Path) -> bool {
     connect_existing(path).and_then(|c| c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))).is_ok()
+}
+
+/// そのファイルの (看板の表, ほかの表)。看板マスタかを見分ける
+pub fn kanban_tables_in(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let conn = connect_existing(path).map_err(|e| error_text(&e))?;
+    let rows = select_text(&conn, TABLES, &[])?;
+    Ok(rows.iter().map(|r| r.get("name").py_str()).partition(|n| is_kanban_table(n)))
+}
+
+/// 看板の表が無いファイルを断る文
+pub fn not_kanban_reason(path: &str, others: &[String]) -> String {
+    let shown = others[..others.len().min(5)].join("、") + if others.len() > 5 { " …" } else { "" };
+    let inside = if shown.is_empty() { "(表が 1 つもありません)".into() } else { format!("(入っている表: {shown})") };
+    format!("看板の表(看板_LVC など)が 1 つもありません: {path}\n梱包資材マスタなど、別のツールのファイルではありませんか。{inside}")
 }
 
 fn remove_copy(path: &Path) {
@@ -151,7 +183,7 @@ impl SharedDb {
         let source = Path::new(&self.path);
         match std::fs::metadata(source) {
             Ok(m) if m.is_file() => Ok(()),
-            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Err(Fail::Shared(format!(
+            Err(e) if !pyos::is_missing(&e) => Err(Fail::Shared(format!(
                 "共有DBを確かめられませんでした ({}): {}\n  共有フォルダに届かない・ほかの処理が掴んでいる・権限が無い、などです。少しして自動でやり直します。",
                 self.path, pyos::error_text(&e, source)))),
             _ => Err(Fail::Shared(format!(
@@ -237,9 +269,16 @@ impl SharedDb {
 
     /// 1つの表を、列の型と一緒に
     pub fn snapshot(&self, table: &str) -> Read<Snapshot> {
+        self.snapshot_with(table, "")
+    }
+    /// 行に `ROW_KEY` を添えて読む。rowid の無い表は、添えずに読む
+    pub fn snapshot_keyed(&self, table: &str) -> Read<Snapshot> {
+        self.snapshot_with(table, &format!("rowid AS {}, ", ident(ROW_KEY))).or_else(|e| if matches!(e, Fail::Shared(_)) { self.snapshot(table) } else { Err(e) })
+    }
+    fn snapshot_with(&self, table: &str, extra: &str) -> Read<Snapshot> {
         let conn = self.open()?;
-        let sql = format!("SELECT * FROM {}", ident(table));
-        let names: Vec<String> = conn.prepare(&sql).map(|s| s.column_names().iter().map(|n| n.to_string()).collect())
+        let sql = format!("SELECT {extra}* FROM {}", ident(table));
+        let names: Vec<String> = conn.prepare(&sql).map(|s| s.column_names().iter().filter(|n| **n != ROW_KEY).map(|n| n.to_string()).collect())
             .map_err(|e| Fail::Shared(format!("{table} を読めませんでした: {}", error_text(&e))))?;
         let info = select_text(&conn, &format!("PRAGMA table_info({})", ident(table)), &[]).unwrap_or_default();
         let kind = |name: &str| {
@@ -306,6 +345,19 @@ impl SharedDb {
             log::warn(NAME, &format!("共有DB: ロック競合({attempt} 回目)。{wait} 秒待ちます"));
             std::thread::sleep(Duration::from_secs(wait));
         }
+    }
+
+    /// まとめて1回で確定する。断られたら、書く前に戻す
+    pub fn transaction<T>(&self, work: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        let mut conn = self.open_to_write().map_err(|e| e.to_string())?;
+        let done = (|| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| error_text(&e))?;
+            let out = work(&tx)?;
+            tx.commit().map_err(|e| error_text(&e))?;
+            Ok(out)
+        })();
+        self.forget();
+        done
     }
 
     /// 表まで作る。`fresh` でなければ、あるファイルだけを開く。前から表があったら真

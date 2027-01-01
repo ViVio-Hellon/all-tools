@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -58,6 +59,11 @@ class KanbanTests(_exe.ExeCase):
                     str(i), f"資材{i // 5} <&'\">", f"{i * 100} × 50M : {i}本", "〇" if red else "", "" if red else "〇", at, "〇" if green else "", at if green else "",
                     "×" if i % 3 == 0 else "", "〇" if hold else "", at if hold else ""))
         conn.execute('CREATE TABLE "Form状態管理" ("ライン名" TEXT, "状態" TEXT, "更新日時" TEXT, "ホスト名" TEXT)')
+        conn.commit()
+        conn.close()
+        # アクセス権限の表は、まだ無い(開いたときに作られる)
+        conn = sqlite3.connect(share / "梱包資材マスタ.sqlite3")
+        conn.execute('CREATE TABLE "ほかの表" ("a" TEXT)')
         conn.commit()
         conn.close()
         conn = sqlite3.connect(share / "看板履歴.sqlite3")
@@ -189,6 +195,7 @@ class KanbanTests(_exe.ExeCase):
         text = text.replace(json.dumps(str(self.place), ensure_ascii=False)[1:-1], "<場所>").replace(str(self.place), "<場所>")
         text = re.sub(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d", lambda m: m[0] if m[0] <= self.now.strftime(STAMP) else "<いま>", text)
         text = re.sub(r"\b\d\d?/\d\d? \d\d?:\d\d\b(?!:)", "<いま>", text)
+        text = re.sub(r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>", text)
         text = re.sub(r"\b[0-9a-f]{32}\b", "<ID>", text)
         text = re.sub(r'"(import_age_sec|quiet_sec|csrf|uptime_sec)": ?[\d.]+', r'"\1":0', text)
         # 押した直後の「まだ届いていない数」は、書き戻しが先に済んだかで変わる(届いたことは共有DBの中身で確かめる)
@@ -199,7 +206,7 @@ class KanbanTests(_exe.ExeCase):
     def do(self, path: str, body=None) -> dict:
         status, _, text = self.get(path, "GET" if body is None else "POST", body)
         shown = json.loads(self.steady(json.dumps(body, ensure_ascii=False)))
-        answer = json.loads(self.steady(text))
+        answer = json.loads(self.steady(json.dumps(json.loads(text), ensure_ascii=False)))
         # 看板の「コメントの数」は、共有へ届いた数と、まだの数(comments_unsent)に分かれる。届く時はまちまちなので、足して比べる
         for group in ((answer.get("board") or {}).get("groups") or []):
             for row in group["rows"]:
@@ -268,7 +275,7 @@ class KanbanTests(_exe.ExeCase):
             self.do("/api/board/order", self.item("7"))
             hidden.rename(shared)
             self.sent()
-            # マスタ管理(書くのはまだ Python)→ 取り込みは持ち主がする
+            self.master()
             found = self.do("/api/master/insert", {"table": "看板_LVC", "values": {"管理番号": "77", "資材": "足した", "サイズ": "1 : 2本"}, "password": PASSWORD})
             self.assertTrue(found.get("ok"), found)
             self.do("/api/board?line=LVC")
@@ -305,6 +312,51 @@ class KanbanTests(_exe.ExeCase):
             return self.steps, sorted(set(re.sub(r"\s+\[記録 .*", "", line.split(" | ", 3)[-1]) for line in logs.splitlines() if "コメント: " in line or "一括" in line or "名乗り" in line))
         finally:
             self._end(self.run_)
+
+    def master(self) -> None:
+        """マスタ管理・アクセス権限・表の入れ替え(看4a)。"""
+        frame = self.do("/api/master")
+        self.assertTrue(frame["extra"][0]["available"], frame["extra"])
+        for query in ("table=看板_LVC", "table=看板_LVC&sort=管理番号&dir=desc&page=x", "table=無い", "table=アクセス権限&db=access", "table=Form状態管理"):
+            self.do(f"/api/master/table?{query}")
+        rows = {r["管理番号"]: r for r in json.loads(self.get("/api/master/table?table=看板_LVC")[2])["rows"]}
+        pw = {"password": PASSWORD}
+        cell = {"table": "看板_LVC", "row_key": rows["9"]["__行"], "key": "9", "column": "サイズ", "before": rows["9"]["サイズ"], "value": "直した : 1本", **pw}
+        self.assertTrue(self.do("/api/master/update", cell).get("ok"))
+        for body in (cell, {**cell, "password": "ちがう"}, {**cell, "key": "8"}, {**cell, "column": "欲", "value": "〇"}, {**cell, "table": "Form状態管理", "column": "状態"}):
+            self.assertIn("error", self.do("/api/master/update", body))
+        gone = {"table": "看板_LVC", "row_key": rows["11"]["__行"], "key": "11", **pw}
+        self.assertTrue(self.do("/api/master/delete", gone).get("ok"))
+        self.do("/api/master/delete", gone)
+        self.do("/api/master/delete", {**gone, "row_key": rows["6"]["__行"], "key": "6"})
+        rule = {"table": "アクセス権限", "db": "access", **pw}
+        self.assertTrue(self.do("/api/master/insert", {**rule, "values": {"管理番号": "1", "PC名": "PC-1", "権限": "mode:field", "有効": "1"}}).get("ok"))
+        self.assertTrue(self.do("/api/master/insert", {**rule, "values": {"管理番号": "2", "PC名": "PC-1", "権限": "mode:material", "有効": "1"}}).get("ok"))
+        self.do("/api/master/insert", {**rule, "values": {"管理番号": "3", "権限": "mode:field"}})
+        self.do("/api/access")
+        # 表の入れ替え。Access の代わりに、変換した .sqlite3 と、本物の .accdb
+        source = self.place / "元.sqlite3"
+        conn = sqlite3.connect(source)
+        conn.execute('CREATE TABLE "看板_LVC" ("管理番号" INTEGER, "資材" TEXT, "サイズ" TEXT)')
+        conn.executemany('INSERT INTO "看板_LVC" VALUES (?,?,?)', [(i, f"新しい資材{i}", f"{i} : 3本") for i in (*range(1, 11), 12, 30)])
+        conn.commit()
+        conn.close()
+        os.utime(source, (self.now.timestamp() - 100,) * 2)
+        accdb = Path(__file__).resolve().parent.parent / "tools" / "calendar" / "tests" / "data" / "sample.accdb"
+        conn = sqlite3.connect(self.place / "共有" / "看板マスタ.sqlite3")
+        conn.execute('CREATE TABLE "休み管理" ("ID" INTEGER, "日付" TEXT, "区分" TEXT, "元からある列" TEXT)')
+        conn.commit()
+        conn.close()
+        for path, tables in ((source, ["看板_LVC"]), (accdb, ["休み管理"])):
+            plan = self.do("/api/table-refresh/plan", {"path": str(path), **pw})["plan"]
+            self.assertTrue(plan["ok"], plan)
+            facts = {"source": str(path), "size": plan["source_facts"]["size"], "modified": plan["source_facts"]["modified"]}
+            run = {"path": str(path), "tables": tables, "plan": facts, **pw}
+            self.assertEqual(self.do("/api/table-refresh/run", {**run, "plan": {**facts, "size": 1}})["error"]["code"], "plan_mismatch")
+            done = self.do("/api/table-refresh/run", run)
+            self.assertTrue(done.get("ok"), done)
+        self.do("/api/table-refresh/run", {"path": str(source), "tables": ["無い表"], **pw})
+        self.sent()
 
     def test_盤と共有DBも_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.desk("p", True), self.desk("r", False)

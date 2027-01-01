@@ -13,6 +13,7 @@ use serde_json::{json, Value as J};
 
 use super::board::{item_json, Ask};
 use super::lines::warehouse_codes;
+use super::panel;
 use super::presence::{Beat, CLOSED, OPEN};
 use super::shared::SharedDb;
 use super::store::{source_key, Source, Store};
@@ -132,6 +133,7 @@ impl Desk {
         }
         match what {
             "board" => Ask::new(self, given).answer(given["route"].as_str().unwrap_or("")),
+            "panel" => panel::ask(given["do"].as_str().unwrap_or(""), given, &self.shared(), |line, number| Ok(self.store.has_unsent(line, number)?)),
             "store" => self.store_work(given["name"].as_str().unwrap_or(""), &given["args"]),
             "begin" => self.begin(given["import_now"] == true).map(|()| J::Null),
             "refresh" => Ok(self.refresh().json()),

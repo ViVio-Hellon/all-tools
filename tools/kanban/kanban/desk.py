@@ -36,6 +36,13 @@ class Desk:
         done = self.order("board", route=route, args=args, body=body)
         return done["status"], done["body"]
 
+    def panel(self, do: str, path: str, **given: Any) -> Any:
+        """マスタ管理・アクセス権限の表・表の入れ替え(``app/routes/settings.py``)。``path`` は、見る・直すファイル。"""
+        from . import access_control
+
+        me = access_control.current_identity()
+        return self.order("panel", do=do, path=path, login=me.login_id, pc=me.pc_name, **given)
+
     def imported(self, what: str, **given: Any) -> ImportResult:
         return _import_result(self.order(what, **given))
 

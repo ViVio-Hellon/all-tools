@@ -12,6 +12,11 @@ pub fn with_suffix(path: &Path, extra: &str) -> PathBuf {
     s.into()
 }
 
+/// Python の `Path(text)`(区切りをその PC の字にし、終わりの区切りを落とす)
+pub fn plain(text: &str) -> PathBuf {
+    Path::new(text).components().collect()
+}
+
 pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
@@ -35,6 +40,11 @@ pub fn abspath(path: &Path) -> PathBuf {
 /// 開かれていて書けない(Windows の共有違反 32・33 も。Python はどれも PermissionError にする)
 pub fn is_held(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
+/// 無い(Python の `exists()` が偽になる失敗)
+pub fn is_missing(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 /// Python の `str(OSError)`(`[Errno 13] Permission denied: '道'`)

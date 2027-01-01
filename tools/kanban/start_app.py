@@ -855,7 +855,7 @@ def _serve(args, cfg, store, mode: str, line: str, root: Path, srv, thread,
             # 書き戻し・記録の表・名乗り・取り込みは exe
             remote.order("view_site", line=app.config.get("LINE") or "", view_site=on)
             if on:
-                _prepare_access(cfg, config.MODE_SITE)
+                _prepare_access(cfg, config.MODE_SITE, remote)
             remote.order("presence", name=presence.registered_line(mode, app.config.get("LINE") or "", on))
             if importer is not None:
                 _manual_refresh()
@@ -1124,7 +1124,7 @@ def _give_to_exe(args, cfg, store, mode: str, line: str, srv, view_site: bool, g
     if now:
         srv.mark_stage("データを取り込み中", "prepare")
     desk.order("begin", import_now=now)
-    _prepare_access(cfg, config.MODE_SITE if view_site else mode)
+    _prepare_access(cfg, config.MODE_SITE if view_site else mode, desk)
     return remote.RemoteImporter(desk, gateway), remote.RemoteExporter(desk, gateway, history)
 
 
@@ -1171,7 +1171,7 @@ def _prepare_history(gateway, mode: str, history=None) -> None:
         log.exception("看板マスタの看板履歴を看板履歴.sqlite3 へ写せませんでした")
 
 
-def _prepare_access(cfg, mode: str) -> None:
+def _prepare_access(cfg, mode: str, desk=None) -> None:
     """梱包資材マスタに「アクセス権限」の表が無ければ作る(**ほかの表には触らない**)。
 
     無いままだと、最初の 1 行をどこからも足せない(マスタ管理を開いたときにも作る)。
@@ -1186,7 +1186,7 @@ def _prepare_access(cfg, mode: str) -> None:
         if not db.exists():
             log.info("梱包資材マスタが見つからないので、アクセス権限の表は作りません: %s", db.path)
             return
-        ok, message = access_control.ensure_table(db)
+        ok, message = desk.panel("table", db.path, access=True) if desk is not None else access_control.ensure_table(db)
         if message:
             (log.info if ok else log.warning)("アクセス権限: %s", message)
     except Exception:  # noqa: BLE001 - 作れなくても起動は続ける

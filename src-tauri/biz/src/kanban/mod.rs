@@ -1,14 +1,19 @@
 //! 看板(元: `tools/kanban/kanban/`)
 
+pub mod access;
 pub mod board;
 pub mod closed_day;
 pub mod comments;
 pub mod desk;
 pub mod events;
 pub mod keys;
+pub mod line_names;
 pub mod lines;
+pub mod master;
 pub mod models;
+pub mod panel;
 pub mod presence;
+pub mod refresh;
 pub mod report;
 pub mod shared;
 pub mod state;
