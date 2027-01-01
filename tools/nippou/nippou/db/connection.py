@@ -131,6 +131,11 @@ def file_state(path, *, base=None) -> bool:
         except OSError as exc:
             raise _unreadable(folder, exc) from exc
         if child.name.casefold() in {n.casefold() for n in names}:
+            try:
+                target.stat()        # 「無い」と見たあとに、別の端末が作った
+                return True
+            except OSError:
+                pass
             # 一覧には出ているのに開けない(差し替えの最中・権限など)
             raise _unreadable(target, "一覧には出ているのに開けません")
         return False

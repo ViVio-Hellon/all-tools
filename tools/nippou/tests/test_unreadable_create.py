@@ -135,6 +135,23 @@ class _Case(unittest.TestCase):
         return (day, line, shift, page)
 
 
+class FileStateTests(unittest.TestCase):
+    def test_無いと見た直後に別の端末が作ったものは_在る(self) -> None:
+        """2台が同時に初めて保存したとき、後のほうが「読めない」と断っていた。"""
+        from nippou.db import connection
+
+        target = Path(tempfile.mkdtemp()) / "日報データ.sqlite3"
+        self.addCleanup(shutil.rmtree, target.parent, True)
+        listing = os.listdir
+
+        def made_by_other(folder):
+            target.write_bytes(b"x")
+            return listing(folder)
+
+        with patch.object(connection.os, "listdir", made_by_other):
+            self.assertTrue(connection.file_state(target))
+
+
 # ======================================================================
 # 1. 共有の日報データ: 作るのは、置き場所に届いて本当に無いときだけ
 # ======================================================================

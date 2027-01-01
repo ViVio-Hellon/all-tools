@@ -158,3 +158,18 @@ fn 他が使っているときだけ待ってやり直す() {
     free.join().unwrap();
     assert!(r.ok && r.rowcount == 1, "{r:?}");
 }
+
+/// 「無い」と見た直後に別の端末が作っても、「読めない」と断らない(2台が同時に初めて保存したとき)
+#[test]
+fn just_made_by_another() {
+    let root = std::env::temp_dir().join(format!("alltools-made-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for i in 0..3000 {
+        let path = root.join(format!("{i}.sqlite3"));
+        std::thread::scope(|s| {
+            s.spawn(|| std::fs::write(&path, "x").unwrap());
+            assert!(con::file_state(&path).is_ok(), "{i}回目に断った");
+        });
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

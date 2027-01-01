@@ -101,7 +101,8 @@ pub fn file_state(target: &Path) -> Result<bool, OpenError> {
             Ok(names) => {
                 let wanted = casefold(&file_name(child));
                 if names.iter().any(|n| casefold(&n.to_string_lossy()) == wanted) {
-                    return Err(unreadable(target, "一覧には出ているのに開けません"));
+                    // もう開けるなら、「無い」と見たあとに別の端末が作ったもの
+                    return if std::fs::metadata(target).is_ok() { Ok(true) } else { Err(unreadable(target, "一覧には出ているのに開けません")) };
                 }
                 return Ok(false);
             }

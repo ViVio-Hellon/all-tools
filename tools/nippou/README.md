@@ -13424,3 +13424,9 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - 答えが無いときは、これまでどおり Python が作る。紙は同じ名前に上書きするので、作り直しても増えない。
 - 紙の見た目(`reporting/print_format._STYLE`)を直したら、Rust の `src-tauri/biz/src/nippou/paper.css` も同じにする(違うと試験が落ちる)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_paper.rs`。
+
+## 2台が同時に初めて共有へ保存したとき、片方が断られる (v4.66.1)
+
+- 「ファイルが無い」と見た直後に別の端末が作ると、フォルダの一覧には出るので「一覧には出ているのに開けません」と断っていた。データは手元に残り、自動でやり直していた。
+- 一覧に出ていたら、断る前にもう一度だけ見る(`db/connection.file_state`。Rust の `connection::file_state` も同じ)。
+- 試験: `test_unreadable_create.FileStateTests`・Rust `local_store::just_made_by_another`。
