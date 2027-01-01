@@ -41,6 +41,8 @@ pub mod inspection;
 pub mod calendar;
 // 看板(看1)
 pub mod kanban;
+// 日報(日2)
+pub mod nippou;
 // 土6 Access(直接読む・cscript と ADODB で読み書きする)
 pub mod access_bridge;
 pub mod accdb;

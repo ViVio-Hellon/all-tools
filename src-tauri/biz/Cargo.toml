@@ -18,6 +18,8 @@ encoding_rs = "0.8"
 # プレビューの PNG
 flate2 = "1"
 hmac = "0.12"
+# 日報の集計と CSV(excel-layout-csv-converter と同じ部品)
+nippou-core = { path = "../../crates/nippou-core" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # bundled: SQLite を中に持つ(ラインPC に何も足さない)
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }

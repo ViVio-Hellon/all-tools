@@ -266,6 +266,24 @@ def make_server_class():
                     except Exception:             # noqa: BLE001 - 後片付けの失敗で止めない
                         log.exception("応答の後片付けで失敗しました: %s", path)
 
+            def inner(head: dict, body: bytes) -> None:
+                """exe の答えと記録。画面の道(鍵・書き込みの順番待ち)は通さない。"""
+                given = next((v for k, v in head.get("headers") or [] if k.lower() == follower.HEADER.lower()), "")
+                try:
+                    status = follower.receive(str(head.get("path")), given, json.loads(body or b"null"))
+                except Exception:                 # noqa: BLE001 - 1件の失敗で止めない
+                    log.exception("exe から届いたものを受け取れませんでした: %s", head.get("path"))
+                    status = 500
+                try:
+                    self.writer.write({"id": head.get("id"), "status": status, "headers": []}, b"")
+                except (BrokenPipeError, OSError):
+                    pass
+
+            from nippou import follower
+            gone = threading.Event()
+            follower.start(self.writer.event, gone.is_set)
+            # 記録は出た順に書く。答えは待っている要求を起こすだけなので、読みながら渡す
+            records = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inner")
             log.info("外枠からの要求を受け付けます(ポートは使いません)")
             self.writer.event("started")
             try:
@@ -288,8 +306,16 @@ def make_server_class():
                     if frame is None:
                         log.info("外枠が閉じました")
                         break
-                    pool.submit(answer, *frame)
+                    path = str(frame[0].get("path") or "")
+                    if path == follower.INNER + "reply":
+                        inner(*frame)
+                    elif path.startswith(follower.INNER):
+                        records.submit(inner, *frame)
+                    else:
+                        pool.submit(answer, *frame)
             finally:
+                gone.set()                        # ここから先、exe の答えは届かない
+                records.shutdown(wait=True, cancel_futures=False)
                 pool.shutdown(wait=True, cancel_futures=False)
                 self._stop_requested = True
                 self._stopped.set()

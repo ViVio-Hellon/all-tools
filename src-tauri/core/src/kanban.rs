@@ -9,7 +9,6 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -21,7 +20,7 @@ use chrono::Local;
 use serde_json::{json, Value};
 
 use crate::bridge::Bridge;
-use crate::inner::Line;
+use crate::inner::{Line, Logs};
 
 pub const ID: &str = "kanban";
 /// Python に「exe が受け持てる」と伝える環境変数。値は、答えが exe から来たことを確かめる合言葉
@@ -30,47 +29,6 @@ pub const ENV: &str = "KANBAN_RUST";
 const LAST_CLOSE: Duration = Duration::from_secs(30);
 /// 終わるとき、残りの記録を Python に渡し終えるのを待つ上限
 const LAST_LOGS: Duration = Duration::from_secs(3);
-
-/// 記録を、出た順に Python のログへ渡す列。渡し終えるのを待たない
-/// (Python は警告を書くとき「いまの未反映の数」を exe に聞いてくるので、待つと互いに待ち合う)
-#[derive(Clone)]
-struct Logs(Sender<Entry>);
-enum Entry {
-    Record(Value),
-    /// ここまで渡し終えたら知らせる
-    Mark(Sender<()>),
-}
-impl Logs {
-    fn new(line: Line) -> Self {
-        let (tx, rx) = channel();
-        thread::spawn(move || {
-            for entry in rx {
-                match entry {
-                    Entry::Record(body) => {
-                        if let Err(why) = line.ask("/api/inner/record", &body) {
-                            line.bridge.shell_log(&format!("看板の記録(Python へ渡せませんでした: {why}): {} {}", body["level"].as_str().unwrap_or(""), body["text"].as_str().unwrap_or("")));
-                        }
-                    }
-                    Entry::Mark(done) => drop(done.send(())),
-                }
-            }
-        });
-        Self(tx)
-    }
-    /// このあいだの記録を、`trace`(画面の要求の記録番号)を付けて渡す
-    fn sink(&self, trace: &str) -> log::Local {
-        let (tx, trace) = (Mutex::new(self.0.clone()), trace.to_string());
-        Arc::new(move |name, level, text| {
-            let _ = lock(&tx).send(Entry::Record(json!({"log": name, "level": level.name(), "trace": trace, "text": text})));
-        })
-    }
-    fn flush(&self, limit: Duration) {
-        let (tx, rx) = channel();
-        if self.0.send(Entry::Mark(tx)).is_ok() {
-            let _ = rx.recv_timeout(limit);
-        }
-    }
-}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

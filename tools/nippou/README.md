@@ -327,7 +327,7 @@ nippou/                 業務ロジック(画面に依存しない)
                              + コイル縦横(LS4LOT)・包装仕様の注意
     shift_check.py            保存前チェックを**DBを読み直して**走らせる
     summary.py                 集計を**値で残す**(シート保存→値保存)
-    month_rollover.py           月替わり: 月別フォルダへ書き出す(消しません)
+    month_rollover.py           月替わり: 月別フォルダへ書き出す(消しません。exe があれば exe に頼む)
     push_history.py             共有保存の履歴(手元 + 共有の T_共有保存履歴)
     shared_reports.py           共有の日報データを読むだけ(ロットを探す・紙・下見。時間と件数の上限)
     load_factor.py               負荷係数を直ぶんで計算し直してDBへ書き戻す
@@ -13336,3 +13336,12 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 
 - `POST …/admin-password` の `current`・`new`・`confirm` が、操作の記録にそのまま残っていた。文字の値なら `***` にする(`logic/event_log.py` `CHANGE_KEYS`)。
 - 前の版が書いた記録は変えない。
+
+## 月ごとの書き出しを exe が受け持つ (v4.57.0)
+
+- どの月を・どのラインを書き出すか、CSV を置く、「済んだ」と覚える(`month_rollover` の表)は、日報複合ツールの exe(Rust)だけがする。
+  こちらは頼んで答えを画面に出す(`nippou/follower.py`・`services/month_rollover.py` の下半分)。足りない集計を作る(`summary.fill_missing`)のは、まだこちら。
+- exe が答えられないときは失敗にし、次の共有へ保存でやり直す。ここでは代わりに書かない(書く相手を2つにしないため)。
+- ブラウザ版の単体と、大設定「処理の切り替え」で戻した端末は、これまでどおり Python が書く。
+- 手元の月は、これまでどおり消さない。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`(本物の exe で、両方に同じ月を書かせて比べる)。

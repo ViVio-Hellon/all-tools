@@ -35,6 +35,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .. import follower
 from ..db.repository import NippouRepository
 from ..logging_setup import get_logger
 from ..logic.month_roll import RollDecision, decide
@@ -61,6 +62,8 @@ class RolloverResult:
     #: **共有の日報データを読めなかったので、今回は書き出さなかったライン** → 理由
     #: (この端末のラインではないもの。次の共有へ保存でやり直す ── `_partial_lines`)
     unverified: dict[str, str] = field(default_factory=dict)
+    #: exe(Rust)が書き出したときの、知らせの文(空ならここで組み立てる)
+    told: str = ""
 
     @property
     def ran(self) -> bool:
@@ -68,6 +71,8 @@ class RolloverResult:
 
     @property
     def message(self) -> str:
+        if self.told:
+            return self.told
         if not self.decision.due:
             return f"月替わりではありません（{self.decision.reason}）"
         if self.held:
@@ -132,6 +137,10 @@ def check(repo: NippouRepository, today: Optional[date] = None) -> RollDecision:
 
     書き出しを済ませた月は外します(`repository.settled_months`)。
     """
+    if today is None and follower.wanted():
+        got = follower.ask("month_check", **_places(repo))
+        if got is not None:
+            return _decision(got)
     return decide(repo.month_keys(), today or date.today(),
                   settled=repo.settled_months())
 
@@ -194,6 +203,8 @@ def catch_up(repo: NippouRepository, base_dir: Path, *,
     `second` の戻りは `ok` を持つもの(`second_output.Outcome`)。
     返すのは (1つ目の結果, 2つ目の結果) の並び。
     """
+    if today is None and follower.wanted():
+        return _catch_up_by_exe(repo, base_dir, hold_pending)
     done: list[tuple[RolloverResult, Any]] = []
     for _ in range(MAX_MONTHS_PER_RUN):
         decision = check(repo, today)
@@ -208,6 +219,81 @@ def catch_up(repo: NippouRepository, base_dir: Path, *,
         extra = second(result) if second is not None else None
         done.append((result, extra))
         if not settle(repo, result, second_ok=getattr(extra, "ok", True)):
+            break
+    return done
+
+
+def redo(repo: NippouRepository, base_dir: Path, month: tuple[int, int], *,
+         second: Callable[["RolloverResult"], Any]) -> tuple["RolloverResult", Any]:
+    """月を指定した取り直し。**済んでいても書き出す。**"""
+    if follower.wanted():
+        result, extra, _settled = _by_exe(repo, base_dir, month=list(month))
+        return result, extra
+    result = run(repo, base_dir, month=month)
+    extra = second(result)
+    settle(repo, result, extra.ok)
+    return result, extra
+
+
+# ----------------------------------------------------------------------
+# exe(Rust)に頼む(`docs/Rust移行台帳.md` の 日2)
+#
+# どの月を・どのラインを書き出すか、CSV に書く、「済んだ」と覚える、は exe だけがする。
+# 頼めなければ、そのまま失敗にする(次の共有へ保存でやり直す)。ここでは代わりをしない。
+# 明細から集計を作る(`summary.fill_missing`)のは、まだこちら。書き出す前に済ませる。
+# ----------------------------------------------------------------------
+def _places(repo: NippouRepository) -> dict[str, Any]:
+    """手元DB の場所の候補(Store 版の Python では、ほかのプログラムからは違う道に見える)。"""
+    path = next(row[2] for row in repo.conn.execute("PRAGMA database_list") if row[1] == "main")
+    return {"places": follower.homes(path)}
+
+
+def _decision(got: dict) -> RollDecision:
+    return RollDecision(got["due"], got["year"], got["month"], reason=got["reason"])
+
+
+def _scene() -> dict[str, Any]:
+    """この端末のラインと、共有の日報データの場所。"""
+    from .. import work_context
+    from ..config import SETTINGS
+
+    return {"own": work_context.stored_terminal_line() if work_context.terminal_line_decided() else "",
+            "shared": str(SETTINGS.access_db_path), "placed": _shared_place_set(),
+            "table": SETTINGS.access_header_table_template}
+
+
+def _by_exe(repo: NippouRepository, base_dir: Path, **wanted: Any) -> tuple["RolloverResult", Any, bool]:
+    """1か月ぶん頼む。返すのは (1つ目の結果, 2つ目の結果, 済んだと覚えたか)。"""
+    from . import second_output, summary
+
+    given = {**_places(repo), **_scene(), **wanted}
+    ready = follower.order("month_plan", **given)
+    if ready["decision"]["due"]:
+        start, end = month_export._month_range(ready["decision"]["year"], ready["decision"]["month"])
+        for line in ready["lines"]:
+            summary.fill_missing(repo, start, end, line)
+    got = follower.order("month_run", base=str(base_dir), extras=[str(p) for p in second_output.extra_dirs()], **given)
+    if got.get("failed"):
+        raise RuntimeError(got["failed"])
+    told = got["result"]
+    exports = [MonthExport(e["year"], e["month"], e["line"], Path(e["folder"]), [Path(p) for p in e["files"]], e["shifts"], e["rows"])
+               for e in told["exports"]]
+    result = RolloverResult(_decision(told["decision"]), exports, told["failed"], told["pending"], told["held"],
+                            told["skipped"], told["unverified"], told["message"])
+    other = got["second"]
+    extra = None if other is None else second_output.Outcome(
+        copies=[second_output.Copy(base=Path(c["dir"]), where=c["where"], error=c["error"]) for c in other["copies"]], held=other["held"])
+    return result, extra, got["settled"]
+
+
+def _catch_up_by_exe(repo: NippouRepository, base_dir: Path, hold_pending: bool) -> list[tuple["RolloverResult", Any]]:
+    done: list[tuple[RolloverResult, Any]] = []
+    for _ in range(MAX_MONTHS_PER_RUN):
+        result, extra, settled = _by_exe(repo, base_dir, hold=hold_pending)
+        if not result.decision.due:
+            break
+        done.append((result, extra))
+        if not settled:
             break
     return done
 

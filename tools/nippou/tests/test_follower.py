@@ -1,0 +1,131 @@
+"""exe(Rust)に仕事を頼むところ(``nippou/follower.py``)と、月ごとの書き出しの頼み方"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests.test_month_roll import AUG, RepoCase  # noqa: E402
+
+DUE = {"due": True, "year": 2026, "month": 8, "label": "2026年8月", "reason": "まだ"}
+DONE = {"due": False, "year": 2026, "month": 9, "label": "2026年9月", "reason": "途中"}
+
+
+class ExeCase(RepoCase):
+    """答えは、作り物の exe(``answers`` に並べた順)。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # 画面の試験が `nippou` を読み直すので、ここでも読み直して、全部を同じ組にそろえる
+        for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
+            del sys.modules[name]
+        global follower, month_rollover, push_flow
+        from nippou import follower
+        from nippou.services import month_rollover, push_flow
+        self.settings = self.tmp / "user_settings.json"
+        env = mock.patch.dict(os.environ, {follower.ENV: "合言葉", "ALLTOOLS_SETTINGS_PATH": str(self.settings)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(follower.stop)
+        self.told: list = []
+        self.answers: list = []
+
+    def exe(self, name: str, **values) -> None:
+        self.told.append((values["do"], values["given"]))
+        if self.answers:
+            threading.Thread(target=follower.take, args=({"call": values["call"], **self.answers.pop(0)},)).start()
+
+
+class FollowerTests(ExeCase):
+    def test_頼んだ答えが返る(self) -> None:
+        self.assertTrue(follower.start(self.exe))
+        self.answers = [{"value": DONE}]
+        self.assertEqual(month_rollover.check(self.repo).reason, "途中")
+        (what, given), = self.told
+        self.assertEqual((what, given["places"][-1]), ("month_check", str((self.tmp / "local.sqlite3").resolve())))
+
+    def test_頼まないとき(self) -> None:
+        with mock.patch.dict(os.environ):
+            del os.environ[follower.ENV]
+            self.assertFalse(follower.start(self.exe), "ブラウザ版の単体")
+            self.assertFalse(follower.wanted())
+        self.settings.write_text('{"python_tools": ["nippou"]}', encoding="utf-8")
+        self.assertFalse(follower.start(self.exe), "大設定で前の処理に戻してある")
+        self.assertIn("データがありません", month_rollover.check(self.repo).reason)
+        self.assertEqual(self.told, [])
+        for text in ('{"python_tools": ["kanban"]}', '{"python_tools": "nippou"}', "壊れた"):
+            with self.subTest(text=text):
+                self.settings.write_text(text, encoding="utf-8")
+                self.assertTrue(follower.start(self.exe))
+
+    def test_月替わりかだけは_答えが無ければPythonが確かめる(self) -> None:
+        follower.start(self.exe)
+        self.answers = [{"error": "途中で止まりました"}]
+        with self.assertLogs("nippou", "WARNING") as logs:
+            self.assertFalse(month_rollover.check(self.repo).due)
+        self.assertIn("Python で確かめます(month_check): 途中で止まりました", "".join(logs.output))
+
+    def test_合言葉が違うものは受け取らない(self) -> None:
+        for given, status in (("", 404), ("違う", 404), ("合言葉", 200)):
+            with self.subTest(given=given):
+                self.assertEqual(follower.receive("/api/inner/reply", given, {"call": 1}), status)
+        self.assertEqual(follower.receive("/api/inner/x", "合言葉", {}), 404)
+        with self.assertLogs("nippou.services.month_rollover", "WARNING") as logs:
+            follower.receive("/api/inner/record", "合言葉", {"level": "WARNING", "log": "nippou.services.month_rollover", "text": "100% の字"})
+        self.assertIn("100% の字", logs.output[0])
+
+
+class RolloverTests(ExeCase):
+    def result(self, **put) -> dict:
+        folder = self.tmp / "月別" / "L-1" / "2026.08"
+        export = {"year": 2026, "month": 8, "line": "L-1", "folder": str(folder), "files": [str(folder / "a.csv")], "shifts": 1, "rows": 1, "label": "2026年8月 L-1"}
+        return {"decision": DUE, "ran": True, "exports": [export], "failed": False, "pending": False, "held": False, "skipped": {}, "unverified": {}, "message": "exe の文", **put}
+
+    def test_集計を作ってから頼み_済んだ月の次へ進む(self) -> None:
+        """書き出しは exe だけがする。ここでは CSV も「済んだ」の覚えも作らない。"""
+        self.save("2026年8月20日")
+        follower.start(self.exe)
+        second = {"copies": [{"dir": "/二", "where": "/二/自動集計", "ok": True, "error": ""}], "held": [], "ok": True}
+        self.answers = [{"value": {"decision": DUE, "lines": ["L-1"]}}, {"value": {"result": self.result(), "second": second, "settled": True}},
+                        {"value": {"decision": DONE, "lines": []}}, {"value": {"result": {**self.result(), "decision": DONE, "exports": []}, "second": {"copies": [], "held": [], "ok": True}, "settled": False}}]
+        rolls = month_rollover.catch_up(self.repo, self.tmp / "月別", hold_pending=True)
+        self.assertEqual([t[0] for t in self.told], ["month_plan", "month_run"] * 2)
+        self.assertTrue(self.told[1][1]["hold"])
+        self.assertEqual(self.told[1][1]["base"], str(self.tmp / "月別"))
+        (result, extra), = rolls
+        self.assertEqual((result.message, result.ran, extra.ok, extra.copies[0].where), ("exe の文", True, True, "/二/自動集計"))
+        self.assertEqual(push_flow.roll_lines(rolls)[0][0], "exe の文")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM packing_report").fetchone()[0], 1, "足りない集計は、頼む前に作る")
+        self.assertFalse((self.tmp / "月別").exists())
+        self.assertEqual(self.repo.settled_months(), set())
+
+    def test_書けなければ_Python_でも代わりに書かない(self) -> None:
+        self.save("2026年8月20日")
+        follower.start(self.exe)
+        plan = {"value": {"decision": DUE, "lines": ["L-1"]}}
+        for answer in ({"value": {"failed": "書けません"}}, {"error": "途中で止まりました"}):
+            with self.subTest(answer=answer):
+                self.answers = [plan, answer]
+                with self.assertRaises(RuntimeError):
+                    month_rollover.catch_up(self.repo, self.tmp / "月別")
+                self.answers = [{"value": DUE}, plan, answer]
+                with self.assertLogs("nippou", "ERROR"):
+                    self.assertEqual(push_flow.catch_up_months(self.repo), [], "保存は成功のまま")
+        self.assertFalse((self.tmp / "月別").exists())
+        self.assertEqual(self.repo.settled_months(), set())
+
+    def test_日を渡した確かめは_Python_のまま(self) -> None:
+        self.save("2026年8月20日")
+        follower.start(self.exe)
+        self.assertEqual(month_rollover.check(self.repo, date(2026, 9, 1)).month, AUG[1])
+        self.assertEqual(self.told, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{calendar, inspection, kanban};
+use crate::{calendar, inspection, kanban, nippou};
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
 
@@ -184,6 +184,9 @@ impl Shell {
             if tool.id == kanban::ID {
                 env.push((kanban::ENV.to_string(), secret.clone()));
             }
+            if tool.id == nippou::ID {
+                env.push((nippou::ENV.to_string(), secret.clone()));
+            }
             let spec = Spec {
                 id: tool.id.clone(),
                 dir: tool.dir.clone(),
@@ -215,6 +218,12 @@ impl Shell {
                 made.set_on_ask(move |ask| match (ask, weak.upgrade()) {
                     (Some(ask), Some(bridge)) => front.begin(&bridge, &secret, ask),
                     _ => front.forget(),
+                });
+            }
+            if tool.id == nippou::ID {
+                let (weak, secret) = (Arc::downgrade(&made), secret.clone());
+                made.set_on_ask(move |ask| if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
+                    nippou::begin(&bridge, &secret, ask);
                 });
             }
             if tool.id == kanban::ID {

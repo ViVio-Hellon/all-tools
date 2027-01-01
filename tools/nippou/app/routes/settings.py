@@ -1352,13 +1352,11 @@ def rollover_run():
         with running.running("月替わりの書き出し"):
             if month is not None:
                 # 月を指定した取り直し。**済んでいても書き出す**
-                result = month_rollover.run(get_repo(), SETTINGS.monthly_dir,
-                                            month=month)
                 # 押して走らせたときも、2つ目の出力先の「自動集計」へ同じ月を
-                monthly = push_flow.guarded_second(lambda: second_output.after_rollover(
-                    get_repo(), result))
-                month_rollover.settle(get_repo(), result, monthly.ok)
-                rolls = [(result, monthly)]
+                rolls = [month_rollover.redo(
+                    get_repo(), SETTINGS.monthly_dir, month,
+                    second=lambda r: push_flow.guarded_second(
+                        lambda: second_output.after_rollover(get_repo(), r)))]
             else:
                 rolls = month_rollover.catch_up(
                     get_repo(), SETTINGS.monthly_dir,

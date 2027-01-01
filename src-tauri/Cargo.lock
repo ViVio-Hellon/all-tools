@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "all-tools-desktop"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "alltools-core",
  "serde",
@@ -68,6 +68,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "hmac",
+ "nippou-core",
  "pbkdf2",
  "regex",
  "rusqlite",
@@ -79,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "alltools-core"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "alltools-biz",
  "axum",

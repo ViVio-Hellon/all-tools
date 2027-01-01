@@ -3207,10 +3207,204 @@ def kanban_panel(rng, many):
         return {"scenes": out}
 
 
+# ==================================================================
+# 日2 日報: 月ごとの書き出し
+# ==================================================================
+MONTH_TABLES = ("daily_header", "packing_report", "packing_report_detail", "packing_stop_detail", "month_rollover")
+MONTH_LINES = ["HVC", "機側", "中板", "A/B:1", "[x].y"]
+STOPS = {"1": "朝礼", "タ": "段取り, 替え", "a": 'つり "上げ"', "99": "その他", "0": "休憩", "?": ""}
+
+
+def nippou_parts():
+    names = ("db.connection", "db.models", "db.repository", "db.schema", "services.month_rollover", "services.second_output", "services.summary",
+             "services.flash_report", "services.agg_exclude", "config", "work_context", "access_bridge.sqlite_backend", "access_bridge.pusher")
+    return SimpleNamespace(**{n.split(".")[-1]: importlib.import_module(f"nippou.{n}") for n in names})
+
+
+def day_text(rng, day) -> str:
+    return f"{day.year}年{day.month:02d}月{day.day:02d}日" if rng.random() < 0.06 else f"{day.year}年{day.month}月{day.day}日"
+
+
+def nippou_page(rng, m, key):
+    """1ページの見出しと明細。数・時刻・停止は、空・端・小数を混ぜる。"""
+    def num(choices):
+        return rng.choice(["", "0", *choices])
+    words = ["", "有", "無", "紙, 白", 'x"y', "あ\nい", "1.5t"]
+    head = m.models.HeaderRecord(*key, worker=rng.choice(["", "人1", "人1,人2"]), day_shift=rng.choice(["", "有", "無"]), reason=rng.choice(words))
+    rows = []
+    for n in sorted(rng.sample(range(1, 13), rng.randint(0, 5))):
+        d = m.models.DetailRecord(*key, row_no=n, lot=rng.choice(["", "A1", "A2", f"L{n}", "0012"]), zai=rng.choice(words), siz=rng.choice(words), ken=num(["10", "3.5"]),
+                                  kz=rng.choice(["", "0", "7", "23"]), kh=rng.choice(["", "0", "5", "59"]), sz=rng.choice(["", "8", "24"]), sh=rng.choice(["", "30"]), hit=num(["2", "1.5"]),
+                                  ai=rng.choice(["", "有", "無"]), mai=num(["50", "0.25"]), tut=num(["4"]), vc=rng.choice(words), et=rng.choice(words), con=num(["120", "33", "1e3"]),
+                                  wei=num(["1000", "1234.567", "0.1"]), tim=num(["60", "7.5", "480"]), uni=num(["0.505", "12.3456789"]), others1=rng.choice(words), others2=rng.choice(words),
+                                  others3=rng.choice(words), others4=rng.choice(words), others5=rng.choice(words), others6=rng.choice(words), keisu=num(["1", "0.5"]), hiki_no=rng.choice(words),
+                                  break_range=rng.choice(["", "11:30〜12:30"]))
+        for code, minutes in (("s", "th"), ("ss", "ths"), ("sth", "tht"), ("s4", "th4"), ("s5", "th5")):
+            if rng.random() < 0.3:
+                setattr(d, code, rng.choice(list(STOPS)))
+                setattr(d, minutes, num(["10", "15", "7.5", "100"]))
+        rows.append(d)
+    return head, rows
+
+
+def table_rows(conn, names):
+    out = {}
+    for name in names:
+        cur = conn.execute(f"SELECT * FROM {name} ORDER BY rowid")
+        out[name] = [[c[0] for c in cur.description], [[enc(v) for v in row] for row in cur.fetchall()]]
+    return out
+
+
+def month_edit(rng, m, conn, keys):
+    """手元の様子を変える(送った・直した・日付の書き方が違う・テストの直にした)。"""
+    out = []
+    for _ in range(rng.randint(0, 3)):
+        key = rng.choice(keys)
+        where = "WHERE report_date=? AND line=? AND shift=? AND page=?"
+        out.append(rng.choice([
+            ["UPDATE daily_header SET dirty=0"], ["UPDATE daily_header SET dirty=0"], ["UPDATE daily_header SET dirty=0 WHERE line=?", key[1]],
+            [f"UPDATE daily_header SET dirty=1 {where}", *key], [f"UPDATE daily_header SET content_hash=? {where}", f"変{rng.randint(0, 9)}", *key],
+            [f"UPDATE daily_header SET test_mark=1 {where}", *key], ["DELETE FROM month_rollover WHERE month=?", rng.randint(6, 9)],
+            ["INSERT OR REPLACE INTO month_rollover VALUES (?,?,?,?)", 2026, rng.randint(6, 9), "前", ""],
+        ]))
+    for st in out:
+        conn.execute(st[0], st[1:])
+    conn.commit()
+    return [[enc(v) for v in st] for st in out]
+
+
+def month_shared(rng, m, keys, root):
+    """共有の日報データ(見出しの表だけ)。無い・空・壊れている・頁の列の名前が違う も。"""
+    kind = rng.choice(["無い", "無い", "空", "壊れ", "accdb", "フォルダ無し", *["ある"] * 8])
+    path = root / ("深い/無い" if kind == "フォルダ無し" else "共有") / ("日報データ.accdb" if kind == "accdb" else "日報データ.sqlite3")
+    made = []
+    if kind == "ある":
+        for line in MONTH_LINES:
+            if rng.random() < 0.25:
+                continue
+            table, page = m.pusher.header_table_name(line), rng.choice([["頁"], ["ページ"], ["頁", "ページ"]])
+            made.append([f'CREATE TABLE "{table}" ("報告日" TEXT, "直", {", ".join(chr(34) + p + chr(34) for p in page)})'])
+            there = [k for k in keys if k[1] == line and rng.random() < 0.9]
+            if rng.random() < 0.4:
+                there += [(f"2026年{rng.randint(6, 9)}月{rng.randint(1, 28)}日", line, rng.choice(["1直", "3直", None]), rng.choice([1, 9, "2", "x", None, 3.0])) for _ in range(2)]
+            for k in there:
+                pages = [k[3]] if len(page) == 1 else rng.choice([[k[3], None], [None, k[3]]])
+                made.append([f'INSERT INTO "{table}" VALUES ({",".join("?" * (2 + len(page)))})', k[0], k[2], *pages])
+    return {"kind": kind, "path": path, "made": [[enc(v) for v in st] for st in made]}
+
+
+def month_put(there, root):
+    path = there["path"]
+    for old in (root / "共有").glob("日報データ*"):
+        old.unlink()
+    if there["kind"] == "フォルダ無し" or there["kind"] == "無い":
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if there["kind"] in ("空", "壊れ", "accdb"):
+        path.write_bytes(b"" if there["kind"] == "空" else b"x" * 200)
+        return
+    conn = sqlite3.connect(path)
+    for st in there["made"]:
+        conn.execute(st[0], [v if not isinstance(v, dict) else float(v["f"]) for v in st[1:]])
+    conn.commit()
+    conn.close()
+
+
+def month_told(result, extra, settled, root):
+    """exe の答えと同じ形。書けなかったわけは OS で言い方が変わるので、あったかどうかだけ。"""
+    other = None if extra is None else {"copies": [{**c.as_dict(), "error": bool(c.error)} for c in extra.copies], "held": extra.held, "ok": extra.ok}
+    return no_place({"result": result.as_dict(), "second": other, "settled": settled}, root)
+
+
+def month_step(rng, m, repo, root, keys):
+    mr, so = m.month_rollover, m.second_output
+    edit = month_edit(rng, m, repo.conn, keys)
+    there = month_shared(rng, m, keys, root)
+    month_put(there, root)
+    today = date(2026, rng.randint(7, 10), rng.randint(1, 28))
+    base = root / rng.choice(["月", "月", "月", "ファイル"])
+    extras = [root / n for n in rng.sample(["二", "三", "ファイル"], rng.choice([0, 1, 1, 2]))]
+    given = {"own": rng.choice(["", "HVC", "HVC", "機側"]), "shared": str(there["path"]), "placed": rng.random() < 0.6, "table": m.config.SETTINGS.access_header_table_template,
+             "base": str(base), "extras": [str(p) for p in extras], "hold": rng.random() < 0.5}
+    if rng.random() < 0.3:
+        given["month"] = [2026, rng.randint(5, 9)]
+    now = datetime(today.year, today.month, today.day, 9, 5, rng.randint(0, 59))
+    conf = type(m.config.SETTINGS)
+    with (mock.patch.object(conf, "access_db_path", property(lambda _s: there["path"])), mock.patch.object(mr, "_shared_place_set", lambda: given["placed"]),
+          mock.patch.object(m.work_context, "terminal_line_decided", lambda: bool(given["own"])), mock.patch.object(m.work_context, "stored_terminal_line", lambda: given["own"]),
+          mock.patch.object(so, "extra_dirs", lambda: extras), mock.patch.object(m.repository, "_now_iso", lambda: now.isoformat(timespec="seconds")), heard() as logs):
+        found = mr.check(repo, today)
+        target = mr.RollDecision(True, *given["month"], reason=f'{given["month"][0]}年{given["month"][1]}月を指定') if "month" in given else found
+        ready = []
+        if target.due:
+            with heard() as _hidden:
+                records = repo.month_headers(target.year, target.month)
+                off = {}
+                lines = sorted({h.line for h, _ in records})
+                skip = mr._partial_lines(records, target.year, target.month, lines, unverified=off)
+                ready = [ln for ln in lines if ln not in skip and ln not in off]
+            logs.clear()
+        try:
+            if target.due and given["hold"] and repo.month_has_pending(target.year, target.month):
+                mr.log.info("月替わり: %s に未送信の直があるので、書き出しを見送ります", target.label)
+                told = month_told(mr.RolloverResult(target, held=True), None, False, root)
+            else:
+                result = mr.run(repo, base, decision=target)
+                extra = so.after_rollover(repo, result)
+                told = month_told(result, extra, mr.settle(repo, result, extra.ok) if target.due else False, root)
+        except OSError:
+            told = {"failed": True}
+    said_ = [[a, b, no_place(t if "書けませんでした: " not in t else t.split("書けませんでした: ")[0], root)] for a, b, t in logs]
+    full = bool(os.environ.get("GOLDEN_FULL"))
+    files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") if full else hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+             for top in ("月", "二", "三") for p in sorted((root / top).rglob("*")) if p.is_file()}
+    return {"edit": edit, "there": {**there, "path": no_place(there["path"], root)}, "now": now.isoformat(), "given": no_place(given, root), "check": found.as_dict(), "ready": ready, "told": told,
+            "said": said_, "files": files, "rolled": [list(r) for r in repo.conn.execute("SELECT * FROM month_rollover ORDER BY year, month")]}
+
+
+def schema_of(m, names):
+    """手元DB の表を作る文(説明は落とす)。"""
+    conn = m.connection.connect(fresh("schema") / "手元.db")
+    try:
+        found = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall())
+    finally:
+        conn.close()
+    return [re.sub(r"\s+", " ", re.sub(r"--[^\n]*", "", found[n])) for n in names]
+
+
+def nippou_month(rng, many):
+    m = nippou_parts()
+    scenes = []
+    labels = m.summary.StopLabels(STOPS)
+    with mock.patch.object(m.summary, "stop_labels", lambda: labels), mock.patch.object(m.flash_report, "write_quietly", lambda *a, **k: None), mock.patch.object(m.agg_exclude, "keep", lambda pages, where="": pages):
+        for _ in range(120 if many else 7):
+            root = fresh("month")
+            (root / "ファイル").write_text("x")
+            repo = m.repository.NippouRepository(m.connection.connect(root / "手元.db"))
+            keys = []
+            for _ in range(rng.choice([0, 3, 12, 30, 60]) if many else rng.choice([0, 6, 12, 18])):
+                day = date(2026, rng.choice([6, 7, 7, 8, 8, 9]), rng.choice([1, 2, 28, 30, 30]))
+                key = (day_text(rng, day) if rng.random() > 0.01 else "いつか", rng.choice(MONTH_LINES), rng.choice(["1直", "2直", "3直", "日勤", "4直"]), rng.randint(1, 3))
+                repo.save(*nippou_page(rng, m, key), test=rng.random() < 0.05)
+                keys.append(key)
+            m.summary.rebuild(repo, date(2026, 1, 1), date(2026, 12, 31))
+            # 保存した時刻と PC の名前は、動かした PC で変わる(月の書き出しは見ない)
+            for table, columns in (("daily_header", ("saved_at", "saved_pc")), *((name, ("created_at", "updated_at")) for name in MONTH_TABLES[1:4])):
+                for name in columns:
+                    repo.conn.execute(f"UPDATE {table} SET {name}=?", ["PC-1" if name == "saved_pc" else "2026-12-01T00:00:00"])
+            repo.conn.commit()
+            start = table_rows(repo.conn, MONTH_TABLES)
+            steps = [month_step(rng, m, repo, root, keys or [("2026年7月1日", "HVC", "1直", 1)]) for _ in range(rng.randint(2, 6))]
+            scenes.append({"start": start, "steps": steps})
+            repo.conn.close()
+    return {"schema": schema_of(m, MONTH_TABLES), "scenes": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
-         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel}
+         "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
+         "日2_月.json": nippou_month}
 
 
 def text_of(data) -> str:

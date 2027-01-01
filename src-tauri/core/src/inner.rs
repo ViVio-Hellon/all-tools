@@ -1,11 +1,14 @@
 //! exe が受け持つ業務から、そのツールの Python への内側の口(写し・記録を渡す)と、画面の要求の確かめ方
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
+use alltools_biz::log;
 use axum::http::Request;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::bridge::Bridge;
 use crate::relay::TOOL_HOST;
@@ -53,6 +56,47 @@ impl Line {
 
     pub fn follow(&self, body: Value) {
         self.send("/api/inner/follow", &body);
+    }
+}
+
+/// 記録を、出た順に Python のログへ渡す列。渡し終えるのを待たない
+/// (Python は警告を書くとき「いまの未反映の数」を exe に聞いてくるので、待つと互いに待ち合う)
+#[derive(Clone)]
+pub struct Logs(Sender<Entry>);
+enum Entry {
+    Record(Value),
+    /// ここまで渡し終えたら知らせる
+    Mark(Sender<()>),
+}
+impl Logs {
+    pub fn new(line: Line) -> Self {
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            for entry in rx {
+                match entry {
+                    Entry::Record(body) => {
+                        if let Err(why) = line.ask("/api/inner/record", &body) {
+                            line.bridge.shell_log(&format!("記録(Python へ渡せませんでした: {why}): {} {}", body["level"].as_str().unwrap_or(""), body["text"].as_str().unwrap_or("")));
+                        }
+                    }
+                    Entry::Mark(done) => drop(done.send(())),
+                }
+            }
+        });
+        Self(tx)
+    }
+    /// このあいだの記録を、`trace`(画面の要求の記録番号)を付けて渡す
+    pub fn sink(&self, trace: &str) -> log::Local {
+        let (tx, trace) = (Mutex::new(self.0.clone()), trace.to_string());
+        Arc::new(move |name, level, text| {
+            let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(Entry::Record(json!({"log": name, "level": level.name(), "trace": trace, "text": text})));
+        })
+    }
+    pub fn flush(&self, limit: Duration) {
+        let (tx, rx) = channel();
+        if self.0.send(Entry::Mark(tx)).is_ok() {
+            let _ = rx.recv_timeout(limit);
+        }
     }
 }
 

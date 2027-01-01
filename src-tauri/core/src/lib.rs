@@ -21,6 +21,7 @@ pub mod inspection;
 pub mod instance;
 pub mod kanban;
 pub mod logs;
+pub mod nippou;
 pub mod pages;
 pub mod places;
 pub mod process;

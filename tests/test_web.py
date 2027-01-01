@@ -360,7 +360,7 @@ class EngineTests(Base):
         self.assertEqual(user_settings.python_tools(), [])
         self.unlock()
         res = self.post("/api/settings/engine", ask).get_json()
-        self.assertEqual([(t["id"], t["python"]) for t in res["engines"]], [("kanban", False), ("calendar", False), ("inspection", True)])
+        self.assertEqual([(t["id"], t["python"]) for t in res["engines"]], [("nippou", False), ("kanban", False), ("calendar", False), ("inspection", True)])
         self.assertIn("次に開いたときから", res["message"])
         self.assertEqual(user_settings.get("python_tools"), ["inspection"])      # 点検表の Python が読む名前
         self.post("/api/settings/engine", {**ask, "python": False})
@@ -368,7 +368,7 @@ class EngineTests(Base):
 
     def test_切り替えていないツールと形の違う値は断る(self) -> None:
         self.unlock()
-        for ask in ({"tool": "nippou", "python": True}, {"tool": "inspection", "python": "1"}, {}):
+        for ask in ({"tool": "portal", "python": True}, {"tool": "inspection", "python": "1"}, {}):
             with self.subTest(ask=ask):
                 self.assertEqual(self.post("/api/settings/engine", ask).status_code, 400)
         user_settings.update({user_settings.KEY_PYTHON_TOOLS: "inspection"})       # 手で壊れた値
