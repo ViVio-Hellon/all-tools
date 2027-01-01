@@ -125,7 +125,7 @@ impl Book {
                 }
                 let path = folder.join(format!("{PREFIX}{pc}_{}{suffix}", when.format("%Y-%m")));
                 let write = || -> Result<(), String> {
-                    std::fs::create_dir_all(folder).map_err(|e| pyos::error_text(&e, folder))?;
+                    pyos::make_dirs(folder)?;
                     let line = if suffix == ".csv" {
                         let fresh = std::fs::metadata(&path).map_or(true, |m| m.len() == 0);
                         let head = if fresh { format!("\u{feff}{}", csv_line(COLUMNS)) } else { String::new() };

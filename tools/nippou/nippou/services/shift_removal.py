@@ -449,7 +449,7 @@ def remove_shared(repo: NippouRepository, ids: Iterable[str], *,
                   db_path: Optional[Path] = None, runner=None) -> SharedOutcome:
     """「はい」── 消したページを共有の日報データからも消す。**届かなければ消さない。**"""
     from .. import test_mode
-    from ..access_bridge import pusher
+    from ..access_bridge import exe_backend, pusher
     from ..config import SETTINGS
 
     out = SharedOutcome()
@@ -473,7 +473,19 @@ def remove_shared(repo: NippouRepository, ids: Iterable[str], *,
     keys = [k for _, k in targets]
     # ページが手元に1枚も残らない直は、共有の集計の行も消す
     gone_shifts = sorted({k[:3] for k in keys if not repo.saved_pages(*k[:3])})
-    if pusher.is_sqlite_target(path):
+    if runner is None and exe_backend.wanted(path):
+        try:
+            got = exe_backend.remove(repo, path, keys, gone_shifts)
+        except exe_backend.ExeFailed as exc:
+            got = {"ok": False, "error": f"日報複合ツールの exe で消せませんでした: {exc}"}
+        ok, error = got["ok"], got["error"]
+        if not ok or not pusher.is_sqlite_target(path):
+            detail = "共有(Access)から消しました" if ok else error
+        else:
+            out.rows = got["header_rows"] + got["detail_rows"] + got["summary_rows"]
+            detail = (f"見出し{got['header_rows']}行・明細{got['detail_rows']}行・"
+                      f"集計{got['summary_rows']}行を消しました")
+    elif pusher.is_sqlite_target(path):
         from ..access_bridge import sqlite_backend
 
         result = sqlite_backend.delete_pages(

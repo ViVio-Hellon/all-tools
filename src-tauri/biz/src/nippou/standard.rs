@@ -24,8 +24,8 @@ pub const TEAM_ALL: &str = "全班";
 pub const MIN_SAMPLES: usize = 3;
 const OVERRUN_RATIO: f64 = 1.5;
 const OVERRUN_MIN_MINUTES: f64 = 10.0;
-const SAMPLES: &str = "T_作業実績";
-const STANDARDS: &str = "T_標準作業時間";
+pub const SAMPLES: &str = "T_作業実績";
+pub const STANDARDS: &str = "T_標準作業時間";
 
 /// 条件と班の鍵(ライン・班・用途コード・包装仕様NO・サイズ)
 pub type Key = [String; 5];
@@ -85,6 +85,8 @@ pub struct Sample {
     pub purpose_name: String,
     pub spec_no: String,
     pub size: String,
+    /// 日報に打ってある寸法
+    pub dimension: String,
     pub packages: f64,
     pub sheets: f64,
     pub workers: f64,
@@ -398,7 +400,7 @@ fn number(v: &Value) -> rusqlite::Result<f64> {
     }
 }
 
-const SAMPLE_COLUMNS: [&str; 20] = ["報告日", "ライン", "直", "ページ", "行番号", "班", "作業者", "LOT", "用途コード", "用途名", "包装仕様NO", "サイズ", "梱包数", "枚数", "作業人数", "作業時間(分)", "停止時間(分)", "休憩(分)", "休憩の時刻", "休憩の確かめ"];
+pub const SAMPLE_COLUMNS: [&str; 20] = ["報告日", "ライン", "直", "ページ", "行番号", "班", "作業者", "LOT", "用途コード", "用途名", "包装仕様NO", "サイズ", "梱包数", "枚数", "作業人数", "作業時間(分)", "停止時間(分)", "休憩(分)", "休憩の時刻", "休憩の確かめ"];
 const STANDARD_COLUMNS: [&str; 15] = ["ライン", "班", "用途コード", "包装仕様NO", "サイズ", "用途名", "件数", "標準(人分/梱包)", "平均(人分/梱包)", "最小(人分/梱包)", "最大(人分/梱包)", "標準(人分/枚)", "平均(人分/枚)", "最小(人分/枚)", "最大(人分/枚)"];
 
 fn rows<const N: usize, T>(conn: &Connection, sql: &str, params: &[String], columns: [&str; N], make: impl Fn([Value; N]) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
@@ -412,7 +414,7 @@ fn sample(v: [Value; 20]) -> rusqlite::Result<Sample> {
     let (t, n) = (|i: usize| v[i].text_or_empty(), |i: usize| number(&v[i]));
     Ok(Sample {
         report_date: t(0), line: t(1), shift: t(2), page: n(3)? as i64, row_no: n(4)? as i64, team: if v[5].truthy() { t(5) } else { TEAM_UNKNOWN.into() }, worker: t(6), lot_no: t(7), purpose_code: t(8), purpose_name: t(9),
-        spec_no: t(10), size: t(11), packages: n(12)?, sheets: n(13)?, workers: n(14)?, work_minutes: n(15)?, stop_minutes: n(16)?, break_minutes: n(17)?, break_range: t(18), break_issue: t(19),
+        spec_no: t(10), size: t(11), dimension: String::new(), packages: n(12)?, sheets: n(13)?, workers: n(14)?, work_minutes: n(15)?, stop_minutes: n(16)?, break_minutes: n(17)?, break_range: t(18), break_issue: t(19),
     })
 }
 
@@ -421,6 +423,28 @@ fn standard(v: [Value; 15]) -> rusqlite::Result<Standard> {
     let n = |i: usize| if v[i] == Value::Null { Ok(None) } else { number(&v[i]).map(Some) };
     let stat = |i: usize| Ok::<_, rusqlite::Error>(Stat { median: n(i)?, mean: n(i + 1)?, low: n(i + 2)?, high: n(i + 3)? });
     Ok(Standard { key: [t(0), t(1), t(2), t(3), t(4)], purpose_name: t(5), count: number(&v[6])? as usize, per_package: stat(7)?, per_sheet: stat(11)? })
+}
+
+/// いま溜まっている、そのラインの作業ぜんぶ(数えないものも)
+pub fn line_samples(conn: &Connection, line: &str) -> rusqlite::Result<Vec<Sample>> {
+    rows(conn, &format!("SELECT * FROM \"{SAMPLES}\" WHERE ライン=?"), &[line.to_string()], SAMPLE_COLUMNS, sample)
+}
+
+/// 作業者の欄 → 班。名簿で引いて、いちばん多い班(同数なら「混成」)
+pub fn team_of(worker: &str, roster: &HashMap<String, String>) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for team in names_of(worker).iter().filter_map(|n| roster.get(n)).filter(|t| !t.is_empty()) {
+        match counts.iter_mut().find(|(t, _)| t == team) {
+            Some(c) => c.1 += 1,
+            None => counts.push((team, 1)),
+        }
+    }
+    let most = counts.iter().map(|c| c.1).max();
+    match counts.iter().filter(|c| Some(c.1) == most).collect::<Vec<_>>()[..] {
+        [] => TEAM_UNKNOWN,
+        [(team, _)] => team,
+        _ => "混成",
+    }.into()
 }
 
 fn has(conn: &Connection, table: &str) -> rusqlite::Result<bool> {

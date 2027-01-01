@@ -359,10 +359,20 @@ def share(repo: NippouRepository, db_path: Path) -> int:
     **失敗しても何も止めない**(共有への保存の結果は別に返っている)。
     写せなかった行は `shared=0` のまま残り、次の「共有へ保存」で写します。
     """
-    from ..access_bridge import pusher, sqlite_backend
+    from ..access_bridge import exe_backend, pusher, sqlite_backend
 
     if not pusher.is_sqlite_target(db_path):
         return 0
+    if exe_backend.wanted(Path(db_path)):
+        if not repo.push_history(unshared_only=True):
+            return 0
+        try:
+            ids = exe_backend.history(repo, Path(db_path))
+        except exe_backend.ExeFailed as exc:
+            log.warning("共有保存の履歴を写せませんでした(次の保存で写します): %s", exc)
+            return 0
+        repo.mark_push_history_shared(ids)
+        return len(ids)
     if not Path(db_path).exists():
         # **ファイルを作らない。** 開くだけで空のDBができてしまう ── 共有に
         # 届いていないのに、手元や見当違いの場所に日報データができる

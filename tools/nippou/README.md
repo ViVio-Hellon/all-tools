@@ -13371,6 +13371,14 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - マスタ管理から VC計算マスタの行を直すのは、まだこちら(`master_admin.py`)。直したら、次の頼みで exe が読み直す(`vc/masters.edits`)。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_vc.rs` `nippou_vc_shared.rs` `nippou_gw.rs`。
 
+## 共有へ保存を exe が受け持つ (v4.62.0)
+
+- 共有の日報データ(見出し・明細・直ごとの集計・共有保存の履歴)と標準作業時間へ書く・共有から直を消すのは、日報複合ツールの exe(Rust)
+  (`access_bridge/exe_backend.py`)。何を・どの順で送るか、進み具合と「中止」、手元DB の送れた印と記録は、こちら。
+- **頼むと決めたら、Python では書かない。** 答えが届かないときは、残りのページも送らず未送信のまま残す。次に送ると同じ行を入れ替えるので、2行にならない。
+- 書き先が Access のときも、exe が cscript → ADODB → ACE で書く(文は同じ)。`NIPPOU_ACCESS_BACKEND=odbc` の PC だけは Python のまま。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`・Rust `src-tauri/biz/tests/nippou_push.rs`。
+
 ## 日報の印刷を exe が受け持つ (v4.61.0)
 
 - `/report/nippou`(紙)・`/api/print/load`(下見)・出力先に残す印刷用HTML(`services/paper_files.save_shift`)・「保存した直」と「ほかのPCの日報」の一覧は、

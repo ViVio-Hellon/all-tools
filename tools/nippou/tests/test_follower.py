@@ -25,8 +25,9 @@ class ExeCase(RepoCase):
         # 画面の試験が `nippou` を読み直すので、ここでも読み直して、全部を同じ組にそろえる
         for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
             del sys.modules[name]
-        global exe_desk, exe_paper, exe_view, follower, month_rollover, push_flow
+        global exe_backend, exe_desk, exe_paper, exe_view, follower, month_rollover, push_flow
         from nippou import follower
+        from nippou.access_bridge import exe_backend
         from nippou.services import exe_desk, exe_paper, exe_view, month_rollover, push_flow
         follower.START_LIMIT_SEC = 0.1
         self.settings = self.tmp / "user_settings.json"
@@ -132,6 +133,58 @@ class FollowerTests(ExeCase):
             settings.access_backend, settings.gw_material_master_path = "odbc", Path("x.accdb")
             self.assertIsNone(exe_desk.gw("names", {}), "ODBC に切り替えた PC")
         self.assertEqual(len(self.told), told)
+
+    def test_共有へ送る(self) -> None:
+        """送れた印は、送れたと答えが来たページだけ。答えが届かなければ残りも送らず、Python でも書かない。"""
+        from nippou.access_bridge import pusher, sqlite_backend
+        from nippou.services import push_history, shift_removal, standard_time
+
+        shared = self.tmp / "共有" / "日報データ.sqlite3"
+        for day in range(1, 31):
+            self.save(f"2026年8月{day}日")
+        self.assertFalse(exe_backend.wanted(shared), "外枠につながっていない")
+        follower.start(self.exe)
+        keys = [h.key() for h in self.repo.pending_sync_headers()]
+        self.answers = [{"value": {"ok": False, "locked": True, "message": "database is locked", "sent": keys[:25]}},
+                        {"value": {"ok": True, "rows": 1, "sent": keys[:1]}},
+                        {"value": {"ok": False, "locked": False, "message": "この1枚だけ悪い", "sent": keys[1:2]}},
+                        {"error": "途中で止まりました"}]
+        with mock.patch.object(sqlite_backend, "_connect", side_effect=AssertionError("Python で書いた")), self.assertLogs("nippou", "ERROR"):
+            got = pusher.push_pending(self.repo, shared)
+        self.assertEqual([len(g["keys"]) for _, g in self.told], [25, 1, 1, 1], "束で送れなければ1ページずつ。止まったら残りは頼まない")
+        self.assertEqual(len({g["turn"] for _, g in self.told}), 1)
+        self.assertEqual((got.succeeded, len(got.failed), got.summaries), (keys[:1], 29, 0))
+        self.assertEqual([str(o.error) for o in got.failed][0], "[UNKNOWN] None: この1枚だけ悪い")
+        self.assertIn("途中で止まりました", str(got.failed[-1].error))
+        self.assertEqual(len(self.repo.pending_sync_headers()), 29, "未送信のまま")
+        self.assertFalse(shared.parent.exists())
+        # Access で、④⑤の列が無い・わざと送らない
+        self.answers = [{"value": {"ok": True, "dropped": True, "sent": keys[1:2]}}, {"value": {"ok": False, "held": "列が無い", "dropped": False, "sent": keys[2:3]}}]
+        got = pusher.push_pending(self.repo, self.tmp / "日報.accdb", keys=[k[:3] for k in keys[1:3]])
+        self.assertEqual((got.succeeded, got.no_stops45, [str(o.error) for o in got.failed]), (keys[1:2], keys[1:2], ["[UNKNOWN] None: 列が無い"]))
+        # 履歴・標準作業時間・共有から消す
+        self.repo.add_push_history([{"id": n, "pressed_at": "2026-08-01T10:00:00", "report_date": "2026年8月1日", "line": "L-1", "shift": "1直", "pages": 1, "worker": "", "result": "送れた", "failed_pages": 0, "detail": "",
+                                     "pressed_key": "", "pressed_by": "", "via": "", "terminal": "PC-1"} for n in ("一", "二")])
+        self.answers = [{"value": {"shared": ["一"]}}, {"error": "途中で止まりました"}]
+        self.assertEqual(push_history.share(self.repo, shared), 1)
+        with self.assertLogs("nippou", "WARNING"):
+            self.assertEqual(push_history.share(self.repo, shared), 0)
+        self.assertEqual([r["id"] for r in self.repo.push_history(unshared_only=True)], ["二"])
+        self.repo.queue_standard_time([keys[0][:3]])
+        self.answers = [{"value": {"error": "書けませんでした"}}, {"value": {"error": "", "rows": 3, "standards": 2, "kept_teams": 0, "lines": ["L-1"]}}]
+        with self.assertLogs("nippou", "WARNING"):
+            self.assertEqual(standard_time.flush(self.repo, shared).error, "書けませんでした")
+        self.assertEqual(len(self.repo.standard_time_pending()), 1)
+        got = standard_time.flush(self.repo, shared)
+        self.assertEqual((got.shifts, got.rows, got.standards, got.pending, self.repo.standard_time_pending()), (1, 3, 2, 0, []))
+        item = next(p for p in shift_removal.find(self.repo)["pages"] if p["report_date"] == keys[0][0])
+        ids = shift_removal.remove(self.repo, [item]).ids
+        self.answers = [{"error": "途中で止まりました"}, {"value": {"ok": True, "missing": False, "error": "", "header_rows": 1, "detail_rows": 2, "summary_rows": 3}}, {"value": {"error": "", "rows": 0, "standards": 0, "kept_teams": 0, "lines": ["L-1"]}}]
+        with self.assertLogs("nippou", "WARNING"):
+            self.assertIn("途中で止まりました", shift_removal.remove_shared(self.repo, ids, db_path=shared).error)
+            done = shift_removal.remove_shared(self.repo, ids, db_path=shared)
+        self.assertEqual((done.rows, len(done.done), done.error), (6, 1, ""))
+        self.assertEqual(self.told[-2][1]["shifts"], [list(keys[0][:3])])
 
     def test_頼まないとき(self) -> None:
         with mock.patch.dict(os.environ):

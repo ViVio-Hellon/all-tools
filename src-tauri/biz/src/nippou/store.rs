@@ -81,6 +81,22 @@ pub struct Store {
     conn: Connection,
 }
 
+/// 共有へ送る1ページ
+pub struct Outgoing {
+    pub key: PageKey,
+    /// 見出しの欄: 担当者・昼勤・枚数・重量・Lot数・係数Lot数・理由
+    pub head: [String; 7],
+    pub test: bool,
+    /// (行番号, [`OUT_CELLS`] の順の値)
+    pub rows: Vec<(i64, [String; 35])>,
+}
+
+/// 共有へ送る明細の欄(手元の名前)。並びは共有の表の列の順
+pub const OUT_CELLS: [&str; 35] = [
+    "lot", "zai", "siz", "ken", "kz", "kh", "sz", "sh", "hit", "ai", "mai", "tut", "vc", "et", "s", "th", "ss", "ths", "sth", "tht", "con", "wei", "tim", "uni",
+    "others1", "others2", "others3", "others4", "others5", "others6", "keisu", "s4", "th4", "s5", "th5",
+];
+
 /// ほかのラインの控えを読む道具。**控えには書かない**
 fn copy_of(path: &Path) -> Result<Connection, OpenError> {
     let from = connection::connect_readonly(path, Duration::from_secs(10))?;
@@ -277,6 +293,48 @@ impl Store {
         })
     }
 
+    /// 共有へ送るページ。無ければ `None`
+    pub fn outgoing(&self, key: &PageKey) -> Done<Option<Outgoing>> {
+        let given = params![key.0, key.1, key.2, key.3];
+        let rows = self.all("SELECT * FROM daily_detail WHERE report_date=? AND line=? AND shift=? AND page=? ORDER BY row_no", given, |r| {
+            let mut cells = OUT_CELLS.map(|_| String::new());
+            for (cell, name) in cells.iter_mut().zip(OUT_CELLS) {
+                *cell = text(r, name)?;
+            }
+            Ok((r.get("row_no")?, cells))
+        })?;
+        let found = self.all("SELECT * FROM daily_header WHERE report_date=? AND line=? AND shift=? AND page=?", given, |r| {
+            let mut out = [const { String::new() }; 7];
+            for (cell, name) in out.iter_mut().zip(["worker", "day_shift", "count", "weight_kg", "lot_count", "coefficient_lot_count", "reason"]) {
+                *cell = text(r, name)?;
+            }
+            Ok((out, number(r, "test_mark")? != 0.0))
+        })?;
+        Ok(found.into_iter().next().map(|(head, test)| Outgoing { key: key.clone(), head, test, rows }))
+    }
+
+    /// その直の集計(ロットと停止つき)と、作ったときの [稼働, 操業, 稼働率, 生産性]
+    pub fn kept_shift(&self, (date, line, shift): &Key) -> Done<Option<(ShiftSummary, [f64; 4])>> {
+        let found = self.all("SELECT * FROM packing_report WHERE work_date=? AND line_name=? AND shift=?", [date, line, shift],
+                             |r| Ok((r.get::<_, i64>("id")?, report(r)?, [number(r, "operating_time")?, number(r, "operation_time")?, number(r, "operating_rate")?, number(r, "productivity")?])))?;
+        found.into_iter().next().map(|(id, mut sum, rest)| {
+            sum.lots = self.lots(id)?;
+            Ok((sum, rest))
+        }).transpose()
+    }
+
+    /// その直の担当者(ページの順。重なりは1つに)
+    pub fn shift_workers(&self, (date, line, shift): &Key) -> Done<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for name in self.all("SELECT worker FROM daily_header WHERE report_date=? AND line=? AND shift=? ORDER BY page", [date, line, shift], |r| text(r, "worker"))? {
+            let name = crate::pynum::strip(&name);
+            if !name.is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.into());
+            }
+        }
+        Ok(out)
+    }
+
     pub fn has_shift(&self, date: &str, line: &str, shift: &str) -> Done<bool> {
         self.conn.query_row("SELECT EXISTS(SELECT 1 FROM daily_header WHERE report_date=? AND line=? AND shift=?)", [date, line, shift], |r| r.get(0)).map_err(why)
     }
@@ -305,7 +363,16 @@ impl Store {
 
     /// 押した記録(古い順)
     pub fn push_history(&self) -> Done<Vec<[Value; 14]>> {
-        self.all("SELECT * FROM push_history ORDER BY pressed_at, rowid", [], |r| {
+        self.history("")
+    }
+
+    /// まだ共有へ写していない記録(古い順)
+    pub fn unshared_history(&self) -> Done<Vec<[Value; 14]>> {
+        self.history(" WHERE shared=0")
+    }
+
+    fn history(&self, filter: &str) -> Done<Vec<[Value; 14]>> {
+        self.all(&format!("SELECT * FROM push_history{filter} ORDER BY pressed_at, rowid"), [], |r| {
             let mut out = [const { Value::Null }; 14];
             for (cell, (name, _)) in out.iter_mut().zip(HISTORY) {
                 *cell = raw(r.get_ref(name)?);

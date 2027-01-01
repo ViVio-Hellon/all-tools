@@ -206,7 +206,7 @@ impl SharedDb {
         if let Some(c) = slot.as_ref().filter(|c| c.stamp == stamp && c.generation == turn && c.path.exists()) {
             return Ok(c.path.clone());
         }
-        std::fs::create_dir_all(&self.cache).map_err(|e| Fail::Crash(pyos::error_text(&e, &self.cache)))?;
+        pyos::make_dirs(&self.cache).map_err(Fail::Crash)?;
         let target = self.cache.join(format!("{stem}_{}{ext}", pyos::unique()));
         let mut why = "";
         for attempt in 0..2 {

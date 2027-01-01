@@ -246,9 +246,8 @@ def _detail_values(d: PackingDetail) -> dict[str, str]:
     return values
 
 
-def _break_checks(repo: NippouRepository, shift: str,
-                  details: list[PackingDetail], *, line: str = "") -> dict[tuple[int, int], dict]:
-    """直ぜんぶの行の休憩(分・時刻・確かめの1つ目)。保存の確かめと同じ物差し。"""
+def break_window(repo: NippouRepository, line: str, shift: str) -> Optional[tuple[int, int]]:
+    """休憩の時刻を確かめる、その直の時間(0時からの分)。読めなければ None(直の外とは言わない)。"""
     from ..logic.save_checks import latest_end
     from .shift_check import check_bounds
 
@@ -258,7 +257,13 @@ def _break_checks(repo: NippouRepository, shift: str,
         _times, start, end, overtime_end = check_bounds(repo, line, shift)
     except Exception:                                   # noqa: BLE001 - 直の時間が読めない
         start, end = "", ""
-    window = break_time.shift_window(start, latest_end(shift, end, overtime_end))
+    return break_time.shift_window(start, latest_end(shift, end, overtime_end))
+
+
+def _break_checks(repo: NippouRepository, shift: str,
+                  details: list[PackingDetail], *, line: str = "") -> dict[tuple[int, int], dict]:
+    """直ぜんぶの行の休憩(分・時刻・確かめの1つ目)。保存の確かめと同じ物差し。"""
+    window = break_window(repo, line, shift)
     many = len({d.page for d in details}) > 1
     rows = [((d.page, d.row_no), f"{d.page}ページ {d.row_no}行目" if many else f"{d.row_no}行目",
              _detail_values(d)) for d in details]
@@ -368,6 +373,8 @@ def flush(repo: NippouRepository, db_path: Path) -> Outcome:
 
     **失敗しても何も止めない。** 待ちはそのまま残り、次に写します。
     """
+    from ..access_bridge import exe_backend
+
     pending = repo.standard_time_pending()
     out = Outcome(path=str(db_path), pending=len(pending))
     if not pending:
@@ -379,6 +386,8 @@ def flush(repo: NippouRepository, db_path: Path) -> Outcome:
                     out.teams_problem)
     # 端末の名前はほかの記録と同じ PC 名(`this_pc`: COMPUTERNAME が先)
     terminal = this_pc()
+    if exe_backend.wanted(Path(db_path)):
+        return _flush_by_exe(repo, Path(db_path), pending, teams, terminal, out)
     now = datetime.now().isoformat(timespec="seconds")
     try:
         conn = _connect(db_path)
@@ -426,6 +435,27 @@ def flush(repo: NippouRepository, db_path: Path) -> Outcome:
     repo.clear_standard_time_pending(done)
     out.shifts = len(done)
     out.pending = len(pending) - len(done)
+    return out
+
+
+def _flush_by_exe(repo: NippouRepository, db_path: Path, pending: list[tuple[str, str, str]],
+                  teams: dict[str, str], terminal: str, out: Outcome) -> Outcome:
+    """`flush` の書くところを exe に頼む。待ちの印は、写せたと答えが来てから外す。"""
+    from ..access_bridge import exe_backend
+
+    try:
+        got = exe_backend.standard(
+            repo, db_path, pending, roster=dict(teams), roster_unread=bool(out.teams_problem),
+            windows=[break_window(repo, line, shift) for _day, line, shift in pending], terminal=terminal)
+    except exe_backend.ExeFailed as exc:
+        got = {"error": f"日報複合ツールの exe で写せませんでした: {exc}"}
+    out.error = got["error"]
+    if out.error:
+        log.warning("標準作業時間: %s", out.error)
+        return out
+    out.rows, out.standards, out.kept_teams, out.lines = got["rows"], got["standards"], got["kept_teams"], got["lines"]
+    repo.clear_standard_time_pending(pending)
+    out.shifts, out.pending = len(pending), 0
     return out
 
 

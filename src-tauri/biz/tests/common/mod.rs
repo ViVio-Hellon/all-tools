@@ -178,7 +178,7 @@ pub fn tree(root: &Path) -> std::collections::BTreeMap<String, J> {
 /// 道の違い(実行のたびに変わる場所・区切り)を消す
 pub fn no_place(v: &J, root: &Path) -> J {
     match v {
-        J::String(t) => json!(t.replace(&root.display().to_string(), "<場所>").replace('\\', "/")),
+        J::String(t) => json!(slashes(&hide(t, root)).replace('\\', "/")),
         J::Array(a) => J::Array(a.iter().map(|x| no_place(x, root)).collect()),
         J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), no_place(x, root))).collect()),
         other => other.clone(),
@@ -252,16 +252,21 @@ pub fn plain(v: &J) -> J {
 /// `<場所>` に続く道の区切りだけを `/` に
 pub fn slashes(t: &str) -> String {
     static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<場所>[^ "',)(:]*"#).unwrap());
-    PLACE.replace_all(t, |c: &regex::Captures<'_>| c[0].replace('\\', "/")).into_owned()
+    PLACE.replace_all(t, |c: &regex::Captures<'_>| c[0].replace("\\\\", "/").replace('\\', "/")).into_owned()
+}
+
+/// 試すたびに変わる場所を `<場所>` に。Python の断りの文の中では、`\` が2つずつになっている
+fn hide(t: &str, root: &Path) -> String {
+    let root = root.display().to_string();
+    t.replace(&root.replace('\\', "\\\\"), "<場所>").replace(&root, "<場所>")
 }
 
 /// 答えの中の、試すたびに変わる場所を消す。`<場所>` に続く道の区切りは `/` にそろえる(見本は Linux で作るので)
 pub fn placed(v: &J, root: &Path) -> J {
-    let root = root.display().to_string();
     match v {
-        J::String(t) => json!(slashes(&t.replace(&root, "<場所>"))),
-        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), placed(x, Path::new(&root)))).collect()),
-        J::Array(a) => a.iter().map(|x| placed(x, Path::new(&root))).collect(),
+        J::String(t) => json!(slashes(&hide(t, root))),
+        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), placed(x, root))).collect()),
+        J::Array(a) => a.iter().map(|x| placed(x, root)).collect(),
         v => v.clone(),
     }
 }

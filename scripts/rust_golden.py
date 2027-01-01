@@ -1720,7 +1720,7 @@ def calendar_settings(rng, many):
 # ==================================================================
 # 土6 Access: ファイルを直接読む・cscript と ADODB で読み書きする
 # ==================================================================
-def made_accdb(ar, jet4, rng):
+def made_accdb(ar, jet4, rng, tables=None):
     """作り物の Access ファイル(全部の型・長いメモ・消した行・移った行)。"""
     import struct
     f, T = ar._JET4 if jet4 else ar._JET3, ar.T
@@ -1779,6 +1779,14 @@ def made_accdb(ar, jet4, rng):
         return head + b"".join(var) + tail + bytes(mask)
 
     system = [("Id", T.LONG, 4, 0), ("Name", T.TEXT, 0, 0), ("Type", T.INT, 2, 0)]
+    if tables is not None:
+        # 表の名前と列だけのファイル(中身の行は無い)
+        put_def(2, system, len(tables), 1 << 8)
+        put_rows(3, 2, [(row(system, [struct.pack("<I", 4 + i), n.encode("utf-16-le"), u16(1)]), 0) for i, n in enumerate(tables)])
+        for i, names in enumerate(tables.values()):
+            put_def(4 + i, [(n, T.TEXT, 100, 0) for n in names], 0, 1 << 8 | 1)
+        put_rows(1, 0, [(b"\0" + struct.pack("<I", 0) + bytes([0b00001000]), 0), (b"\0" + struct.pack("<I", 0) + bytes(3), 0)])
+        return b"".join(pages)
     cols = [("ID", T.LONG, 4, 0), ("B", T.BOOL, 0, 0), ("By", T.BYTE, 1, 0), ("I", T.INT, 2, 0), ("M", T.MONEY, 8, 0), ("F", T.FLOAT, 4, 0), ("D", T.DOUBLE, 8, 0), ("W", T.DATETIME, 8, 0),
             ("G", T.REPID, 16, 0), ("N", T.NUMERIC, 17, 3), ("C", T.COMPLEX, 4, 0), ("X", 0x33, 3, 0), ("T", T.TEXT, 100, 0), ("Me", T.MEMO, 0, 0), ("O", T.OLE, 0, 0), ("Bi", T.BINARY, 9, 0)]
     if jet4:
@@ -4229,12 +4237,215 @@ def nippou_gw(rng, many):
     return {"rules": [dataclasses.asdict(r) for r in rules], "pet_customers": list(pet), "pet_specs": list(auto.PET_PACK_SPECS), "scenes": scenes}
 
 
+# ==================================================================
+# 日6 共有へ送る(ページ・集計・履歴・標準作業時間)・共有から消す
+# ==================================================================
+PUSH_TABLES = (*VIEW_TABLES, "push_history", "shift_config")
+PUSH_NOW = datetime(2026, 8, 20, 9, 5, 7)
+PUSH_KINDS = ["ある", "無い", "ある", "Access", "前の版", "列なし", "届かない", "壊れた", "Access", "空", "Access", "ある"]
+PUSH_SHAPES = ["VBA", "読めない", "④⑤あり", "テストあり", "両方", "表なし", "無い"]
+
+
+def push_access(m, rng, path, how):
+    """書き先の Access。表の列だけを作る(書くのは cscript なので、ここでは文だけを見る)。"""
+    import base64
+    import zlib
+
+    if how == "無い":
+        return None
+    b, tables = m.sqlite_backend, {}
+    for line in ("HVC", "機側"):
+        head, rows = list(b.HEADER_COLUMNS), [c for c in b.DETAIL_COLUMNS if c not in b.STOP45_COLUMNS]
+        if how in ("④⑤あり", "両方"):
+            rows += b.STOP45_COLUMNS
+        if how in ("テストあり", "両方"):
+            head.append(b.TEST_COLUMN)
+        if how == "両方":
+            rows.append("ページ")
+            head[head.index("頁")] = "ページ"
+        tables[m.pusher.header_table_name(line)], tables[m.pusher.detail_table_name(line)] = head, rows
+    data = b"x" * 9000 if how == "読めない" else made_accdb(m.reader, True, rng, {} if how == "表なし" else tables)
+    path.write_bytes(data)
+    return base64.b64encode(zlib.compress(data, 9)).decode()
+
+
+def push_rest(rng, repo, keys):
+    """休憩の時刻が、行・直・ほかの行と合わない集計も作る(写す先の「休憩の確かめ」を見る)。"""
+    for (number, sh, sm) in repo.conn.execute("SELECT id, start_hour, start_minute FROM packing_report_detail").fetchall():
+        if rng.random() < 0.6:
+            start, end = rng.choice([(7, 0), (11, 0), (22, 0), (23, 30)]), rng.choice([(8, 30), (12, 45), (14, 0), (0, 40)])
+            repo.conn.execute("UPDATE packing_report_detail SET start_hour=?, start_minute=?, end_hour=?, end_minute=? WHERE id=?", (*start, *end, number))
+            repo.conn.execute("DELETE FROM packing_stop_detail WHERE detail_id=?", (number,))
+            for no, code in enumerate(rng.sample(["0", "０", "A", "99", "イ"], rng.randint(0, 3)), 1):
+                text = rng.choice(["", "11:30〜12:30", "12:00〜12:30", "10:00〜10:10、12:00〜12:50", "23:50〜0:20", "昼", "11:30〜12:30、12:00〜12:20", "1130-1230"]) if code in ("0", "０") else ""
+                repo.conn.execute("INSERT INTO packing_stop_detail (detail_id, stop_no, stop_code, stop_reason, stop_kind, stop_minutes, break_range, created_at, updated_at) VALUES (?,?,?,?,?,?,?,'','')",
+                                  (number, no, code, "わけ", {"99": "その他停止", "A": "突発停止"}.get(code, "管理ロス停止"), rng.choice([10, 30, 60, 60, 45.5, 300]), text))
+    for name, values in (("dimension", ["8.00x1528x3053", "0.80×1000", " 特寸 ", ""]), ("packing_spec_no", ["1P0001", "1P0001", " 2P ", ""]), ("purpose_code", ["H176", "H176", "K01", ""]), ("purpose_name", ["箱", "枠", ""]),
+                         ("packing_package_count", [0, 4, 4, 2.5]), ("worker_count", [0, 2, 2, 1.5])):
+        for (number,) in repo.conn.execute("SELECT id FROM packing_report_detail").fetchall():
+            repo.conn.execute(f"UPDATE packing_report_detail SET {name}=? WHERE id=?", (rng.choice(values), number))
+
+
+def push_step(m, rng, repo, root, shared, timed, keys, act):
+    """1つ頼む。(頼みごと, Python の答え)。"""
+    b, p = m.sqlite_backend, m.pusher
+    stamp, lite = PUSH_NOW.isoformat(timespec="seconds"), p.is_sqlite_target(shared)
+    shifts = sorted({k[:3] for k in keys})
+    if act == "pages":
+        picked = rng.sample(keys, min(len(keys), rng.choice([1, 3, 12]) if lite else 1)) + ([("2026年8月9日", "HVC", "1直", 9)] if rng.random() < 0.1 else [])
+        loaded = [(k, repo.load(*k)) for k in picked]
+        sent = [k for k, one in loaded if one]
+        given = {"act": act, "keys": picked}
+        if not lite:
+            scripts, summary = [], p.PushSummary()
+            plan = rng.choice(["OK:3", "OK:3", "OK:3", "ERRCODE=-2147217900|ERRDESC=構文エラー", "ERRCODE=3000|ERRDESC=ほか"])
+            runner = SimpleNamespace(run=lambda text: scripts.append(text) or m.runner._parse_output(plan))
+            p.forget_access_tables()
+            for key, one in loaded:
+                if one:
+                    p._push_one(repo, shared, one[0], runner, summary)
+            repo.conn.execute("UPDATE daily_header SET dirty=1, synced_at=NULL, synced_hash=NULL")
+            repo.conn.execute("DELETE FROM sync_log")
+            repo.conn.commit()
+            return {**given, "says": plan}, {"ok": not summary.failed, "error": str(summary.failed[0].error) if summary.failed else "", "dropped": bool(summary.no_stops45), "sent": sent, "scripts": scripts}
+        result = b.push_records_batch(shared, [(*one, p.header_table_name(k[1]), p.detail_table_name(k[1])) for k, one in loaded if one], stamp)
+        return given, {"ok": result.success, "error": str(result.error) if result.error else "", **({"rows": result.rows} if result.success else {}), "sent": sent}
+    if act == "summaries":
+        picked = rng.sample(shifts, min(len(shifts), rng.choice([1, 3, 9])))
+        reports = [repo.load_packing_report(*k) for k in picked]
+        items = [(r, repo.packing_details(r.id), p.summary_table_name(r.line_name), p.agg_detail_table_name(r.line_name), p.stop_detail_table_name(r.line_name)) for r in reports if r]
+        result = b.push_summary_batch(shared, items, stamp)
+        return {"act": act, "keys": picked}, {"ok": result.success, "error": str(result.error) if result.error else "", **({"rows": result.rows} if result.success else {})}
+    if act == "history":
+        before = [r["id"] for r in repo.push_history(unshared_only=True)]
+        m.push_history.share(repo, shared)
+        left = {r["id"] for r in repo.push_history(unshared_only=True)}
+        done = [i for i in before if i not in left]
+        repo.conn.execute("UPDATE push_history SET shared=0 WHERE id IN (%s)" % ",".join("?" * len(done)), done)
+        repo.conn.commit()
+        return {"act": act}, {"shared": done}
+    if act == "remove":
+        picked, gone = rng.sample(keys, min(len(keys), 3)), rng.sample(shifts, min(len(shifts), rng.choice([0, 1, 2])))
+        if not lite:
+            scripts, plan = [], rng.choice(["OK:3", "ERRCODE=3000|ERRDESC=ほか"])
+            ok, error = m.shift_removal._remove_from_access(shared, picked, SimpleNamespace(run=lambda text: scripts.append(text) or m.runner._parse_output(plan)))
+            return {"act": act, "keys": picked, "shifts": gone, "says": plan}, {"ok": ok, "error": error, "scripts": scripts}
+        got = b.delete_pages(shared, [(k, p.header_table_name(k[1]), p.detail_table_name(k[1])) for k in picked],
+                             [(s, p.summary_table_name(s[1]), p.agg_detail_table_name(s[1]), p.stop_detail_table_name(s[1])) for s in gone])
+        return {"act": act, "keys": picked, "shifts": gone}, {"ok": got.ok, "missing": got.missing, "error": got.error,
+                                                                         **({"header_rows": got.header_rows, "detail_rows": got.detail_rows, "summary_rows": got.summary_rows} if got.ok else {})}
+    picked = rng.sample(shifts, min(len(shifts), rng.choice([1, 3, 9]))) + ([("2026年8月9日", "中板", "1直")] if rng.random() < 0.2 else [])
+    teams = m.standard_service.Teams({n: t for n, t, _ in STAFF if t} if rng.random() < 0.7 else {})
+    teams.problem = "" if teams else rng.choice(["読めない", "読めない", ""])
+    windows = [m.standard_service.break_window(repo, line, shift) for _day, line, shift in picked]
+    repo.queue_standard_time(picked)
+    order = repo.standard_time_pending()
+    windows = [windows[picked.index(k)] for k in order]
+    with mock.patch.object(m.standard_service, "load_teams", lambda: teams):
+        got = m.standard_service.flush(repo, timed)
+    repo.clear_standard_time_pending(order)
+    return ({"act": "standard", "keys": order, "roster": dict(teams), "roster_unread": bool(teams.problem), "windows": windows},
+            {"error": got.error, **({} if got.error else {"rows": got.rows, "standards": got.standards, "kept_teams": got.kept_teams, "lines": got.lines})})
+
+
+def nippou_push(rng, many):
+    m = nippou_parts()
+    for name, full in (("push_history", "services.push_history"), ("standard_service", "services.standard_time"), ("shift_removal", "services.shift_removal"), ("runner", "access_bridge.runner"), ("reader", "accdb.reader")):
+        setattr(m, name, importlib.import_module(f"nippou.{full}"))
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: PUSH_NOW)})
+    scenes = []
+    for n in range(240 if many else 24):
+        root = fresh("push")
+        kind = PUSH_KINDS[n % 12]
+        folder = root / "置き場"
+        shared, timed = folder / ("日報.accdb" if kind == "Access" else "日報.sqlite3"), folder / "標準作業時間.sqlite3"
+        if kind != "届かない":
+            folder.mkdir()
+        repo, keys = m.repository.NippouRepository(m.connection.connect(root / "手元.db")), []
+        lines = ["HVC", "HVC", "機側"]
+        for _ in range(rng.choice([1, 8, 30]) if many else 10):
+            key = (day_text(rng, view_date(rng)), rng.choice(lines), rng.choice(["1直", "2直", "3直", "日勤", "4直"]), rng.choice([1, 1, 2, 3]))
+            head, rows = paper_page(rng, m, key)
+            if key in keys:
+                continue
+            head.worker = rng.choice([head.worker, *TIMED_WORKERS])
+            repo.save(head, rows, test=rng.random() < 0.15)
+            keys.append(key)
+        m.summary.rebuild(repo, date(2026, 1, 1), date(2026, 12, 31))
+        push_rest(rng, repo, keys)
+        for key, start, end, where in rng.sample([("1", "07:00", "15:00", ""), ("2@HVC", "14:00", "22:50", "HVC"), ("4@HVC", "8:30", "17:15", "ＨＶＣ、機側"), ("3", "x", "", "")], rng.randint(0, 4)):
+            repo.conn.execute("INSERT INTO shift_config VALUES (?,?,?,?,?,?,?)", (key, start, end, "", where, rng.choice([0, 30]), rng.choice([0, 60])))
+        repo.add_push_history([{"id": f"番{i}", "pressed_at": f"2026-08-0{rng.randint(1, 5)}T10:00:00", "report_date": "2026年8月1日", "line": "HVC", "shift": "1直", "pages": i, "worker": "人1", "result": "送れた", "failed_pages": 0, "detail": "",
+                                "pressed_key": "", "pressed_by": "", "via": rng.choice(["", "いまの直"]), "terminal": "PC-1"} for i in range(rng.randint(0, 4))])
+        repo.conn.execute("UPDATE push_history SET shared=1 WHERE id='番1'")
+        for table, columns in (("daily_header", ("saved_at", "saved_pc")), *((name, ("created_at", "updated_at")) for name in VIEW_TABLES[2:])):
+            for name in columns:
+                repo.conn.execute(f"UPDATE {table} SET {name}=''")
+        repo.conn.commit()
+        file, how = None, ""
+        with mock.patch.object(m.standard_service, "datetime", stopped), mock.patch.object(m.standard_service, "this_pc", lambda: "PC-1"), mock.patch.object(m.pusher, "run_with_retry", lambda build, runner=None: m.runner.run_with_retry(build, runner=runner, sleep=lambda _s: None)):
+            if kind in ("ある", "前の版", "列なし"):
+                # 先に送ってある分(中身は、いまの手元と違う)
+                for act in ("pages", "summaries", "history", "standard", "pages"):
+                    push_step(m, rng, repo, root, shared, timed, keys, act)
+                conn = sqlite3.connect(shared)
+                with conn:
+                    for name in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]:
+                        column = {"T_日報ヘッ": "担当者", "T_日報明細": "LOT", "T_日報集計": "担当者", "T_共有保存": "担当者"}.get(name[:6])
+                        if column and column in [r[1] for r in conn.execute(f'PRAGMA table_info("{name}")')]:
+                            conn.execute(f'UPDATE "{name}" SET "{column}"=\'前\' WHERE rowid % 2=0')
+                    if kind == "前の版":
+                        for table in m.pusher.header_table_name("HVC"), m.pusher.detail_table_name("HVC"), m.pusher.detail_table_name("機側"):
+                            if m.sqlite_backend._has_table(conn, table):
+                                made = rng.random()
+                                if made < 0.4:
+                                    conn.execute(f'ALTER TABLE "{table}" RENAME COLUMN "頁" TO "ページ"')
+                                elif made < 0.8:
+                                    conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "ページ"')
+                                    conn.execute(f'UPDATE "{table}" SET "ページ"="頁" WHERE rowid % 2=0')
+                        if rng.random() < 0.5 and m.sqlite_backend._has_table(conn, m.push_history.SHARED_TABLE):
+                            conn.execute("ALTER TABLE T_共有保存履歴 DROP COLUMN 通し方")
+                    elif kind == "列なし":
+                        for table, column in (("T_日報ヘッダー_HVC", "理由"), ("T_日報明細_HVC", "S4"), ("T_日報集計_HVC", "稼働率")):
+                            if m.sqlite_backend._has_table(conn, table) and rng.random() < 0.7:
+                                conn.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
+                conn.close()
+                if kind == "前の版" and timed.exists():
+                    conn = sqlite3.connect(timed)
+                    with conn:
+                        conn.execute('ALTER TABLE T_作業実績 DROP COLUMN "休憩の確かめ"')
+                        conn.execute("UPDATE T_作業実績 SET 班='B' WHERE ライン='HVC'")
+                    conn.close()
+            elif kind in ("壊れた", "空"):
+                for path in (shared, timed):
+                    path.write_bytes(b"x" * 5000 if kind == "壊れた" else b"")
+            elif kind == "Access":
+                how = PUSH_SHAPES[n // 2 % 7]
+                file = push_access(m, rng, shared, how)
+            before = [sql_rows(p) if kind in ("ある", "前の版", "列なし") else {} for p in (shared, timed)]
+            start, steps, now = table_rows(repo.conn, PUSH_TABLES), [], before
+            for i in range(10 if many else 6):
+                act = rng.choice(["pages", "remove"]) if kind == "Access" else ["pages", "summaries", "history", "standard", "remove", "pages", "pages", "summaries", "standard", "history"][i]
+                given, answer = push_step(m, rng, repo, root, shared, timed, keys, act)
+                after = None
+                if kind not in ("壊れた", "空", "Access"):
+                    # 変わった表だけを残す
+                    found = [sql_rows(p) for p in (shared, timed)]
+                    after, now = [{k: v for k, v in f.items() if old.get(k) != v} for f, old in zip(found, now)], found
+                steps.append({"given": given, "answer": placed(enc(answer), root), "after": after})
+        scenes.append({"kind": kind, "shared": shared.name, "file": file, "start": start, "before": before, "steps": steps})
+        repo.conn.close()
+    s = m.config.SETTINGS
+    return {"schema": schema_of(m, PUSH_TABLES), "now": PUSH_NOW.isoformat(), "scenes": scenes,
+            "tables": {"header": s.access_header_table_template, "detail": s.access_detail_table_template, "summary": s.access_summary_table_template, "lots": s.access_agg_detail_table_template, "stops": s.access_stop_detail_table_template}}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
          "日2_月.json": nippou_month, "日3_集計.json": nippou_view, "日3_探す.json": nippou_find, "日4_VC.json": nippou_vc, "日4_GW.json": nippou_gw,
-         "日7_紙.json": nippou_paper}
+         "日6_送り.json": nippou_push, "日7_紙.json": nippou_paper}
 
 
 def text_of(data) -> str:

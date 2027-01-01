@@ -53,6 +53,7 @@ v4.35.3 までは、送る前に明細表へ④⑤の列を ALTER TABLE で足�
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
@@ -61,7 +62,7 @@ from ..config import SETTINGS
 from ..db.models import DetailRecord, HeaderRecord
 from ..db.repository import NippouRepository
 from ..logging_setup import get_logger
-from . import script_gen
+from . import exe_backend, script_gen
 from .sqlite_backend import (
     DETAIL_COLUMNS,
     HEADER_COLUMNS,
@@ -396,6 +397,9 @@ def push_pending(
     job_progress.step(phase=progress.PHASE_SEND, total=len(headers), done=0)
     sqlite_target = is_sqlite_target(accdb_path)
     size = BATCH_PAGES if sqlite_target else 1
+    # 共有へ書くのは、exe か Python のどちらか1つ(`exe_backend`)
+    by_exe = runner is None and exe_backend.wanted(Path(accdb_path))
+    turn, unanswered = uuid.uuid4().hex, False
     done = 0
     for start in range(0, len(headers), size):
         # **「中止」は束の切れ目で受ける。** 送った分は共有に入っていて、
@@ -405,15 +409,23 @@ def push_pending(
             break
         chunk = headers[start:start + size]
         job_progress.step(label=_chunk_label(chunk))
-        if sqlite_target:
+        if by_exe:
+            try:
+                _push_by_exe(repo, Path(accdb_path), chunk, summary, turn)
+            except exe_backend.ExeFailed as exc:
+                # 送れたか分からない。**残りを全部、未送信のまま残す**(ほかの道で書かない)
+                _keep_unsent(repo, headers, exc, summary)
+                unanswered = True
+                break
+        elif sqlite_target:
             _push_batch(repo, Path(accdb_path), chunk, summary)
         else:
             _push_guarded(repo, accdb_path, chunk[0], runner, summary)
         done += len(chunk)
         job_progress.step(done=done)
 
-    if not summary.stopped:
-        summary.summaries = _push_summaries(repo, accdb_path, held=held)
+    if not summary.stopped and not unanswered:
+        summary.summaries = _push_summaries(repo, accdb_path, held=held, by_exe=by_exe)
     if summary.no_stops45:
         first = summary.no_stops45[0]
         where = f"{first[0]} {first[1]} {first[2]} {first[3]}ページ"
@@ -495,8 +507,50 @@ def _push_batch(repo: NippouRepository, accdb_path: Path,
         _push_guarded(repo, accdb_path, header, None, summary)
 
 
+def _push_by_exe(repo: NippouRepository, accdb_path: Path, chunk: list[HeaderRecord],
+                 summary: "PushSummary", turn: str) -> None:
+    """何ページかを exe に送ってもらう。送れた印と記録は、ここで手元に付ける。
+
+    束で送れなければ1ページずつ(`_push_batch` と同じ)。答えが届かなければ `ExeFailed`。
+    """
+    sent = exe_backend.pages(repo, accdb_path, [h.key() for h in chunk], turn)
+    if sent.result.success:
+        for key in sent.keys:
+            repo.mark_synced(key)
+            summary.succeeded.append(key)
+        if sent.dropped:
+            summary.no_stops45.extend(sent.keys)
+        for line in sorted({k[1] for k in sent.keys}):
+            repo.log_sync("push", header_table_name(line), "success",
+                          f"{sum(1 for k in sent.keys if k[1] == line)}ページ" if is_sqlite_target(accdb_path) else "")
+        return
+    if is_sqlite_target(accdb_path) and len(chunk) > 1:
+        for header in chunk:
+            if header.key() in sent.keys:
+                _push_by_exe(repo, accdb_path, [header], summary, turn)
+        return
+    for key in sent.keys:
+        repo.log_sync("push", header_table_name(key[1]), "error", sent.held or str(sent.result.error))
+        summary.failed.append(PushOutcome(key=key, success=False, error=sent.result.error))
+
+
+def _keep_unsent(repo: NippouRepository, headers: list[HeaderRecord], why: Exception,
+                 summary: "PushSummary") -> None:
+    """exe から答えが届かなかったとき。まだ決まっていないページを、送れなかったものとして返す。"""
+    _logger.error("共有へ送れませんでした(exe から答えがありません。未送信のまま残します): %s", why)
+    settled = {*summary.succeeded, *(o.key for o in summary.failed)}
+    for header in headers:
+        if header.key() in settled:
+            continue
+        message = f"日報複合ツールの exe で送れませんでした(未送信のまま残しました): {why}"
+        repo.log_sync("push", header_table_name(header.line), "error", message)
+        summary.failed.append(PushOutcome(
+            key=header.key(), success=False,
+            error=AccessBridgeError(kind=ErrorKind.UNKNOWN, err_number=None, message=message)))
+
+
 def _push_summaries(repo: NippouRepository, accdb_path: Path, *,
-                    held: Optional[set] = None) -> int:
+                    held: Optional[set] = None, by_exe: bool = False) -> int:
     """直ごとの集計も共有へ置く。**送れた数を返す。**
 
     VBA には無い表です ── あちらは集計を Excel のシートに書いていました。
@@ -529,6 +583,16 @@ def _push_summaries(repo: NippouRepository, accdb_path: Path, *,
         first = chunk[0]
         job_progress.step(label=f"{first.work_date} {first.line_name} {first.shift}"
                                 + (f" ほか{len(chunk) - 1}直" if len(chunk) > 1 else ""))
+        if by_exe:
+            try:
+                sent += _summaries_by_exe(repo, Path(accdb_path), [r.key() for r in chunk])
+            except exe_backend.ExeFailed as exc:
+                # 集計は次の共有へ保存で送る(日報の反映の結果は返す)
+                _logger.error("集計を共有へ送れませんでした(exe から答えがありません): %s", exc)
+                repo.log_sync("push", summary_table_name(first.line_name), "error", str(exc))
+                break
+            job_progress.step(done=min(len(reports), start + len(chunk)))
+            continue
         items = [(r, repo.packing_details(r.id), summary_table_name(r.line_name),
                   agg_detail_table_name(r.line_name), stop_detail_table_name(r.line_name))
                  for r in chunk]
@@ -545,6 +609,21 @@ def _push_summaries(repo: NippouRepository, accdb_path: Path, *,
             sent += _push_summaries_one_by_one(repo, Path(accdb_path), items)
         job_progress.step(done=min(len(reports), start + len(chunk)))
     return sent
+
+
+def _summaries_by_exe(repo: NippouRepository, accdb_path: Path,
+                      keys: list[tuple[str, str, str]]) -> int:
+    """何直かの集計を exe に送ってもらう。束で送れなければ1直ずつ。送れた数を返す。"""
+    result = exe_backend.summaries(repo, accdb_path, keys)
+    if result.success:
+        for key in keys:
+            repo.mark_packing_report_synced(key)
+        return len(keys)
+    if len(keys) > 1:
+        return sum(_summaries_by_exe(repo, accdb_path, [key]) for key in keys)
+    repo.log_sync("push", summary_table_name(keys[0][1]), "error",
+                  result.err_desc or "集計の反映に失敗しました")
+    return 0
 
 
 def _push_summaries_one_by_one(repo: NippouRepository, accdb_path: Path,

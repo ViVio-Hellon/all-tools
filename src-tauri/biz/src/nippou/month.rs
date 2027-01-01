@@ -320,7 +320,7 @@ fn write(store: &Store, month: Month, line: &str, base: &Path) -> Done<Export> {
     let paths = csv::month_paths(base, month, line);
     let folder = parent(&paths.aggregate).to_path_buf();
     let put = |path: &Path, body: &[u8]| std::fs::write(path, body).map_err(|e| pyos::error_text(&e, path));
-    std::fs::create_dir_all(&folder).map_err(|e| pyos::error_text(&e, &folder))?;
+    pyos::make_dirs(&folder)?;
     put(&paths.aggregate, &files.aggregate)?;
     put(&paths.stops, &files.stops)?;
     put(&paths.detail, &files.detail)?;

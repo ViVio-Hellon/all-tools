@@ -697,7 +697,7 @@ fn take_backup(dest: &Path, folder: &Path) -> Result<PathBuf, String> {
     let (stem, ext) = (dest.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned()), dest.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy())));
     let head = format!("{stem}_中身を入れ替える前_");
     let target = folder.join(format!("{head}{}{ext}", Local::now().format("%Y%m%d_%H%M%S")));
-    std::fs::create_dir_all(folder).map_err(|e| pyos::error_text(&e, folder))?;
+    pyos::make_dirs(folder)?;
     std::fs::File::open(dest).and_then(|mut from| std::io::copy(&mut from, &mut std::fs::File::create(&target)?)).map_err(|e| pyos::error_text(&e, dest))?;
     let mut old: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| file_name(p).strip_prefix(&head).is_some_and(|rest| rest.ends_with(&ext))).collect();

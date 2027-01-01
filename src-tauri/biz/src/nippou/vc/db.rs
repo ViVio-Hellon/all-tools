@@ -260,7 +260,7 @@ fn backup_daily(desk: &Desk<'_>) {
     let folder = path.parent().unwrap_or(Path::new("")).join("backup");
     let target = folder.join(format!("{stem}_{day}{ext}"));
     let take = || -> Result<(), String> {
-        std::fs::create_dir_all(&folder).map_err(|e| pyos::error_text(&e, &folder))?;
+        pyos::make_dirs(&folder)?;
         if !target.exists() {
             let src = open_rw(path, false, None, BUSY).map_err(|e| e.to_string())?;
             let copy = || -> rusqlite::Result<()> {

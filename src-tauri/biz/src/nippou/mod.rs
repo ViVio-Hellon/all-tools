@@ -11,11 +11,14 @@ mod lots;
 pub mod month;
 mod operator;
 mod paper;
+pub mod push;
 mod push_log;
+mod rest;
 mod shared_reports;
 mod shift;
 mod standard;
 mod standard_guide;
+mod standard_push;
 mod standard_view;
 pub mod store;
 mod summary;
@@ -46,6 +49,7 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "standard_guide" => standard_guide::view(),
         "lots" => lots::search(given, now),
         "push_log" => push_log::view(given),
+        "push" => push::answer(given, now),
         "paper" => paper::answer(given),
         "vc" => vc::answer(given, now),
         "gw" => gw::answer(given, now),

@@ -50,7 +50,7 @@ fn unreadable(path: &Path, why: &str) -> OpenError {
 /// 手元DB を開く。`prepare` は表を揃える仕事(ツールごと)
 pub fn connect(db_path: &Path, prepare: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> Result<Connection, OpenError> {
     if let Some(dir) = db_path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| OpenError::Refused(pyos::error_text(&e, dir)))?;
+        pyos::make_dirs(dir).map_err(OpenError::Refused)?;
     }
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(BUSY)?;
@@ -126,7 +126,7 @@ pub fn open_rw(path: &Path, create: bool, base: Option<&Path>, timeout: Duration
             if !base.is_some_and(|top| top.is_dir() && dir != top && dir.starts_with(top)) {
                 return Err(OpenError::Refused(format!("置き場所のフォルダがありません: {}", dir.display())));
             }
-            std::fs::create_dir_all(dir).map_err(|e| OpenError::Refused(pyos::error_text(&e, dir)))?;
+            pyos::make_dirs(dir).map_err(OpenError::Refused)?;
         }
         create_new(path)?;
         return open_rw(path, false, None, timeout);

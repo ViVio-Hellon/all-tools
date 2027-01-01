@@ -181,7 +181,7 @@ fn save(base: &Path, pages: &[Sheet], x: &Extra, test: bool) -> Num<J> {
         let path = saved_path(base, s);
         let text = one_page(s, x, "")?;
         let folder = path.parent().unwrap_or(base);
-        let wrote = std::fs::create_dir_all(folder).map_err(|e| pyos::error_text(&e, folder)).and_then(|()| std::fs::write(&path, pyos::os_text(&text)).map_err(|e| pyos::error_text(&e, &path)));
+        let wrote = pyos::make_dirs(folder).and_then(|()| std::fs::write(&path, pyos::os_text(&text)).map_err(|e| pyos::error_text(&e, &path)));
         match wrote {
             Ok(()) => {
                 dir = folder.display().to_string();

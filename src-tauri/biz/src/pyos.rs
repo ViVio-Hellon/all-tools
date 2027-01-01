@@ -53,13 +53,27 @@ pub fn error_text(e: &io::Error, path: &Path) -> String {
         return e.to_string();
     };
     let label = if cfg!(windows) { "WinError" } else { "Errno" };
-    format!("[{label} {code}] {}: '{}'", strerror(e), path.display())
+    let path = path.display().to_string();
+    format!("[{label} {code}] {}: '{}'", strerror(e), if cfg!(windows) { path.replace('\\', "\\\\") } else { path })
+}
+
+/// フォルダを、親ごと作る(Python の `mkdir(parents=True, exist_ok=True)`)。断りには、**止まった所のフォルダ**が出る
+pub fn make_dirs(dir: &Path) -> Result<(), String> {
+    let made = match std::fs::create_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && dir.parent().is_some_and(|up| !up.as_os_str().is_empty() && up != dir) => {
+            make_dirs(dir.parent().unwrap_or(dir))?;
+            std::fs::create_dir(dir)
+        }
+        made => made,
+    };
+    made.or_else(|e| if dir.is_dir() { Ok(()) } else { Err(error_text(&e, dir)) })
 }
 
 /// Python の `exc.strerror`
 pub fn strerror(e: &io::Error) -> String {
     let text = e.to_string();
-    text.split(" (os error").next().unwrap_or(&text).to_string()
+    let text = text.split(" (os error").next().unwrap_or(&text);
+    if cfg!(windows) { text.trim_end_matches(|c: char| c <= ' ' || c == '.').into() } else { text.into() }
 }
 
 /// 行の終わりをその PC の形にする(Python の文字の書き込み。Windows は CRLF)

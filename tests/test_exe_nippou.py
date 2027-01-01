@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests import _exe, _nippou_desk as desk_data                  # noqa: E402
 
-TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷は exe(Rust)が受け持ちます"
+TAKEN = "月ごとの書き出しと、見るだけの画面・VC計算・GW計算・日報の印刷・共有への保存は exe(Rust)が受け持ちます"
 
 
 @unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
@@ -286,6 +286,76 @@ class NippouTests(_exe.ExeCase):
         self.assertTrue(by[12][3]["shifts"])
         where = [(r[3]["found"], r[3].get("from_backup"), r[3].get("from_shared")) for r in (by[17], by[22], by[25])]
         self.assertEqual(where, [(True, True, False), (True, False, True), (False, None, None)], "控え → 共有 → どこにも無い")
+
+
+    def books(self) -> dict:
+        """共有の日報データ・標準作業時間の中身と、手元DB の送った印・記録(時刻と番号は消す)。"""
+        out = {}
+        for path, wanted in ((self.place / "access" / "日報データ.sqlite3", ()), (self.place / "access" / "標準作業時間.sqlite3", ()),
+                             (self.local, ("daily_header", "packing_report", "sync_log", "push_history", "standard_time_pending", "page_removal"))):
+            if not path.exists():
+                continue
+            conn = sqlite3.connect(path)
+            try:
+                made = [n for n, in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name") if not wanted or n in wanted]
+                for name in made:
+                    rows = [[re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?|\b[0-9a-f]{32}\b|\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\d{8}-\d{6}(?=_)", "<毎回>", self.steady(str(v))) for v in row] for row in conn.execute(f'SELECT * FROM "{name}"')]
+                    out[f"{path.name}/{name}"] = sorted(rows)
+            finally:
+                conn.close()
+        return out
+
+    def sends(self, name: str, python: bool) -> list:
+        """共有へ保存・もう一度・過去ぶんの標準作業時間・直を消す。共有が使えないときは、手元に残す。"""
+        self.open(name, python, "_nippou_push.py")
+        try:
+            push, shared = "/api/settings/push", self.place / "access" / "日報データ.sqlite3"
+            out = [self.get(push, {"scope": "previous"}), self.books(), self.get(push, {"scope": "previous"})]
+            conn = sqlite3.connect(self.local)
+            with conn:                                                             # 同じ物を、もう一度送る
+                conn.execute("UPDATE daily_header SET dirty=1, synced_hash=NULL WHERE report_date LIKE '2026年12月%'")
+                conn.execute("UPDATE packing_report SET dirty=1, synced_hash=NULL WHERE work_date LIKE '2026年12月%'")
+            conn.close()
+            shared.rename(shared.with_name("よけた"))                              # 共有が壊れている → 手元に残し、あとで送れる
+            shared.write_bytes(b"x" * 5000)
+            out.append(self.get(push, {"scope": "previous"}))
+            shared.unlink()
+            shared.with_name("よけた").rename(shared)
+            out += [self.get(push, {"scope": "previous"}), self.books()]
+            out += [self.get("/api/standard-time/backfill", {"start": "2026-08-01", "end": "2026-12-31"}), self.books()]
+            listed = self.get("/api/settings/removal?" + urlencode({"day": "2026-12-02"}))
+            found = self.raw("/api/settings/removal?" + urlencode({"day": "2026-12-02"}))
+            self.assertTrue(self.raw("/api/settings/admin", {"enable": True, "password": desk_data.KEY})["admin"])
+            gone = self.raw("/api/settings/removal/delete", {"items": found["pages"]})
+            ids = gone["ids"]
+            shared.rename(shared.with_name("よけた"))
+            out += [listed[2], self.raw("/api/settings/removal/shared", {"ids": ids, "remove": True})["error"].replace(str(self.place), "<場所>")]
+            shared.with_name("よけた").rename(shared)
+            done = self.raw("/api/settings/removal/shared", {"ids": ids, "remove": True})
+            out += [{k: done[k] for k in ("done", "skipped", "pending", "error", "rows", "message")}, self.books()]
+            self.assertEqual((TAKEN in self.log(), "Python で確かめます" in self.log()), (not python, False))
+            self.assertEqual(bool(re.search(r"push ok \(集計\) \d+件", self.log())), not python, "exe が送ったときだけ残る記録")
+            return out
+        finally:
+            self._end(self.run_)
+
+    def raw(self, path: str, body=None) -> dict:
+        return json.loads(_exe.http(self.url + path, method="GET" if body is None else "POST", body=None if body is None else json.dumps(body).encode(),
+                                    headers={"X-Tool-Token": self.token, "Content-Type": "application/json"})[2])
+
+    def test_共有へ送るのと消すのが_Rust_と_Python_で同じ(self) -> None:
+        by_python, by_rust = self.sends("p", True), self.sends("r", False)
+        for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
+            self.assertEqual(want, got, number)
+        by = by_python
+        count = lambda book, table: len(book[table])                                # noqa: E731
+        self.assertEqual([(r[2], r[3]["failed"], len(r[3]["held"])) for r in (by[0], by[3], by[4])], [(200, 0, 1), (200, 6, 1), (200, 0, 1)], "止まる1直は送らない。壊れた共有へは6ページとも送れない")
+        head, rows, works = "日報データ.sqlite3/T_日報ヘッダー_HVC", "日報データ.sqlite3/T_日報明細_HVC", "標準作業時間.sqlite3/T_作業実績"
+        for table in (head, rows, works):
+            self.assertEqual(by[1][table], by[5][table], "2回送っても増えない")
+        self.assertEqual(sum("2026年12月" in str(r) for r in by[1][head]), 6)
+        self.assertEqual((by[8], "共有の日報データ" in by[9]), (200, True), by[9])
+        self.assertEqual((len(by[10]["done"]), count(by[5], head) - count(by[11], head)), (2, 2), "頼んだ2ページだけ消す")
 
 
 if __name__ == "__main__":

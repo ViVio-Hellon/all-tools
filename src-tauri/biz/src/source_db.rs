@@ -153,7 +153,7 @@ impl Copier {
         if !looks_like_sqlite(path) {
             return Err(format!("sqlite3 のファイルではありません: {name}"));
         }
-        std::fs::create_dir_all(&self.dir).map_err(|e| pyos::error_text(&e, &self.dir))?;
+        pyos::make_dirs(&self.dir)?;
         let target = self.dir.join(copy_name(&src));
         // Python は「.名前.番号.part」。同じ PC の Python と重ならない名前にする
         let part = self.dir.join(format!(".{}.{}.part", file_name(&target), pyos::unique()));
