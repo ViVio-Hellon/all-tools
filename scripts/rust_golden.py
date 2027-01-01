@@ -3400,11 +3400,131 @@ def nippou_month(rng, many):
     return {"schema": schema_of(m, MONTH_TABLES), "scenes": scenes}
 
 
+# ==================================================================
+# 日3 見るだけの画面(集計・グラフ・内訳番号99)
+# ==================================================================
+VIEW_TABLES = ("daily_header", "daily_detail", "packing_report", "packing_report_detail", "packing_stop_detail")
+VIEW_LINES = ["HVC", "機側", "中板"]
+VIEW_PICKS = ["HVC", "HVC", "HVC", "HVC", "機側", "機側", "中板"]
+VIEW_NOW = datetime(2026, 8, 20, 9, 5, 0)
+
+
+def view_date(rng) -> date:
+    return date(2026, *rng.choice([(7, 30), (7, 31), (8, 1), (8, 1), (8, 2), (8, 2), (8, 3), (8, 3), (8, 4), (8, 31)]))
+
+
+def view_asks(rng, mode, target):
+    """画面1つずつの頼みごと。`today` は「本日」の日報の日付。"""
+    line = rng.choice(VIEW_PICKS)
+    start = date(2026, *rng.choice([(8, 1), (8, 1), (8, 1), (8, 2), (7, 31), (7, 1), (8, 5)]))
+    end = max(start, date(2026, *rng.choice([(8, 31), (8, 31), (8, 10), (8, 3), (8, 2), (7, 31)])))
+    today = view_date(rng)
+    return {"line": line, "start": start.isoformat(), "end": end.isoformat(), "report_date": f"{today.year}年{today.month}月{today.day}日" if rng.random() < 0.95 else "",
+            "mode": mode, "target": target}
+
+
+def view_answers(m, reading, copied, ask):
+    """同じ頼みごとへの Python の答え。"""
+    line, start, end, target = ask["line"], date.fromisoformat(ask["start"]), date.fromisoformat(ask["end"]), ask["target"]
+    span = {"line": line, "start": start, "end": end}
+    with reading(line) as one:
+        out = {"agg": m.agg_admin.build(one, **span).as_dict()}
+    with reading(line) as one, mock.patch.object(m.graph, "_target_of", lambda _line: target), mock.patch.object(m.graph, "get_repo", lambda: None if copied else one):
+        out["dashboard"] = m.graph._dashboard(start, end, ask["report_date"], line, with_target=True, mode=ask["mode"], repo=one).as_dict()
+        out["history"] = m.graph._history(start, end, line, repo=one)
+    with reading(line) as one, mock.patch.object(m.graph, "get_repo", lambda: one):
+        out["today"] = m.graph._today_shifts(ask["report_date"], line)
+    read, unread = [], []
+    for name in [*VIEW_LINES, "無い"]:
+        if name == "無い":
+            unread.append("無い の控えがありません: どこか")
+            continue
+        with reading(name) as one:
+            read.append(m.code99.read_line(one, name, end))
+    out["code99"] = m.code99.build(read, line=line, start=None if ask["mode"] == "day" else start, end=end, today=VIEW_NOW.date(), unread=unread).as_dict()
+    return out
+
+
+def nippou_view(rng, many):
+    m = nippou_parts()
+    for name in ("presenters.agg_admin", "presenters.dashboard", "presenters.code99", "services.line_view", "services.local_backup"):
+        setattr(m, name.split(".")[-1], importlib.import_module(f"nippou.{name}"))
+    with tool_modules("nippou"):
+        m.graph = importlib.import_module("app.routes.graph")
+    stopped = type("stopped", (datetime,), {"now": classmethod(lambda cls, tz=None: VIEW_NOW)})
+    clocks = [mock.patch.object(one, "datetime", stopped) for one in (m.agg_admin, m.dashboard, m.code99)]
+    scenes = []
+    with clocks[0], clocks[1], clocks[2], mock.patch.object(m.flash_report, "write_quietly", lambda *a, **k: None):
+        for n in range(90 if many else 8):
+            root = fresh("view")
+            copied = n % 2 == 1
+            fill = {"stops": STOPS, "problem": rng.choice(["", "", "読めない"]) if copied else "", "workers": rng.choice([[], [], ["人2"], ["人1"]]), "teams": rng.choice([[], [], ["A"]]), "roster": {"人1": "A"}}
+            if fill["problem"]:
+                fill["stops"] = {"1": "朝礼"}
+            labels = m.summary.StopLabels(STOPS)
+            rules = m.agg_exclude.Rules(set(fill["workers"]), set(fill["teams"]), fill["roster"])
+            with mock.patch.object(m.summary, "stop_labels", lambda: labels), mock.patch.object(m.agg_exclude, "load", lambda **_k: rules):
+                repo = m.repository.NippouRepository(m.connection.connect(root / "手元.db"))
+                keys = []
+                for _ in range(rng.choice([0, 6, 15, 25, 60]) if many else rng.choice([14, 20, 26])):
+                    key = (day_text(rng, view_date(rng)), rng.choice(VIEW_PICKS), rng.choice(["1直", "2直", "3直", "日勤", "4直", "予備"]), rng.randint(1, 3))
+                    head, rows = nippou_page(rng, m, key)
+                    for d in rows:
+                        if rng.random() < 0.1:
+                            d.s, d.th = rng.choice(["99", "９９", " 99 "]), rng.choice(["", "12", "7.5"])
+                    repo.save(head, rows, test=rng.random() < 0.05)
+                    keys.append(key)
+                m.summary.rebuild(repo, date(2026, 1, 1), date(2026, 12, 31))
+                edits = []
+                if copied and keys:
+                    # 控え: 集計の無い直・99 を分ける前の集計・あとから足した列が無い・前のラインの名前・直した日報
+                    for key in rng.sample(keys, rng.randint(0, len(keys))):
+                        where = "WHERE work_date=? AND line_name=? AND shift=?"
+                        edits.append(rng.choice([[f"DELETE FROM packing_report {where}", *key[:3]], ["UPDATE packing_stop_detail SET stop_kind='管理ロス停止' WHERE stop_kind='その他停止' AND detail_id % 2=?", rng.randint(0, 1)],
+                                                 ["UPDATE daily_header SET test_mark=1 WHERE report_date=? AND line=? AND shift=? AND page=?", *key], ["UPDATE daily_header SET dirty=0 WHERE line=?", key[1]]]))
+                    if rng.random() < 0.3:
+                        edits += [["PRAGMA foreign_keys=OFF"], ["UPDATE daily_header SET line='LS' WHERE line='機側'"], ["UPDATE daily_detail SET line='LS' WHERE line='機側'"], ["UPDATE packing_report SET line_name='LS' WHERE line_name='機側'"]]
+                        edits.append(["PRAGMA user_version=0"])
+                    if rng.random() < 0.3:
+                        edits += [["ALTER TABLE packing_report DROP COLUMN other_stop_total"], ["ALTER TABLE packing_stop_detail DROP COLUMN break_range"], ["ALTER TABLE daily_detail DROP COLUMN s5"],
+                                  ["ALTER TABLE daily_detail DROP COLUMN th5"], ["ALTER TABLE daily_header DROP COLUMN test_mark"]]
+                        edits = [e for e in edits if "test_mark=1" not in e[0]]
+            for table, columns in (("daily_header", ("saved_at", "saved_pc")), *((name, ("created_at", "updated_at")) for name in VIEW_TABLES[2:])):
+                for name in columns:
+                    repo.conn.execute(f"UPDATE {table} SET {name}=?", ["PC-1" if name == "saved_pc" else "2026-12-01T00:00:00"])
+            repo.conn.commit()
+            start = table_rows(repo.conn, VIEW_TABLES)
+            for st in edits:
+                repo.conn.execute(st[0], st[1:])
+                repo.conn.commit()
+            labels = m.summary.StopLabels(fill["stops"])
+            labels.problem = fill["problem"]
+            path = root / "手元.db"
+
+            @contextlib.contextmanager
+            def reading(line, copied=copied, repo=repo, path=path):
+                """画面が読む所。手元か、ほかのラインの控え(写して、足りない集計を作る)か。"""
+                if not copied:
+                    yield repo
+                    return
+                with (mock.patch.object(m.line_view, "reads_local", lambda *_a: False), mock.patch.object(m.local_backup, "path_for", lambda _line: path),
+                      m.line_view.repo_for(line, "", repo) as one):
+                    yield one
+            with mock.patch.object(m.summary, "stop_labels", lambda: labels), mock.patch.object(m.agg_exclude, "load", lambda **_k: rules):
+                asks = []
+                for i in range(6 if many else 2):
+                    ask = view_asks(rng, ["day", "period"][i % 2], rng.choice([None, None, 120.0, 3500.5, 0.0]))
+                    asks.append({"ask": enc(ask), "answers": enc(view_answers(m, reading, copied, ask))})
+            scenes.append({"copied": copied, "start": start, "edits": [[enc(v) for v in st] for st in edits], "fill": fill, "asks": asks})
+            repo.conn.close()
+    return {"schema": schema_of(m, VIEW_TABLES), "now": VIEW_NOW.isoformat(), "scenes": scenes}
+
+
 PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,
-         "日2_月.json": nippou_month}
+         "日2_月.json": nippou_month, "日3_集計.json": nippou_view}
 
 
 def text_of(data) -> str:

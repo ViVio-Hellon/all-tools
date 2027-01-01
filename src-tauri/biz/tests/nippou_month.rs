@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use alltools_biz::{log, nippou};
 use chrono::NaiveDateTime;
 use common::*;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::params_from_iter;
 use serde_json::{json, Value as J};
 use sha2::{Digest, Sha256};
 
@@ -62,16 +62,7 @@ fn 月の書き出しが全件同じ() {
         let root = &temp.0;
         std::fs::write(root.join("ファイル"), "x").unwrap();
         let local = root.join("手元.db");
-        let conn = Connection::open(&local).unwrap();
-        for sql in list(&g["schema"]) {
-            conn.execute_batch(s(sql)).unwrap();
-        }
-        for (name, t) in scene["start"].as_object().unwrap() {
-            let marks = vec!["?"; list(&t[0]).len()].join(",");
-            for row in list(&t[1]) {
-                conn.execute(&format!("INSERT INTO {name} VALUES ({marks})"), params_from_iter(list(row).iter().map(value))).unwrap();
-            }
-        }
+        let conn = make_tables(&local, &g["schema"], &scene["start"]);
         for (i, step) in list(&scene["steps"]).iter().enumerate() {
             for st in list(&step["edit"]) {
                 conn.execute(s(&st[0]), params_from_iter(list(st)[1..].iter().map(value))).unwrap();

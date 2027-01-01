@@ -13345,3 +13345,11 @@ v4.44.15・v4.44.16 の点検の第2弾。現場の声:「無い、とするの�
 - ブラウザ版の単体と、大設定「処理の切り替え」で戻した端末は、これまでどおり Python が書く。
 - 手元の月は、これまでどおり消さない。
 - 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`(本物の exe で、両方に同じ月を書かせて比べる)。
+
+## 集計・グラフ・締めの計算を exe が受け持つ (v4.58.0)
+
+- `/agg` `/graph` `/graph/review` と、`/api/agg/tables`・`csv`・`code99`、`/api/graph/dashboard`・`history` の中身は、日報複合ツールの exe(Rust)が作る
+  (`services/exe_view.py`)。画面・CSV を置く・断りの文は、こちら。
+- 手元の足りない集計を先に作る(`summary.fill_missing`)のは、まだこちら。ほかのラインの控えは、exe が写しを取って読む。控えには書かない。
+- 答えが無いとき(exe から起こしていない・大設定で戻した・読めない)は、これまでどおり Python が計算する。
+- 試験: `tests/test_follower.py`・入口 `tests/test_exe_nippou.py`(本物の exe で、両方に同じ画面を出させて比べる)。

@@ -244,8 +244,7 @@ def redo(repo: NippouRepository, base_dir: Path, month: tuple[int, int], *,
 # ----------------------------------------------------------------------
 def _places(repo: NippouRepository) -> dict[str, Any]:
     """手元DB の場所の候補(Store 版の Python では、ほかのプログラムからは違う道に見える)。"""
-    path = next(row[2] for row in repo.conn.execute("PRAGMA database_list") if row[1] == "main")
-    return {"places": follower.homes(path)}
+    return {"places": follower.places(repo.conn)}
 
 
 def _decision(got: dict) -> RollDecision:

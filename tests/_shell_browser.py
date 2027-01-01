@@ -155,6 +155,7 @@ class ShellBrowserCase(Base):
         self.held: list = []
         self.dialogs: list[str] = []
         self.answers_for_dialogs: list[bool] = []
+        self.lost_dialog = False
         #: ツールの id → 偽の画面に足す台本
         self.tool_script: dict[str, str] = {}
         #: 偽のツールの画面に外枠の台本(embed.js)を入れるか(デスクトップ版の画面)
@@ -277,6 +278,18 @@ class ShellBrowserCase(Base):
         route.fulfill(status=200, body=html, headers={"content-type": "text/html; charset=utf-8"})
 
     # -- 画面 ------------------------------------------------------------
+    def press(self, target) -> None:
+        """確かめの窓が出るものを押す。
+
+        画面を出さない Chromium は、開いた窓を数ミリ秒後に自分で「いいえ」で閉じることが、まれにある
+        (130回に1回ほど)。答える前に閉じられたときだけ、もう一度押す。
+        """
+        for _ in range(3):
+            self.lost_dialog = False
+            target.click()
+            if not self.lost_dialog:
+                return
+
     def open_shell(self, *, first: str = "kanban", wait_tools: tuple[str, ...] = ()):
         """大きなタブの画面を開く。`first` のタブを先に出す(前に開いたタブとして覚えさせる)。"""
         page = self.ctx.new_page()
@@ -286,8 +299,14 @@ class ShellBrowserCase(Base):
             self.dialogs.append(dialog.message)
             if self.answers_for_dialogs and not self.answers_for_dialogs.pop(0):
                 dialog.dismiss()
-            else:
+                return
+            try:
                 dialog.accept()
+            except Exception as exc:              # noqa: BLE001 - 下の1つの文だけ
+                if "No dialog is showing" not in str(exc):
+                    raise
+                self.dialogs.pop()
+                self.lost_dialog = True
 
         page.on("dialog", answer)
         from portal import app_config

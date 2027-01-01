@@ -1,6 +1,9 @@
 """切り替えた業務を、日報複合ツールの exe(Rust)に頼むときの、Python の側
 
-exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜): 月ごとの書き出し(``services/month_rollover.py``)
+exe が受け持つもの(``docs/Rust移行台帳.md`` の 日2〜)
+
+    月ごとの書き出し(``services/month_rollover.py``)
+    見るだけの画面の計算: 集計・グラフ・内訳番号99(``services/exe_view.py``)
 
     ここ … 画面の鍵・送り元を確かめ、操作の記録を残す。ログに書くのも、ここ
     exe  … 知らせ ``ask`` の仕事の名前(``do``)と番号(``call``)を受け、答えを ``/api/inner/reply`` に、
@@ -64,7 +67,7 @@ def start(teller: Callable[..., None], gone: Callable[[], bool] = lambda: False)
     # 本体のログは、まだ用意できていない(起動の足跡に残す)
     note = get_launch_logger("follower", filename="guard.log")
     if _active:
-        note.info("月ごとの書き出しは exe(Rust)が受け持ちます")
+        note.info("月ごとの書き出しと、集計・グラフの計算は exe(Rust)が受け持ちます")
     elif os.environ.get(ENV):
         note.info("大設定の「処理の切り替え」により、日報の処理は Python で動きます")
     _ready.set()
@@ -121,6 +124,11 @@ def homes(plain: str | os.PathLike[str]) -> list[str]:
             family = f"{found.group(1)}_{found.group(2)}"
             return [str(Path(base) / "Packages" / family / "LocalCache" / "Local" / target.relative_to(base)), str(target)]
     return [str(target)]
+
+
+def places(conn: Any) -> list[str]:
+    """開いている手元DB の場所の候補。"""
+    return homes(next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"))
 
 
 def ask(what: str, **given: Any) -> Optional[dict[str, Any]]:

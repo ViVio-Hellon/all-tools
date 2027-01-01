@@ -106,7 +106,7 @@ class FlowCase(ShellBrowserCase):
                              ".map(tr => [...tr.cells].map(td => td.innerText.trim()))")
 
     def save_row(self, page) -> None:
-        page.click("#row-save")
+        self.press(page.locator("#row-save"))
         page.wait_for_selector("#row-dialog", state="hidden")
 
     def fresh_page(self, *, last_tab: str = ""):
@@ -373,7 +373,7 @@ class RightsFlowTests(FlowCase):
         # 消す(確かめる)→ 1行も無い = 全部出す。外れた印は全部消える
         self.clear_toasts(page)
         self.dialogs.clear()
-        page.locator("#rights-grid tbody tr").first.get_by_role("button", name="消す").click()
+        self.press(page.locator("#rights-grid tbody tr").first.get_by_role("button", name="消す"))
         self.wait_toast(page, "タブ表示権限から1行消しました")
         self.assertIn("管理番号 1(PC TEST-PC)を消します", self.dialogs[0])
         self.wait_toast(page, "カレンダー のタブは、また出す設定になりました")

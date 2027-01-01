@@ -2,8 +2,14 @@
 //!
 //! 手元DB は、まだ日報(Python)と分け合っている。ここが書くのは、`month.rs` の「月の書き出しを済ませた」覚えだけ
 
+mod agg;
+mod code99;
+mod dashboard;
+mod formula;
 pub mod month;
 pub mod store;
+mod summary;
+mod view;
 
 use chrono::NaiveDateTime;
 use serde_json::{json, Value as J};
@@ -14,6 +20,9 @@ pub fn ask(what: &str, given: &J, now: NaiveDateTime) -> Result<J, String> {
         "month_check" => month::check_for(given, now),
         "month_plan" => month::plan(given, now),
         "month_run" => month::run_for(given, now),
+        "agg" => view::agg(given, now),
+        "graph" => view::graph(given, now),
+        "code99" => view::code99(given, now),
         _ => Err(format!("知らない仕事です: {what}")),
     }
 }

@@ -25,9 +25,9 @@ class ExeCase(RepoCase):
         # 画面の試験が `nippou` を読み直すので、ここでも読み直して、全部を同じ組にそろえる
         for name in [m for m in sys.modules if m.startswith(("nippou", "app"))]:
             del sys.modules[name]
-        global follower, month_rollover, push_flow
+        global exe_view, follower, month_rollover, push_flow
         from nippou import follower
-        from nippou.services import month_rollover, push_flow
+        from nippou.services import exe_view, month_rollover, push_flow
         self.settings = self.tmp / "user_settings.json"
         env = mock.patch.dict(os.environ, {follower.ENV: "合言葉", "ALLTOOLS_SETTINGS_PATH": str(self.settings)})
         env.start()
@@ -48,7 +48,20 @@ class FollowerTests(ExeCase):
         self.answers = [{"value": DONE}]
         self.assertEqual(month_rollover.check(self.repo).reason, "途中")
         (what, given), = self.told
-        self.assertEqual((what, given["places"][-1]), ("month_check", str((self.tmp / "local.sqlite3").resolve())))
+        self.assertEqual(what, "month_check")
+        # Windows では、同じ場所に短い名前(RUNNER~1)と長い名前がある
+        self.assertTrue(Path(given["places"][-1]).samefile(self.tmp / "local.sqlite3"), given["places"])
+
+    def test_見るだけの画面(self) -> None:
+        span = (date(2026, 10, 1), date(2026, 10, 31))
+        follower.start(self.exe)
+        self.answers = [{"value": {"view": {"line": "HVC"}}}, {"value": {"missing": True}}, {"value": {"lacking": True}}, {"value": {"view": {"line": "機側"}}}]
+        self.assertEqual(exe_view.agg(self.repo, "HVC", "HVC", *span), {"line": "HVC"})
+        self.assertIsNone(exe_view.agg(self.repo, "中板", "HVC", *span), "控えが無いときの断りは Python が出す")
+        self.assertEqual(exe_view.agg(self.repo, "機側", "HVC", *span), {"line": "機側"})
+        asked = [given for _, given in self.told]
+        self.assertEqual([g["copied"] for g in asked], [False, True, True, True])
+        self.assertEqual(["fill" in g for g in asked], [False, False, False, True], "停止の名前と除く人は、要るときだけ渡す")
 
     def test_頼まないとき(self) -> None:
         with mock.patch.dict(os.environ):

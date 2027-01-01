@@ -34,7 +34,7 @@ Python版も2つのままです。ただし後者は**シートではなく表**
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Iterable, Optional
 
 from ..db.models import (
@@ -58,6 +58,7 @@ log = get_logger("services.summary")
 #: 見に行くか。1直で始めて2直で終わる形なので1日あれば足りますが、
 #: 3直(00:00〜)から翌日へ続く形も拾えるように2日みます
 LOOK_BACK_DAYS = 2
+LOOK_BACK = timedelta(days=LOOK_BACK_DAYS)
 
 
 def _shift_pages(repo: NippouRepository, report_date: str, line: str,
@@ -488,9 +489,8 @@ def by_key(repo: NippouRepository, start: date, end: date,
     月初の行に「前月の3直から続いていたぶん」が落ちないように。
     畳んだあと、終わった直が期間の中にあるものだけを返します。
     """
-    from datetime import timedelta
 
-    wide = lot_rows(repo, start - timedelta(days=LOOK_BACK_DAYS), end, line)
+    wide = lot_rows(repo, start - LOOK_BACK, end, line)
     kept = []
     for total in packing_agg.by_key(wide):
         parsed = parse_business_date(total.work_date)

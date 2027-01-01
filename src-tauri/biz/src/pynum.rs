@@ -383,3 +383,19 @@ impl Dec15 {
         Ok(s)
     }
 }
+
+/// Python(3.12 から)の `sum`。小数の足し算の端数を覚えておいて、最後に足す
+pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut total, mut lost) = (0.0f64, 0.0f64);
+    for x in values {
+        let t = total + x;
+        lost += if total.abs() >= x.abs() { (total - t) + x } else { (x - t) + total };
+        total = t;
+    }
+    if lost != 0.0 && lost.is_finite() { total + lost } else { total }
+}
+
+/// Python の `round(v, places)`(半分は偶数の側)
+pub fn round(v: f64, places: usize) -> f64 {
+    format!("{v:.places$}").parse().unwrap_or(v)
+}

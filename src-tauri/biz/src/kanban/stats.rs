@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value as J};
 use super::lines::{display_name, line_info, line_order, table_name_for, COL_MATERIAL, COL_SIZE, LINE_MASTER};
 use super::shared::{Fail, Read, SharedDb};
 use super::{events, models::parse_datetime};
-use crate::pynum::{is_space, py_float, py_int, repr, strip};
+use crate::pynum::{is_space, py_float, py_int, repr, round, strip, sum};
 use crate::pystr::nfkc;
 use crate::sqlite_toolkit::Row;
 
@@ -69,24 +69,10 @@ pub struct Dataset {
 
 fn hours(a: Option<NaiveDateTime>, b: Option<NaiveDateTime>) -> Option<f64> {
     let (a, b) = (a?, b?);
-    (b >= a).then(|| round1((b - a).num_seconds() as f64 / 3600.0))
+    (b >= a).then(|| round((b - a).num_seconds() as f64 / 3600.0, 1))
 }
 fn days(a: Option<NaiveDateTime>, b: Option<NaiveDateTime>) -> Option<i64> {
     Some((b?.date() - a?.date()).num_days())
-}
-/// Python の `round(v, 1)`(半分は偶数の側)
-fn round1(v: f64) -> f64 {
-    format!("{v:.1}").parse().unwrap_or(v)
-}
-/// Python(3.12 から)の `sum`。小数の足し算の端数を覚えておいて、最後に足す
-pub(super) fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    let (mut total, mut lost) = (0.0f64, 0.0f64);
-    for x in values {
-        let t = total + x;
-        lost += if total.abs() >= x.abs() { (total - t) + x } else { (x - t) + total };
-        total = t;
-    }
-    if lost != 0.0 && lost.is_finite() { total + lost } else { total }
 }
 
 /// サイズ欄から、1回の数量と単位。`"2200 × 50M : 3本"` → `(3.0, "本")`
@@ -268,10 +254,10 @@ fn in_period<'a>(cycles: &'a [Cycle], months: &[String], line: &str) -> Vec<&'a 
 
 // ------------------------------------------------------------------ 集計
 fn mean(values: &[i64]) -> Option<f64> {
-    (!values.is_empty()).then(|| round1(values.iter().sum::<i64>() as f64 / values.len() as f64))
+    (!values.is_empty()).then(|| round(values.iter().sum::<i64>() as f64 / values.len() as f64, 1))
 }
 fn mean_f(values: &[f64]) -> Option<f64> {
-    (!values.is_empty()).then(|| round1(sum(values.iter().copied()) / values.len() as f64))
+    (!values.is_empty()).then(|| round(sum(values.iter().copied()) / values.len() as f64, 1))
 }
 fn joined(parts: impl IntoIterator<Item = J>) -> J {
     let mut out = Map::new();
@@ -317,7 +303,7 @@ fn rate_table(cycles: &[&Cycle], totals: &HashMap<String, i64>, months: &[String
         let rows = months.iter().map(|month| {
             let mine = found.get(&(*line, month.clone())).map_or(&[][..], Vec::as_slice);
             let n = mine.iter().map(|c| &c.mgmt_no).collect::<HashSet<_>>().len();
-            let rate = (total != 0).then(|| round1(n as f64 / total as f64 * 100.0));
+            let rate = (total != 0).then(|| round(n as f64 / total as f64 * 100.0, 1));
             joined([json!({"month": month, "total": total, "submitted": n, "count": mine.len(), "rate": rate}), lead_stats(mine)])
         }).collect();
         (line.to_string(), J::Array(rows))
@@ -329,7 +315,7 @@ fn line_summary(cycles: &[&Cycle], months: &[String], lines: &[&str]) -> Vec<J> 
     lines.iter().map(|line| {
         let mine: Vec<&Cycle> = cycles.iter().copied().filter(|c| c.line == *line).collect();
         let n = mine.len() as f64;
-        joined([json!({"line": line, "label": display_name(line), "count": mine.len(), "per_month": round1(n / months.len().max(1) as f64), "per_week": round1(n / weeks)}),
+        joined([json!({"line": line, "label": display_name(line), "count": mine.len(), "per_month": round(n / months.len().max(1) as f64, 1), "per_week": round(n / weeks, 1)}),
                 lead_stats(&mine), json!({"avg_next_days": next_days(&mine), "open": still_open(&mine)}), hold_stats(&mine), warehouse_stats(&mine)])
     }).collect()
 }
@@ -388,7 +374,7 @@ fn num(v: Option<f64>) -> J {
     match v {
         None => J::Null,
         Some(v) if v.fract() == 0.0 && v.abs() < 9e18 => json!(v as i64),
-        Some(v) => json!(round1(v)),
+        Some(v) => json!(round(v, 1)),
     }
 }
 
@@ -399,7 +385,7 @@ fn per_kanban_usage(cycles: &[&Cycle], months: &[String]) -> Vec<J> {
         let (qty, unit) = last.quantity();
         let amounts: Vec<f64> = mine.iter().filter_map(|c| c.quantity().0).collect();
         let total = (!amounts.is_empty()).then(|| sum(amounts.iter().copied()));
-        let per_month = total.map(|t| round1(t / months.len().max(1) as f64));
+        let per_month = total.map(|t| round(t / months.len().max(1) as f64, 1));
         let more = json!({"per_order": num(qty), "unit": unit, "count": mine.len(), "total": num(total), "per_month": num(per_month), "unreadable": mine.len() - amounts.len()});
         ((largest_first(per_month), line_order(line), Natural::of(no)), joined([head(line, no, last), more]))
     }).collect())

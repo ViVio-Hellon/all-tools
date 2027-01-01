@@ -44,7 +44,7 @@ from nippou.logging_setup import get_logger, log_button_click
 from nippou.presenters import dashboard as dash
 from nippou.presenters import settings as settings_view
 from nippou.reporting import csv_export
-from nippou.services import line_view, summary
+from nippou.services import exe_view, line_view, summary
 from nippou.services.nippou_service import format_business_date
 
 from .. import error_body, get_repo, shell
@@ -217,6 +217,27 @@ def _target_of(line: str):
         return None
 
 
+def _board(line: str, own_line: str, start: date, end: date, report_date: str,
+           *, with_target: bool = True, mode: str = dash.MODE_DAY) -> dict:
+    """グラフの画面の中身。ほかのラインの控えが無ければ ``line_view.NoBackup``。"""
+    got = exe_view.graph(get_repo(), line, own_line, start, end, "dashboard", report_date=report_date,
+                         mode=mode, target=_target_of(line) if with_target else None)
+    if got is not None:
+        return got["dashboard"]
+    with line_view.repo_for(line, own_line, get_repo()) as repo:
+        return _dashboard(start, end, report_date, line, with_target=with_target, mode=mode, repo=repo).as_dict()
+
+
+def _review_numbers(start: date, end: date, report_date: str, line: str) -> dict:
+    """締めの画面の数字(手元DB から)。"""
+    got = exe_view.graph(get_repo(), line, line, start, end, "dashboard", "today", "history", local=True,
+                         report_date=report_date, mode=dash.MODE_DAY, target=_target_of(line))
+    if got is not None:
+        return got
+    return {"dashboard": _dashboard(start, end, report_date, line).as_dict(),
+            "today": _today_shifts(report_date, line), "history": _history(start, end, line)}
+
+
 @bp.get("/graph")
 def index():
     ctx = work_context.get_context()
@@ -231,8 +252,7 @@ def index():
 
     # 最初に描くタイルも、選ぶ欄で選び直したときと同じ所から(`line_view.repo_for`)
     try:
-        with line_view.repo_for(ctx.line, ctx.line, get_repo()) as repo:
-            first = _dashboard(start, end, report_date, ctx.line, repo=repo).as_dict()
+        first = _board(ctx.line, ctx.line, start, end, report_date)
     except line_view.NoBackup:
         first = _dashboard(start, end, report_date, ctx.line).as_dict()
     return render_template(
@@ -275,12 +295,10 @@ def dashboard_reload():
     log_button_click("graph_dashboard", line=line,
                      extra=f"{start}~{end} {mode}")
     try:
-        with line_view.repo_for(line, ctx.line, get_repo()) as repo:
-            view = _dashboard(start, end, report_date, line,
-                              with_target=with_target, mode=mode, repo=repo)
+        view = _board(line, ctx.line, start, end, report_date, with_target=with_target, mode=mode)
     except line_view.NoBackup as exc:
         return jsonify(error_body("no_backup", str(exc))), 404
-    return jsonify(view.as_dict())
+    return jsonify(view)
 
 
 @bp.post("/api/graph/history")
@@ -301,6 +319,9 @@ def history():
     line = line_view.resolve(payload.get("line"), ctx.line)
     log_button_click("graph_history", line=line, extra=f"{start}~{end}")
     try:
+        got = exe_view.graph(get_repo(), line, ctx.line, start, end, "history", target=_target_of(line))
+        if got is not None:
+            return jsonify(got["history"])
         with line_view.repo_for(line, ctx.line, get_repo()) as repo:
             body = _history(start, end, line, repo=repo)
     except line_view.NoBackup as exc:
@@ -710,15 +731,15 @@ def review_page():
                        after_push=bool(after))
     # 「実数」の札と「停止」の絵。**集計・グラフと同じ組み立て・同じ期間**(月初〜当日)
     # から抜き出す ── 数え直すと、2つの画面で同じ「本日の稼働率」が別の数になります
-    parts = dash.review_parts(
-        _dashboard(end.replace(day=1), end, report_date, ctx.line))
+    numbers = _review_numbers(end.replace(day=1), end, report_date, ctx.line)
+    parts = dash.review_parts(numbers["dashboard"])
     return render_template(
         "graph_review.html",
         sound_cue=_daily_result_cue(target_date, target_shift),
-        today=_today_shifts(report_date, ctx.line),
+        today=numbers["today"],
         figures=parts["figures"],
         stop_tiles=parts["stops"],
-        history=_history(end.replace(day=1), end, ctx.line),
+        history=numbers["history"],
         report_date=report_date,
         line=ctx.line,
         closing=closing,

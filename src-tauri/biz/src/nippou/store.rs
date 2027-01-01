@@ -2,21 +2,35 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use nippou_core::csv::Month;
 use nippou_core::date::Date;
 use nippou_core::day::{Lot, ShiftSummary, Stop};
+use nippou_core::sheet::{self, Detail};
 use nippou_core::stops::Kind;
+use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, Row};
 use sha1::{Digest, Sha1};
 
 use crate::connection::{self, OpenError};
+use crate::line_names;
 use crate::sqlite_toolkit::error_text;
 
 /// 失敗のわけ(Python の `str(exc)` と同じ文)
 pub type Done<T> = Result<T, String>;
+
+/// 手元DB の表(元: `db/schema.py` の `DDL`)
+const SCHEMA: &str = include_str!("../texts/nippou_schema.sql");
+/// あとから足した列(元: `db/schema.py` の `ADDED_COLUMNS` のうち、読むもの)
+const ADDED: [(&str, &str); 12] = [
+    ("daily_detail", "hiki_no TEXT"), ("daily_detail", "box_course TEXT"), ("daily_detail", "reason TEXT"), ("daily_detail", "break_range TEXT"),
+    ("packing_stop_detail", "break_range TEXT"), ("packing_report", "other_stop_total REAL"),
+    ("daily_detail", "s4 TEXT"), ("daily_detail", "th4 TEXT"), ("daily_detail", "s5 TEXT"), ("daily_detail", "th5 TEXT"),
+    ("daily_header", "content_hash TEXT"), ("daily_header", "test_mark INTEGER NOT NULL DEFAULT 0"),
+];
 
 const SHIFTS: [&str; 4] = ["1直", "2直", "3直", "日勤"];
 
@@ -38,8 +52,55 @@ pub struct Page {
     pub dirty: bool,
 }
 
+/// 直を指す (作業日, ライン, 直)
+pub type Key = (String, String, String);
+
+/// 残してある集計1直ぶん。稼働率などは、作ったときの値のまま
+#[derive(Clone)]
+pub struct Kept {
+    pub date: Date,
+    pub sum: ShiftSummary,
+    pub operating: f64,
+    pub operation: f64,
+    pub rate: f64,
+    pub productivity: f64,
+}
+
+impl Kept {
+    pub fn new(date: Date, sum: ShiftSummary) -> Self {
+        Self { date, operating: sum.operating_minutes(), operation: sum.operational_minutes(), rate: sum.operating_rate(), productivity: sum.productivity(), sum }
+    }
+    pub fn key(&self) -> Key {
+        (self.sum.report_date.clone(), self.sum.line.clone(), self.sum.shift.clone())
+    }
+}
+
 pub struct Store {
     conn: Connection,
+}
+
+/// ほかのラインの控えを読む道具。**控えには書かない**
+fn copy_of(path: &Path) -> Result<Connection, OpenError> {
+    let from = connection::connect_readonly(path, Duration::from_secs(10))?;
+    let mut conn = Connection::open_in_memory()?;
+    Backup::new(&from, &mut conn)?.step(-1)?;
+    conn.execute_batch(SCHEMA)?;
+    for (table, column) in ADDED {
+        let name = column.split(' ').next().unwrap_or("");
+        let there: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?", [table, name], |r| r.get(0))?;
+        if there == 0 {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
+        }
+    }
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
+        conn.pragma_update(None, "foreign_keys", 0)?;
+        for d in line_names::DEFINITIONS.iter().filter(|d| d.official != d.old) {
+            for (table, column) in [("daily_header", "line"), ("daily_detail", "line"), ("packing_report", "line_name")] {
+                conn.execute(&format!("UPDATE OR IGNORE {table} SET {column}=? WHERE {column}=?"), [d.official, d.old])?;
+            }
+        }
+    }
+    Ok(conn)
 }
 
 fn text(row: &Row, name: &str) -> rusqlite::Result<String> {
@@ -66,6 +127,11 @@ impl Store {
         }
         let conn = connection::connect(path, |_| Ok(())).map_err(|e: OpenError| e.to_string())?;
         Ok(Self { conn })
+    }
+
+    /// ほかのラインの控えを、メモリに写して開く。古い版の控えも、いまの形に揃える
+    pub fn copy(path: &Path) -> Done<Self> {
+        copy_of(path).map(|conn| Self { conn }).map_err(|e| e.to_string())
     }
 
     /// 日報のある月(テストの直は除く)
@@ -131,14 +197,78 @@ impl Store {
     }
 
     /// 残してある集計を、日付 → 直 の順に。明細も付ける
-    pub fn reports_between(&self, start: Date, end: Date, line: &str) -> Done<Vec<(Date, ShiftSummary)>> {
-        let mut found: Vec<(Date, i64, ShiftSummary)> = self.all("SELECT * FROM packing_report WHERE line_name=?", [line], |r| Ok((r.get::<_, i64>("id")?, report(r)?)))?
-            .into_iter().filter_map(|(id, one)| Some((Date::parse(&one.report_date)?, id, one))).filter(|(date, ..)| (start..=end).contains(date)).collect();
-        found.sort_by(|a, b| (a.0, shift_key(&a.2.shift)).cmp(&(b.0, shift_key(&b.2.shift))));
-        found.into_iter().map(|(date, id, mut one)| {
-            one.lots = self.lots(id)?;
-            Ok((date, one))
+    pub fn kept_between(&self, start: Date, end: Date, line: &str) -> Done<Vec<Kept>> {
+        let mut found: Vec<(i64, Kept)> = self.all("SELECT * FROM packing_report WHERE line_name=? ORDER BY work_date", [line], |r| {
+            let sum = report(r)?;
+            let Some(date) = Date::parse(&sum.report_date) else { return Ok(None) };
+            Ok(Some((r.get::<_, i64>("id")?, Kept { date, sum, operating: number(r, "operating_time")?, operation: number(r, "operation_time")?, rate: number(r, "operating_rate")?, productivity: number(r, "productivity")? })))
+        })?.into_iter().flatten().filter(|(_, k)| (start..=end).contains(&k.date)).collect();
+        found.sort_by(|(_, a), (_, b)| (a.date, shift_key(&a.sum.shift)).cmp(&(b.date, shift_key(&b.sum.shift))));
+        found.into_iter().map(|(id, mut one)| {
+            one.sum.lots = self.lots(id)?;
+            Ok(one)
         }).collect()
+    }
+
+    pub fn reports_between(&self, start: Date, end: Date, line: &str) -> Done<Vec<(Date, ShiftSummary)>> {
+        Ok(self.kept_between(start, end, line)?.into_iter().map(|k| (k.date, k.sum)).collect())
+    }
+
+    /// まだ共有へ送っていないページの数。`line` が無ければ全部のライン
+    pub fn pending(&self, line: Option<&str>) -> Done<i64> {
+        self.conn.query_row("SELECT COUNT(*) FROM daily_header WHERE dirty=1 AND (?1 IS NULL OR line=?1)", [line], |r| r.get(0)).map_err(why)
+    }
+
+    /// 日報のある直(テストの直は除く)
+    pub fn saved_shifts(&self, start: Date, end: Date, line: &str) -> Done<Vec<(Date, Key)>> {
+        let rows = self.all("SELECT DISTINCT report_date, line, shift FROM daily_header WHERE test_mark=0 AND line=?", [line],
+                            |r| Ok((text(r, "report_date")?, text(r, "line")?, text(r, "shift")?)))?;
+        Ok(rows.into_iter().filter_map(|k| Some((Date::parse(&k.0)?, k))).filter(|(d, _)| (start..=end).contains(d)).collect())
+    }
+
+    /// 内訳番号99 を「その他停止」に分ける前に作った集計
+    pub fn stale_shifts(&self, line: &str) -> Done<BTreeSet<Key>> {
+        let rows = self.all("SELECT DISTINCT r.work_date, r.line_name, r.shift FROM packing_stop_detail s JOIN packing_report_detail d ON s.detail_id=d.id JOIN packing_report r ON d.report_id=r.id \
+                             WHERE r.line_name=? AND s.stop_kind='管理ロス停止' AND TRIM(s.stop_code) IN ('99', '９９')", [line],
+                            |r| Ok((text(r, "work_date")?, text(r, "line_name")?, text(r, "shift")?)))?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// その直のページ。テストの直なら `None`
+    pub fn shift_pages(&self, key: &Key) -> Done<Option<Vec<sheet::Page>>> {
+        let pages = self.pages("report_date=? AND line=? AND shift=?", [&key.0, &key.1, &key.2])?;
+        Ok((!pages.iter().any(|(_, test)| *test)).then(|| pages.into_iter().map(|(p, _)| p).collect()))
+    }
+
+    /// そのラインの、`end` までのページ(テストの直は除く)。日付 → 直 → ページ の順
+    pub fn pages_until(&self, end: Date, line: &str) -> Done<Vec<(Date, sheet::Page)>> {
+        let mut found: Vec<(Date, sheet::Page)> = self.pages("line=?", [line])?.into_iter()
+            .filter_map(|(p, test)| Some((Date::parse(&p.report_date).filter(|_| !test)?, p))).filter(|(d, _)| *d <= end).collect();
+        found.sort_by(|(a, p), (b, q)| (a, &p.shift, p.page).cmp(&(b, &q.shift, q.page)));
+        Ok(found)
+    }
+
+    fn pages<const N: usize>(&self, filter: &str, given: [&str; N]) -> Done<Vec<(sheet::Page, bool)>> {
+        let mut details: HashMap<(String, String, u32), Vec<Detail>> = HashMap::new();
+        let names: Vec<&str> = Detail::default().fields().iter().map(|(name, _)| *name).collect();
+        let rows = self.all(&format!("SELECT * FROM daily_detail WHERE {filter} ORDER BY row_no"), rusqlite::params_from_iter(given), |r| {
+            let mut one = Detail { row_no: number(r, "row_no")? as u32, ..Detail::default() };
+            for name in &names {
+                one.set(name, &text(r, name)?);
+            }
+            Ok(((text(r, "report_date")?, text(r, "shift")?, number(r, "page")? as u32), one))
+        })?;
+        for (key, one) in rows {
+            details.entry(key).or_default().push(one);
+        }
+        self.all(&format!("SELECT * FROM daily_header WHERE {filter} ORDER BY report_date, shift, page"), rusqlite::params_from_iter(given), |r| {
+            let mut page = sheet::Page {
+                report_date: text(r, "report_date")?, line: text(r, "line")?, shift: text(r, "shift")?, page: number(r, "page")? as u32,
+                worker: text(r, "worker")?, day_shift: text(r, "day_shift")?, reason: text(r, "reason")?, details: Vec::new(),
+            };
+            page.details = details.remove(&(page.report_date.clone(), page.shift.clone(), page.page)).unwrap_or_default();
+            Ok((page, number(r, "test_mark")? != 0.0))
+        })
     }
 
     fn lots(&self, report: i64) -> Done<Vec<Lot>> {

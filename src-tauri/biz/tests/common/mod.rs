@@ -196,3 +196,28 @@ pub fn pairs(v: &J) -> Vec<(&str, Value)> {
 pub fn said<T, E: std::fmt::Display>(r: Result<T, E>, show: impl Fn(T) -> J) -> J {
     r.map_or_else(|e| json!({"err": e.to_string()}), show)
 }
+
+/// 見本の表(`schema` の文と、表の名前 → [列, 行])で、手元DB を作る
+pub fn make_tables(path: &Path, schema: &J, tables: &J) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for sql in list(schema) {
+        conn.execute_batch(s(sql)).unwrap();
+    }
+    for (name, t) in tables.as_object().unwrap() {
+        let marks = vec!["?"; list(&t[0]).len()].join(",");
+        for row in list(&t[1]) {
+            conn.execute(&format!("INSERT INTO {name} VALUES ({marks})"), rusqlite::params_from_iter(list(row).iter().map(value))).unwrap();
+        }
+    }
+    conn
+}
+
+/// 答えの JSON の小数を、見本と同じ書き方(`{"f": …}`)に
+pub fn enc_all(v: &J) -> J {
+    match v {
+        J::Number(n) if n.is_f64() => f(n.as_f64().unwrap()),
+        J::Array(a) => a.iter().map(enc_all).collect(),
+        J::Object(o) => J::Object(o.iter().map(|(k, x)| (k.clone(), enc_all(x))).collect()),
+        other => other.clone(),
+    }
+}

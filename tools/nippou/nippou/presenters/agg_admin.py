@@ -102,6 +102,11 @@ class Table:
                 "count": len(self.rows), "row_marks": self.row_marks}
 
 
+def tables_of(view: dict[str, Any]) -> list[Table]:
+    """画面の中身(``as_dict``)から、CSV に書く表を戻す。"""
+    return [Table(**{k: v for k, v in t.items() if k != "count"}) for t in view["tables"]]
+
+
 def lot_table(rows: list[LotRow], note: str) -> Table:
     """ロット一覧(`Agg_OutPut` が並べていたもの)。"""
     return Table(

@@ -42,7 +42,7 @@ from nippou.logging_setup import get_logger, log_button_click
 from nippou.presenters import agg_admin, code99, push_log
 from nippou.presenters import settings as settings_view
 from nippou.reporting import csv_export
-from nippou.services import line_view
+from nippou.services import exe_view, line_view
 
 from .. import error_body, get_repo, shell
 
@@ -65,6 +65,15 @@ def _range(payload: dict):
     return (start, end), None
 
 
+def _view(line: str, own_line: str, start: date, end: date) -> dict:
+    """表の中身。ほかのラインの控えが無ければ ``line_view.NoBackup``。"""
+    got = exe_view.agg(get_repo(), line, own_line, start, end)
+    if got is not None:
+        return got
+    with line_view.repo_for(line, own_line, get_repo()) as repo:
+        return agg_admin.build(repo, line=line, start=start, end=end).as_dict()
+
+
 @bp.get("/agg")
 def index():
     ctx = work_context.get_context()
@@ -77,8 +86,7 @@ def index():
     # 最初に描く表も、選ぶ欄で選び直したときと同じ所から読む(`line_view.repo_for`。ラインを
     # 持たない Administrator の PC は控えから)。控えが無ければ手元(空の表)
     try:
-        with line_view.repo_for(ctx.line, ctx.line, get_repo()) as repo:
-            first = agg_admin.build(repo, line=ctx.line, start=start, end=end).as_dict()
+        first = _view(ctx.line, ctx.line, start, end)
     except line_view.NoBackup:
         first = agg_admin.build(get_repo(), line=ctx.line, start=start, end=end).as_dict()
     return render_template(
@@ -108,11 +116,10 @@ def tables():
     line = line_view.resolve(payload.get("line"), ctx.line)
     log_button_click("agg_tables", line=line, extra=f"{start}~{end}")
     try:
-        with line_view.repo_for(line, ctx.line, get_repo()) as repo:
-            view = agg_admin.build(repo, line=line, start=start, end=end)
+        view = _view(line, ctx.line, start, end)
     except line_view.NoBackup as exc:
         return jsonify(error_body("no_backup", str(exc))), 404
-    return jsonify(view.as_dict())
+    return jsonify(view)
 
 
 @bp.post("/api/agg/csv")
@@ -132,13 +139,12 @@ def export_csv():
     # 画面で選んでいるライン(Administrator だけ。ファイル名にもそのラインが入る)
     line = line_view.resolve(payload.get("line"), ctx.line)
     try:
-        with line_view.repo_for(line, ctx.line, get_repo()) as repo:
-            view = agg_admin.build(repo, line=line, start=start, end=end)
+        view = _view(line, ctx.line, start, end)
     except line_view.NoBackup as exc:
         return jsonify(error_body("no_backup", str(exc))), 404
     written: list[str] = []
     try:
-        for table in view.tables:
+        for table in agg_admin.tables_of(view):
             out = csv_export.agg_output_path(
                 SETTINGS.report_output_dir, table.key,
                 start.isoformat(), end.isoformat(), line)
@@ -233,6 +239,9 @@ def _code99_view(payload: dict):
     lines = list(pick.lines) if pick.shown else [ctx.line]
     if line not in lines:
         lines.append(line)
+    got = exe_view.code99(get_repo(), lines, line, ctx.line, start, end, today)
+    if got is not None:
+        return got, None
     read: list[code99.LineData] = []
     unread: list[str] = []
     for ln in lines:
@@ -242,7 +251,7 @@ def _code99_view(payload: dict):
         except line_view.NoBackup as exc:
             unread.append(str(exc))
     return code99.build(read, line=line, start=start, end=end, today=today,
-                        unread=unread), None
+                        unread=unread).as_dict(), None
 
 
 @bp.post("/api/agg/code99")
@@ -255,8 +264,8 @@ def code99_view():
     view, err = _code99_view(payload)
     if err:
         return err
-    log_button_click("agg_code99", line=view.line, extra=f"{view.start}~{view.end}")
-    return jsonify(view.as_dict())
+    log_button_click("agg_code99", line=view["line"], extra=f"{view['start']}~{view['end']}")
+    return jsonify(view)
 
 
 @bp.post("/api/agg/code99/csv")
@@ -271,15 +280,15 @@ def code99_csv():
         return err
     written: list[str] = []
     try:
-        for table in view.tables:
+        for table in agg_admin.tables_of(view):
             out = csv_export.agg_output_path(SETTINGS.report_output_dir, table.key,
-                                             view.start, view.end, view.line)
+                                             view["start"], view["end"], view["line"])
             count = csv_export.write_table(table, out)
             written.append(f"{table.title} {count}行\n{out}")
     except Exception as exc:                      # noqa: BLE001 - 画面に出して継続
         log.exception("内訳番号99 の時間のCSVを書けませんでした")
         return jsonify(error_body("write_failed", f"出力に失敗しました: {exc}")), 500
-    log_button_click("agg_code99_csv", line=view.line, extra=f"{view.start}~{view.end}")
+    log_button_click("agg_code99_csv", line=view["line"], extra=f"{view['start']}~{view['end']}")
     return jsonify({"files": written, "message": "\n".join(written)})
 
 

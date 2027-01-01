@@ -784,18 +784,20 @@ REVIEW_FIGURE_KEYS = ("today_weight", "today_count", "today_rate", "today_stop",
 REVIEW_STOP_KEYS = ("stop_kinds", "stop_items", "shift_stop")
 
 
-def review_parts(board: Dashboard) -> dict[str, list[dict[str, Any]]]:
+def review_parts(board: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """直の実績に出すぶんを、集計・グラフの1画面から抜き出す。
 
         実数に切り替えで「集計・グラフ」で確認できる 本日の合計重量/本日の合計枚数/
         本日の稼働率/本日の停止時間/本日の稼働時間/本日の生産性/累積枚数 を
         「集計・グラフ」と同じように表示させてください
 
-    **数え直しません。** 集計・グラフと同じ `build` を通したタイルをそのまま渡す
+    **数え直しません。** 集計・グラフの画面の中身(`as_dict`)のタイルをそのまま渡す
     ので、2つの画面の数字が食い違うことはありません(式を2か所に持たない)。
     """
+    tiles = {t["key"]: t for t in board["tiles"]}
+
     def pick(keys):
-        return [t.as_dict() for key in keys if (t := board.tile(key)) is not None]
+        return [tiles[key] for key in keys if key in tiles]
 
     return {"figures": pick(REVIEW_FIGURE_KEYS), "stops": pick(REVIEW_STOP_KEYS)}
 

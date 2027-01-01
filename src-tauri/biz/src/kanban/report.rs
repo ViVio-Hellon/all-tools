@@ -6,8 +6,7 @@ use chrono::NaiveDateTime;
 
 use super::lines::display_name;
 use super::models::KanbanItem;
-use super::stats::sum;
-use crate::pynum::{repr, strip};
+use crate::pynum::{repr, strip, sum};
 use crate::pystr::html_escape;
 
 const PAGE: &str = include_str!("../texts/kanban_report.html.txt");
