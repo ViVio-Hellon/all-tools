@@ -1953,11 +1953,14 @@ def access(rng, many):
 
 @contextlib.contextmanager
 def heard():
-    """`nippou` の記録に出た文(部品の名前・水準・文)。"""
+    """`nippou` の記録に出た文(部品の名前・水準・文)。
+
+    前の場面のアプリが付けた聞き手には渡さない(裏で、いまの場面のフォルダにログを書いてしまう)。
+    """
     got, h = [], logging.Handler()
     h.emit = lambda r: got.append([r.name, r.levelname, r.getMessage()])
     log, off = logging.getLogger("nippou"), logging.root.manager.disable
-    level = log.level
+    level, log.propagate = log.level, False
     log.addHandler(h)
     log.setLevel(logging.DEBUG)
     logging.disable(logging.NOTSET)
@@ -1966,6 +1969,7 @@ def heard():
     finally:
         log.removeHandler(h)
         log.setLevel(level)
+        log.propagate = True
         logging.disable(off)
 
 
