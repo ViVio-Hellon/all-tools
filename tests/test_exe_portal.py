@@ -77,8 +77,9 @@ class PortalTests(_exe.ExeCase):
 
     def plain(self, text: str) -> str:
         for real, name in ((self.place, "<この PC>"), (self.dir, "<場所>"), (self.kept, "<一式>")):
-            for shown in (json.dumps(str(real), ensure_ascii=False)[1:-1], str(real)):
-                text = text.replace(shown, name)
+            for form in {str(real.resolve()), str(real)}:           # Windows の一時フォルダは、短い名前(RUNNER~1)と長い名前の両方で書かれる
+                for shown in (json.dumps(form, ensure_ascii=False)[1:-1], form):
+                    text = text.replace(shown, name)
         text = text.replace(self.token, "<合言葉>")
         text = re.sub(r"\d{4}([-/])\d\d\1\d\d[ T]\d\d:\d\d(:\d\d)?", "<日時>", text)
         text = re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:<口>", text)
@@ -199,9 +200,17 @@ class PortalTests(_exe.ExeCase):
 
     # ---------------------------------------------------------------- 共有DB
     def second(self) -> tuple:
-        """2台目の PC(別の手元の領域)を開く。"""
+        """2台目の PC(別の手元の領域)を開く。
+
+        Windows の二重起動よけの錠は PC に1つなので、1台の中で2台のつもりをするには、2台目の一式の app_id を変える(試しの一式と同じ)。
+        """
         keep = (self.place, self.conf, self.env, self.url, self.token, self.run_)
-        self.open("二台目", False, ALLTOOLS_PC_NAME="PC-2")
+        self.root2 = self.dir / "二台目の一式"
+        shutil.copytree(self.kept, self.root2)
+        for path in (self.root2 / "config/app.json", *self.root2.glob("tools/*/config/app.json")):
+            conf = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps({**conf, "app_id": conf["app_id"] + ".pc2"}, ensure_ascii=False), encoding="utf-8")
+        self.open("二台目", False, ALLTOOLS_PC_NAME="PC-2", ALLTOOLS_ROOT=str(self.root2))
         other = (self.url, self.token, self.run_)
         self.place, self.conf, self.env, self.url, self.token, self.run_ = keep
         return other
@@ -235,7 +244,7 @@ class PortalTests(_exe.ExeCase):
             self.assertEqual((status, json.loads(data)["error"]["code"]), (409, "stale_row"))
             self.assertEqual([r[6] for r in self.rights() if r[0] == row["key"]], ["先"])
         finally:
-            self.env = {**env, "ALLTOOLS_LOCAL_DIR": str(self.dir / "二台目" / "AllTools")}
+            self.env = {**env, "ALLTOOLS_ROOT": str(self.root2), "ALLTOOLS_LOCAL_DIR": str(self.dir / "二台目" / "AllTools")}
             self._end(other)
             self.env = env
             self._end(self.run_)

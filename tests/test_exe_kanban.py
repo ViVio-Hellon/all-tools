@@ -656,8 +656,9 @@ class KanbanTests(_exe.ExeCase):
             self.assertEqual(w, g)
         mine = {line for line in told if "動かし方" in line}
         theirs = {line for line in said if re.search(r"Python|Flask|組み立て|錠|アプリ生成|create_app|版を|ポート", line)}
-        # 開ききる前の画面が出るかは、速さしだい
-        theirs |= {line for line in said if "画面 GET / → 200" in line}
+        # 開ききる前の画面が出るかは、どちらも速さしだい
+        early = {line for line in (*said, *told) if "画面 GET / → 200" in line}
+        theirs, mine = theirs | early, mine | early
         self.assertEqual([x for x in said if x not in told and x not in theirs], [x for x in told if x not in said and x not in mine])
 
     def test_Pythonを起こさない(self) -> None:
