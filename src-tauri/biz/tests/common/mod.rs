@@ -17,9 +17,20 @@ pub fn repo() -> PathBuf {
 
 /// 見本。`ALLTOOLS_GOLDEN_DIR` があればそちら(乱数をたくさん足したもの)
 pub fn golden(name: &str) -> J {
-    let dir = std::env::var_os("ALLTOOLS_GOLDEN_DIR").map_or(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden"), PathBuf::from);
-    let path = dir.join(name);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    match std::env::var_os("ALLTOOLS_GOLDEN_DIR") {
+        Some(dir) => golden_at(&PathBuf::from(dir).join(name)),
+        None => golden_kept(name),
+    }
+}
+
+/// リポジトリに置いてある見本。何番目の手かを決め打ちする試験は、いつもこちらを使う(乱数を足した見本では番号がずれる)
+#[allow(dead_code)]
+pub fn golden_kept(name: &str) -> J {
+    golden_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name))
+}
+
+fn golden_at(path: &Path) -> J {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
 }
 

@@ -68,6 +68,8 @@ class CalendarTests(_exe.ExeCase):
         self.url = json.loads(opened)["url"].rstrip("/")
         self.token = self.waited(self.token_of, "カレンダーの画面が出ない")
         self.waited(self.imported, "取り込みが終わらない")
+        # 行が入ってから「受け取った時刻」を覚えるまでに、わずかな間がある。そこで操作を始めると「同期済み」の言い方が変わる
+        self.waited(lambda: (lambda s: not s["busy"] and s["last_received_at"])(json.loads(self.ask("GET", "/api/sync")[5])), "始めの同期が終わらない")
         self.waited(lambda: json.loads(_exe.http(self.url + "/api/health")[2])["ready"], "準備が終わらない")
         self.assertEqual("動かし方: 日報複合ツールの exe の中(Rust)" in self.log(), not python)
 

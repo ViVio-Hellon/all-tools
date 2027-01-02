@@ -85,7 +85,8 @@ fn 設定の取り込みの道が全件同じ() {
 #[test]
 fn 共有へ写す仕事が_切れても_重なっても_同じ中身になる() {
     let seen = Mutex::new(Vec::new());
-    run_with("日8_画面_取り込み.json", Some(1), &|i, ask, me, root| {
+    let name = "日8_画面_取り込み.json";
+    run_with(name, golden_kept(name), Some(1), &|i, ask, me, root| {
         let Some((_, cut)) = [(39, "機側"), (59, "中板")].into_iter().find(|c| c.0 == i) else { return };
         let shared = root.join("共有/日報データ.sqlite3");
         let (first, backups) = (std::fs::read(&shared).unwrap(), root.join("共有/backup"));
@@ -362,7 +363,7 @@ fn went_on(l: &J) -> bool {
 type Before<'a> = &'a dyn Fn(usize, &Ask, &Nippou, &Path);
 
 fn run(name: &str) {
-    run_with(name, None, &|_, _, _, _| {});
+    run_with(name, golden(name), None, &|_, _, _, _| {});
 }
 
 fn setup(root: &Path) -> Setup {
@@ -372,11 +373,11 @@ fn setup(root: &Path) -> Setup {
     }
 }
 
-fn run_with(name: &str, only: Option<usize>, first: Before) {
+fn run_with(name: &str, g: J, only: Option<usize>, first: Before) {
     // 環境変数と、プログラムに1つの覚え(VC計算マスタの中身など)を使うので、1本ずつ
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let (g, mut d) = (golden(name), Diff::default());
+    let mut d = Diff::default();
     for (n, scene) in list(&g["場面"]).iter().enumerate().filter(|(n, _)| only.is_none_or(|o| o == *n)) {
         let temp = Temp::new("biz_screens");
         let root = &temp.0;
