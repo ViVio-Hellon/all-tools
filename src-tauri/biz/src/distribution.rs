@@ -481,8 +481,49 @@ fn readme(meta: &J, settings: &Values, sounds: &[String]) -> String {
         消してよいか\n  読み込んだあとの端末は、このフォルダが無くても同じ設定で動きます。\n  あとから配る端末のために、配るもとのフォルダには残してください。\n"
 }
 
+/// 残したものの、画面に足す文と記録に足す文。無ければ空
+pub fn carried_text(carried: &[String]) -> (String, String) {
+    if carried.is_empty() {
+        return Default::default();
+    }
+    let all = carried.join("・");
+    (format!("前に入れていた{all}はそのまま残しました。"), format!("(そのまま残したもの: {all})"))
+}
+
+/// 書き出した結果
+pub struct Written {
+    pub message: String,
+    pub applied: Vec<String>,
+    /// 前に入れていたので、そのまま残したもの
+    pub carried: Vec<String>,
+}
+
 /// 選んだ項目の、この端末の値を、配布設定として書き出す。画面に出す文を返す
 pub fn export(at: &Places, me: &Terminal, items: &[String], files: &[String]) -> Result<String, Refused> {
+    write(at, me, items, files, false).map(|w| w.message)
+}
+
+/// 大設定の「まとめて書き出す」。はじめから選んである項目を書き、前に入れていたラインと音は残す
+pub fn export_usual(at: &Places, me: &Terminal) -> Result<Written, Refused> {
+    write(at, me, &ITEMS.iter().filter(|i| i.2).map(|i| i.0.to_string()).collect::<Vec<_>>(), &[], true)
+}
+
+/// いまの配布設定の中身(設定, 音)。中身が壊れているのは「無い」、あるのに開けないのは断り
+fn previous(at: &Places) -> Result<(Values, Vec<PathBuf>), String> {
+    let (base, missing) = (at.folder(), |e: &io::Error| e.kind() == io::ErrorKind::NotFound);
+    let file = base.join(SETTINGS_NAME);
+    if let Some(e) = std::fs::read(&file).err().filter(|e| !missing(e)) {
+        return Err(crate::pyos::open_text(&e, &file));
+    }
+    let settings = read_json(&file).ok().flatten().filter(|d| is_format(d.get("format"))).map_or_else(Values::new, |d| clean(d.get("settings")));
+    let sounds = base.join(SOUNDS_DIRNAME);
+    if let Some(e) = std::fs::read_dir(&sounds).err().filter(|e| !missing(e)) {
+        return Err(crate::pyos::error_text(&e, &sounds));
+    }
+    Ok((settings, sound_files(&base)))
+}
+
+fn write(at: &Places, me: &Terminal, items: &[String], files: &[String], keep: bool) -> Result<Written, Refused> {
     let item = |key: &str| ITEMS.iter().find(|i| i.0 == key);
     let unknown: Vec<&str> = items.iter().chain(files).map(String::as_str).filter(|k| item(k).is_none() && *k != ITEM_SOUNDS).collect();
     if !unknown.is_empty() {
@@ -497,13 +538,23 @@ pub fn export(at: &Places, me: &Terminal, items: &[String], files: &[String]) ->
         (UNREADABLE, format!("この端末の設定ファイルを読めなかったので、{what}。少し待ってからもう一度押してください({e})。"))
     })?;
     let with_sounds = files.iter().any(|f| f == ITEM_SOUNDS);
+    let (before, kept_sounds) = if keep { previous(at) } else { Ok(Default::default()) }.map_err(|e| {
+        log::warn(NAME, &format!("配布設定を書き出しません(いまの配布設定を開けない): {e}"));
+        (FAILED, format!("いまの配布設定を開けなかったので、書き出しませんでした(書き出すと、前に入れていたラインや音声ファイルが消えます): {e}"))
+    })?;
+    let any_sounds = with_sounds || !kept_sounds.is_empty();
     let mut chosen: Vec<_> = items.iter().filter_map(|k| item(k)).collect();
-    if with_sounds && !chosen.iter().any(|i| i.0 == ITEM_SOUND_NAMES) {
+    if any_sounds && !chosen.iter().any(|i| i.0 == ITEM_SOUND_NAMES) {
         chosen.extend(item(ITEM_SOUND_NAMES));
     }
     let (mut settings, mut defaults) = (Values::new(), Vec::new());
     for (key, label, _, keys) in &chosen {
-        if with_sounds && *key == KEY_SOUND_DIR {
+        if any_sounds && *key == KEY_SOUND_DIR {
+            continue;
+        }
+        if !kept_sounds.is_empty() && *key == ITEM_SOUND_NAMES && keys.iter().any(|k| before.contains_key(*k)) {
+            // 残した音と、名前をそろえる
+            settings.extend(keys.iter().filter_map(|k| Some((k.to_string(), before.get(*k)?.clone()))));
             continue;
         }
         let found: Vec<_> = keys.iter().filter_map(|k| Some((k.to_string(), terminal_value(k, &current)?.clone()))).filter(|(_, v)| is_set(Some(v))).collect();
@@ -512,7 +563,19 @@ pub fn export(at: &Places, me: &Terminal, items: &[String], files: &[String]) ->
         }
         settings.extend(found);
     }
-    let (sounds, missing) = if with_sounds { (&me.sounds.0[..], &me.sounds.1[..]) } else { Default::default() };
+    let mut carried = Vec::new();
+    if !kept_sounds.is_empty() {
+        carried.push(format!("音声ファイル {} 個", kept_sounds.len()));
+    }
+    if let Some(line) = item(ITEM_LINE).filter(|line| !chosen.iter().any(|c| c.0 == line.0)) {
+        let found: Vec<(String, J)> = line.3.iter().filter_map(|k| Some((k.to_string(), before.get(*k)?.clone()))).collect();
+        if !found.is_empty() {
+            chosen.push(line);
+            carried.push(format!("ライン({})", found.iter().map(|(_, v)| py_str(v)).collect::<Vec<_>>().join(" ")));
+            settings.extend(found);
+        }
+    }
+    let (sounds, missing) = if with_sounds { (&me.sounds.0[..], &me.sounds.1[..]) } else { (&kept_sounds[..], &[][..]) };
     if with_sounds && sounds.is_empty() {
         return Err((BAD_INPUT, format!("この端末の音声ファイルが見つからないので、音を入れられません({})。", me.sound_dir.display())));
     }
@@ -536,15 +599,16 @@ pub fn export(at: &Places, me: &Terminal, items: &[String], files: &[String]) ->
     let place = Some(integrated_where(&target)).filter(|t| !t.is_empty()).unwrap_or_else(|| {
         format!("起動用の Start.vbs と同じフォルダの「{}」に入っています({})。配るときは scripts\\make_dist.bat で配布用フォルダを作ってください(このフォルダも入ります)。", file_name(&target), target.display())
     });
-    let mut message = format!("配布設定を書き出しました({}項目)。{place}", told.len());
+    let (left, noted) = carried_text(&carried);
+    let mut message = format!("配布設定を書き出しました({}項目)。{left}{place}", told.len());
     if !defaults.is_empty() {
         message += &format!(" 既定のままなので入れていないもの(配った先も既定で動きます): {}。", defaults.join("・"));
     }
     if !missing.is_empty() {
         message += &format!(" この端末に無かった音: {}(配った先では文言だけ出ます)。", missing.join("・"));
     }
-    log::info(NAME, &format!("配布設定を書き出しました: {}", told.join(", ")));
-    Ok(message)
+    log::info(NAME, &format!("配布設定を書き出しました: {}{noted}", told.join(", ")));
+    Ok(Written { message, applied: told, carried })
 }
 
 /// 別の名前で作り切ってから、前のものと入れ替える

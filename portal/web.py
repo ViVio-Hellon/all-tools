@@ -558,7 +558,7 @@ def create_app(*, token: Optional[str] = None, bridge: bool = False, view: str =
         from . import user_settings
 
         body = request.get_json(silent=True) or {}
-        tool = next((t for t in catalog.tools if t.id == body.get("tool") and t.id in user_settings.RUST_TOOLS), None)
+        tool = next((t for t in (*catalog.tools, catalog.portal) if t.id == body.get("tool") and t.id in user_settings.RUST_TOOLS), None)
         if tool is None or not isinstance(body.get("python"), bool):
             return _error("bad_value", "ツールと、どちらの処理で動かすかを選んでください", 400)
         chosen = [t for t in user_settings.python_tools() if t != tool.id] + ([tool.id] if body["python"] else [])
@@ -1130,7 +1130,7 @@ def _settings_view(catalog) -> dict:
         "first_contact_range": list(user_settings.FIRST_CONTACT_MIN_RANGE),
         "engines": [{"id": t.id, "title": t.title, "what": user_settings.RUST_TOOLS[t.id],
                      "python": t.id in user_settings.python_tools()}
-                    for t in catalog.tools if t.id in user_settings.RUST_TOOLS],
+                    for t in (*catalog.tools, catalog.portal) if t.id in user_settings.RUST_TOOLS],
         "decision": decision.to_dict(catalog),
         "admin": admin_password.session.peek(),
         # この端末の設定ファイルを読めない理由(読めないあいだは書かない。空なら読めている)

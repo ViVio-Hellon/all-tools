@@ -9,6 +9,7 @@ use alltools_biz::inspection::desk::Inspection;
 use alltools_biz::kanban::front::Kanban;
 use alltools_biz::native::{Inside, Setup};
 use alltools_biz::nippou::front::Nippou;
+use alltools_biz::portal::Portal;
 use alltools_biz::home;
 
 use crate::bridge::{Bridge, Maker};
@@ -48,13 +49,15 @@ fn claim(app_id: &str, local: &Path) -> Result<Box<dyn Any + Send + Sync>, bool>
     }
 }
 
-/// 切り替えたツールなら、exe の中で動かす作り方を渡す
-pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo: bool) {
-    let make: fn(Setup) -> Arc<dyn Inside> = match tool.id.as_str() {
-        "calendar" => |s| Calendar::new(s),
-        "kanban" => |s| Kanban::new(s),
-        "inspection" => |s| Inspection::new(s),
-        "nippou" => |s| Nippou::new(s),
+/// 切り替えたツールなら、exe の中で動かす作り方を渡す。`urls` は、ブラウザ版の各ツールの住所(入口が使う。窓では空)
+pub fn install(bridge: &Arc<Bridge>, root: &Path, tool: &Tool, view: &str, demo: bool, urls: &str) {
+    let urls = urls.to_string();
+    let make: Box<dyn Fn(Setup) -> Arc<dyn Inside> + Send + Sync> = match tool.id.as_str() {
+        "calendar" => Box::new(|s| Calendar::new(s)),
+        "kanban" => Box::new(|s| Kanban::new(s)),
+        "inspection" => Box::new(|s| Inspection::new(s)),
+        "nippou" => Box::new(|s| Nippou::new(s)),
+        "portal" => Box::new(move |s| Portal::new(s, urls.clone())),
         _ => return,
     };
     let (root, id, dir, view) = (root.to_path_buf(), tool.id.clone(), tool.dir.components().collect::<PathBuf>(), view.to_string());

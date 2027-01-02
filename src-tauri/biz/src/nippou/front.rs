@@ -137,16 +137,29 @@ impl Nippou {
         (self.doors.stamp.clone(), self.app.version_label(), self.app.version())
     }
 
-    fn made(setup: Setup, awake: Arc<Awake>, began: Instant, now: Box<dyn Fn() -> Now + Send + Sync>) -> Arc<Self> {
-        super::vc::restart();
+    fn gather(setup: &Setup) -> (AppConf, PathBuf, Conf) {
         let config = kit::from_env("NIPPOU_APP_CONFIG", setup.dir.join("config").join("app.json"));
         let app = AppConf::load(&config, &json!({
             "app_id": "nlm.nippou-tool", "display_name": TITLE, "version": "0.0.0", "monitor_level": 1, "local_dir_name": "NippouTool",
             "server": {"host": "127.0.0.1", "port": 8733, "port_retry": 3}, "monitoring": {"health_poll_seconds": 15, "job_poll_ms": 300}}));
         let local = home::local_root("NIPPOU_LOCAL_DIR", &app.text("local_dir_name"));
         let own_home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
-        let env = env(&setup);
-        let conf = Arc::new(Conf::new(&setup.dir, &local, &PathBuf::from(own_home), env.clone()));
+        let conf = Conf::new(&setup.dir, &local, &PathBuf::from(own_home), env(setup));
+        (app, local, conf)
+    }
+
+    /// 大設定の「まとめて書き出す」
+    pub fn export_usual(setup: &Setup) -> Result<crate::distribution::Written, crate::distribution::Refused> {
+        let (app, _, conf) = Self::gather(setup);
+        let (now, version) = (chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(), app.version());
+        let me = crate::distribution::Terminal { settings: &conf.user, sounds: Default::default(), sound_dir: PathBuf::new(), pc: &pyos::host_name(), version: &version, now: &now };
+        crate::distribution::export_usual(&conf.dist, &me)
+    }
+
+    fn made(setup: Setup, awake: Arc<Awake>, began: Instant, now: Box<dyn Fn() -> Now + Send + Sync>) -> Arc<Self> {
+        super::vc::restart();
+        let (app, local, conf) = Self::gather(&setup);
+        let (env, conf) = (env(&setup), Arc::new(conf));
         let remote = remote_stop::Desk::new(remote_stop::Setup {
             app: "日報".into(), app_id: "nippou".into(), version: app.version(), local_root: Some(local.clone()), bundle: Some(setup.bundle.clone()), hosted: true,
             default_shared: setup.default_shared.clone(), root: None, log: LAUNCH, env, pid: std::process::id(),

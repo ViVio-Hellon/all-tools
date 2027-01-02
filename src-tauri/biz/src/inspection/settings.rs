@@ -88,7 +88,7 @@ impl Settings {
             }
             match std::fs::read_to_string(&self.path) {
                 Ok(text) => {
-                    return match serde_json::from_str(&text) {
+                    return match crate::pyjson_read::loads(&text) {
                         Ok(J::Object(o)) => Ok(o),
                         Ok(_) => Err(at("中身の形が違います".into())),
                         Err(e) => Err(at(format!("中身が壊れています: {e}"))),

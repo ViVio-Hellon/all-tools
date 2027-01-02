@@ -136,10 +136,10 @@ pub fn load(path: &Path) -> Conf {
             return conf;
         }
         Err(e) => Err(crate::pyos::open_text(&e, path)),
-        Ok(t) => match serde_json::from_str::<J>(t.trim_start_matches('\u{feff}')) {
+        Ok(t) => match crate::pyjson_read::loads(crate::pyjson_read::without_bom(&t)) {
             Ok(J::Object(o)) => Ok(o),
             Ok(_) => Err("トップレベルがオブジェクトではありません".into()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e),
         },
     };
     let raw = match raw {

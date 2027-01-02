@@ -64,7 +64,7 @@ fn read_json(path: &Path, what: &str) -> Result<Option<J>, String> {
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound && confirmed_absent(path) => Ok(None),
         Err(e) => fail("を読めませんでした", crate::pyos::open_text(&e, path)),
-        Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).map(Some).or_else(|e| fail("の中身が読めない形でした", e.to_string())),
+        Ok(text) => crate::pyjson_read::loads(crate::pyjson_read::without_bom(&text)).map(Some).or_else(|why| fail("の中身が読めない形でした", why)),
     }
 }
 
@@ -141,10 +141,27 @@ fn failed<T>(why: String) -> Result<T, admin::No> {
     Err(("failed", why))
 }
 
+/// 書き出した結果
+pub struct Written {
+    pub message: String,
+    pub applied: Vec<&'static str>,
+    /// 前に入れていたので、値のまま残したもの
+    pub carried: Vec<String>,
+}
+
 /// この端末のいまの設定を書き出す
 pub fn export(local: &Local, password: &str, items: &[String]) -> Done {
-    let facts = &local.boot.facts;
     need(local, password, "書き出す")?;
+    write(local, items, false).map(|w| w.message)
+}
+
+/// 大設定の「まとめて書き出す」(パスワードは大設定が確かめた)。はじめから選んである項目を書き、前に入れていたラインは残す
+pub fn export_usual(local: &Local) -> Result<Written, admin::No> {
+    write(local, &ITEMS.iter().filter(|i| i.2).map(|i| i.0.to_string()).collect::<Vec<_>>(), true)
+}
+
+fn write(local: &Local, items: &[String], keep: bool) -> Result<Written, admin::No> {
+    let facts = &local.boot.facts;
     let unknown: Vec<&str> = items.iter().filter(|k| label(k).is_none()).map(String::as_str).collect();
     if !unknown.is_empty() {
         return Err(("bad_input", format!("知らない項目です: {}", unknown.join(", "))));
@@ -159,8 +176,17 @@ pub fn export(local: &Local, password: &str, items: &[String]) -> Done {
             return failed(NO_SETTINGS.into());
         }
     };
-    let settings: Values = items.iter().filter(|k| present(current.get(*k))).map(|k| (k.clone(), current[k].clone())).collect();
+    let mut settings: Values = items.iter().filter(|k| present(current.get(*k))).map(|k| (k.clone(), current[k].clone())).collect();
     let defaults = labels(items.iter().filter(|k| !present(current.get(*k)))).join("・");
+    let mut carried = Vec::new();
+    if keep && !items.iter().any(|i| i == LINE) {
+        let path = facts.dist.join(SETTINGS);
+        let before = read_json(&path, "配布設定").or_else(failed)?.and_then(|d| bundle(&d, &path, false));
+        if let Some(line) = before.as_ref().and_then(|b| b.settings.get(LINE)) {
+            settings.insert(LINE.into(), line.clone());
+            carried.push(format!("ライン({})", show(LINE, line)));
+        }
+    }
     if settings.is_empty() {
         return Err(("nothing", format!("書き出せる設定がありません({defaults} はこの端末で変えていないため既定のままです)。")));
     }
@@ -189,9 +215,10 @@ pub fn export(local: &Local, password: &str, items: &[String]) -> Done {
     }
     local.save(Values::from_iter([(APPLIED.to_string(), json!({"at": now_string()}))])).map_err(|e| ("", e.into()))?;
     let names = labels(settings.keys());
+    let (told, noted) = crate::distribution::carried_text(&carried);
     let place = Some(facts.dist_where.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!(
         "ツールの直下の「{folder}」フォルダに入っています({})。配るときは tools\\make_dist.bat で配布用フォルダを作ってください(このフォルダも入ります)。", dir.display()));
-    let mut message = format!("配布設定を書き出しました({}項目)。{place}", names.len());
+    let mut message = format!("配布設定を書き出しました({}項目)。{told}{place}", names.len());
     if !defaults.is_empty() {
         message += &format!(" 既定のままなので入れていないもの(配った先も既定で動きます): {defaults}。");
     }
@@ -204,8 +231,8 @@ pub fn export(local: &Local, password: &str, items: &[String]) -> Done {
         message += &format!(" 注意: {} がドライブ文字(Z:\\ など)で書かれています。ドライブ文字は PC ごとに割り当てが違うことがあるので、\
                              配った先で見つからないときは \\\\サーバ名\\共有 の形で決め直してから書き出してください。", drives.join("・"));
     }
-    log::info(NAME, &format!("配布設定を書き出しました: {}", names.join(", ")));
-    Ok(message)
+    log::info(NAME, &format!("配布設定を書き出しました: {}{noted}", names.join(", ")));
+    Ok(Written { message, applied: names, carried })
 }
 
 fn readme(local: &Local, created: &str, settings: &Values) -> String {

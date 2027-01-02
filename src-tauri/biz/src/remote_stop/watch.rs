@@ -432,6 +432,11 @@ impl Watcher {
         (n.state, n.detail.clone())
     }
 
+    /// いま受けているお願いの番号(無ければ空)
+    pub fn request_id(&self) -> String {
+        self.now.lock().unwrap().request.as_ref().map_or_else(String::new, |r| crate::pyjson::text_or_empty(&r["id"]))
+    }
+
     /// 画面の帯に出すもの
     pub fn screen_state(&self) -> Option<J> {
         let n = self.now.lock().unwrap();

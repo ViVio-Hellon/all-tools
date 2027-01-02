@@ -129,6 +129,11 @@ pub fn not_allowed() -> Answer {
     standard(405, "Method Not Allowed", "The method is not allowed for the requested URL.")
 }
 
+/// 思わぬ失敗(理由は記録へ)
+pub fn broken() -> Answer {
+    standard(500, "Internal Server Error", "The server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.")
+}
+
 pub fn too_large(limit_mb: usize) -> Answer {
     let v = json!({"error": {"code": "too_large", "message": format!("送ったものが大きすぎます(上限 {limit_mb}MB)。小さくしてから送ってください")}});
     Answer::new(413, "application/json; charset=utf-8", dumps(&v))

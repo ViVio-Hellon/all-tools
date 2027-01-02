@@ -99,12 +99,24 @@ fn first(all: impl IntoIterator<Item = String>) -> String {
 }
 
 impl Kanban {
-    pub fn new(setup: Setup) -> Arc<Self> {
-        let config = kit::from_env("KANBAN_APP_CONFIG", setup.dir.join("config").join("app.json"));
-        let conf = AppConf::load(&config, &json!({
+    fn app_conf(config: &Path) -> AppConf {
+        AppConf::load(config, &json!({
             "app_id": "nlm.kanban-system", "display_name": TITLE, "version": "0.0.0", "monitor_level": 2, "local_dir_name": "KanbanSystem",
             "server": {"host": "127.0.0.1", "port_retry": 3, "roles": {SITE: {"port": 8741}, WAREHOUSE: {"port": 8751}, VIEW: {"port": 8761}}},
-            "monitoring": {"health_poll_seconds": 15, "job_poll_ms": 300}}));
+            "monitoring": {"health_poll_seconds": 15, "job_poll_ms": 300}}))
+    }
+
+    /// 大設定の「まとめて書き出す」
+    pub fn export_usual(setup: &Setup) -> super::site::Outcome {
+        let config = kit::from_env("KANBAN_APP_CONFIG", setup.dir.join("config").join("app.json"));
+        let conf = Self::app_conf(&config);
+        let local = home::local_root("KANBAN_LOCAL_DIR", &conf.text("local_dir_name"));
+        super::site::export_usual(&Facts::new(&Self::gather(setup, &conf, &local, &config)), chrono::Local::now().naive_local())
+    }
+
+    pub fn new(setup: Setup) -> Arc<Self> {
+        let config = kit::from_env("KANBAN_APP_CONFIG", setup.dir.join("config").join("app.json"));
+        let conf = Self::app_conf(&config);
         let local = home::local_root("KANBAN_LOCAL_DIR", &conf.text("local_dir_name"));
         let facts_json = Self::gather(&setup, &conf, &local, &config);
         let facts = Facts::new(&facts_json);

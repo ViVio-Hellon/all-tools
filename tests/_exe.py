@@ -35,11 +35,11 @@ def find() -> str:
     return str(max(found, key=lambda p: p.stat().st_mtime)) if found else ""
 
 
-def http(url: str, *, method: str = "GET", headers: Optional[dict] = None, body: Optional[bytes] = None) -> tuple:
+def http(url: str, *, method: str = "GET", headers: Optional[dict] = None, body: Optional[bytes] = None, timeout: float = 30) -> tuple:
     """(状態, ヘッダー(名前は小文字), 本文)。4xx・5xx でも例外にしない。"""
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
-        with _OPENER.open(request, timeout=30) as reply:
+        with _OPENER.open(request, timeout=timeout) as reply:
             return reply.status, {k.lower(): v for k, v in reply.headers.items()}, reply.read()
     except urllib.error.HTTPError as exc:
         return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()

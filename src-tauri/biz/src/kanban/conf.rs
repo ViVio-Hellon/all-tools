@@ -90,7 +90,7 @@ fn label(key: &str) -> &str {
 
 /// JSON の文字。頭の目印(BOM)は読み飛ばす
 pub fn parse(text: &str) -> Result<J, String> {
-    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).map_err(|e| e.to_string())
+    crate::pyjson_read::loads(crate::pyjson_read::without_bom(text))
 }
 
 /// 無ければ空。**中身が壊れていれば `None`**。読めなければ、少し待ってやり直す

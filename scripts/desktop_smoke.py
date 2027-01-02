@@ -2,20 +2,20 @@
 """デスクトップ版(日報複合ツール.exe)を本当に起動して確かめる(GitHub Actions の Windows でも流す)
 
 確かめること:
-    1. 大きなタブの画面が入口の Python から届き、画面の JS が動く
+    1. 大きなタブの画面が届き、画面の JS が動く
        ── 入口のログに「大きなタブの画面がつながりました(デスクトップ版)」が出る
-    2. **4つのツールの画面がそれぞれの Python から届く**(大きなタブの枠の中)
+    2. **4つのツールの画面が届く**(大きなタブの枠の中)
        ── 「<タブ> の画面が出ました: <ツールの画面の題名>」が4つ出る。ツールの待機画面
           (「…を起動しています」)ではなく、本体の画面の題名が出るまで待つ
           (ツールの画面に差し込んだ台本が、大きなタブの画面へ知らせた証拠。
-           外枠(Rust)→ ツールの Python → 外枠 → 枠 → 大きなタブの画面 → 入口の Python が1周した)
-    3. **どのプロセスもポートで待ち受けていない**(exe・5つの Python・WebView の子プロセス)
+           外枠 → ツール → 外枠 → 枠 → 大きなタブの画面 → 入口 が1周した)
+    3. Python を1つも起動していない・**どのプロセスもポートで待ち受けていない**(exe と WebView の子プロセス)
     4. ブラウザ版は起動しない(後から開いたほうが止まる): 同じ exe の `--browser`、前の版の Python の
        ブラウザ版(start_app.py)、各ツールのブラウザ版(tools/<ツール>/start_app.py)
     5. **業務ツール統合ランチャーの入口**: 起動確認(`--status`、launcher_check.bat)が
        「使える」と答え、終了の入口(`--stop`、launcher_stop.bat)で exe が自分で終わる。
        そのあと起動確認は「動いていない」
-    6. exe が終わると Python も終わる(取り残さない)
+    6. exe が終わると子プロセスも終わる(取り残さない)
 
 使い方:
     python scripts/desktop_smoke.py --exe src-tauri/target/release/AllTools.exe
@@ -40,8 +40,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
 TABS = {"nippou": "日報", "kanban": "看板", "calendar": "カレンダー", "inspection": "点検表"}
-#: まだ Python で動くツール(ほかは exe の中だけで動く。docs/Rust移行台帳.md)
-BY_PYTHON = []
 
 
 def process_pairs() -> list[tuple[int, int]]:
@@ -300,11 +298,8 @@ def main() -> int:
     if app.poll() is None:
         # ---- 3: 待ち受けが無い ----
         tree = {app.pid, *children(app.pid, before=before)}
-        # Python で動くのは入口と、まだ exe の中に移していないツールだけ(py ランチャ経由だと1つが2つに見える)
-        lines = [line for line in map(command_line, tree) if "bridge.py" in line]
-        running = [tool for tool in TABS if any(re.search(rf"[\\/]{tool}[\\/]", line) for line in lines)]
-        result(len(lines) >= len(BY_PYTHON) + 1 and running == BY_PYTHON,
-               f"Python で動くのは入口と {BY_PYTHON}(実際: {running}、{len(lines)} 個)")
+        lines = [line for line in map(command_line, tree) if re.search(r"bridge\.py|python", line, re.I)]
+        result(not lines, "Python を1つも起動していません" if not lines else f"Python が動いています: {lines}")
         ports = listening_ports(tree)
         result(not ports, f"待ち受けはありません(調べたプロセス {len(tree)} 個)" if not ports
                else f"待ち受けているプロセスがあります: {ports}")

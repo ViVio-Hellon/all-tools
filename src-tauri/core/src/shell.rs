@@ -180,7 +180,8 @@ impl Shell {
                 exe_label: EXE_LABEL.to_string(),
             };
             let made = Bridge::new(spec, bridge::new_token());
-            native::install(&made, &root, tool, view.mode(), demo);
+            let urls = if urls.is_empty() { String::new() } else { serde_json::Value::Object(urls.clone()).to_string() };
+            native::install(&made, &root, tool, view.mode(), demo, &urls);
             if tool.id == nippou::ID {
                 let (weak, secret) = (Arc::downgrade(&made), secret);
                 made.set_on_ask(move |ask| if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {

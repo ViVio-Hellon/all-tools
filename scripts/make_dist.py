@@ -92,7 +92,7 @@ EXCLUDE_NAMES: tuple[str, ...] = (
     # (点検表の data\ に点検表を置いて開いたまま作ると、~$点検表.xlsx が紛れる)
     "*.log", "~$*",
     # 開発で使うもの(試しの一式を作る・Actions で確かめる)。現場には要らない
-    "make_trial.py", "trial", "check_windows.py", "desktop_smoke.py", "rust_golden.py",
+    "make_trial.py", "trial", "check_windows.py", "desktop_smoke.py", "check_dist.py", "rust_golden*.py",
 )
 
 #: できたフォルダに**入っていてはいけない**もの(最後に確かめる)

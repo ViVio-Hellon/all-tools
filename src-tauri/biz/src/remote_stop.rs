@@ -102,6 +102,12 @@ pub struct Clock {
     pub awake: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
 
+/// お願いに付ける、毎回ちがう番号
+pub(crate) fn fresh() -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(pyos::unique().as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Default for Clock {
     fn default() -> Self {
         let from = Instant::now();
@@ -220,11 +226,6 @@ pub(crate) fn texts(v: Option<&J>) -> Vec<String> {
 impl Desk {
     pub fn new(setup: Setup) -> Arc<Self> {
         let times = Times::read(&(setup.env)("ALLTOOLS_REMOTE_STOP_TIMES").unwrap_or_default());
-        let fresh = || {
-            let seed = pyos::unique();
-            use sha2::Digest;
-            sha2::Sha256::digest(seed.as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect()
-        };
         Self::with(setup, times, Clock::default(), Arc::new(fresh))
     }
 
@@ -468,6 +469,11 @@ impl Desk {
             return vec![];
         }
         pyos::read_text(Path::new(&path)).unwrap_or_default().lines().map(|l| strip(l).to_string()).filter(|l| !l.is_empty()).collect()
+    }
+
+    /// 入口が、中のツールより長く待つ秒数
+    pub fn host_extra(&self) -> f64 {
+        self.times.host_extra
     }
 
     pub fn user_note(&self, text: &str) {

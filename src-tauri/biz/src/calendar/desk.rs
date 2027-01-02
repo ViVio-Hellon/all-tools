@@ -164,13 +164,23 @@ fn summary(ask: &Ask) -> String {
 }
 
 impl Calendar {
-    pub fn new(setup: Setup) -> Arc<Self> {
+    fn gather(setup: &Setup) -> (AppConf, PathBuf, Boot) {
         let config = kit::from_env("CALENDAR_APP_CONFIG", setup.dir.join("config").join("app.json"));
         let conf = AppConf::load(&config, &json!({
             "app_id": "nlm.line-calendar", "display_name": "ライン管理カレンダー", "version": "0.0.0", "monitor_level": 1, "local_dir_name": "LineCalendar",
             "server": {"host": "127.0.0.1", "port": 8730, "port_retry": 3}, "monitoring": {"health_poll_seconds": 15, "sync_poll_ms": 1000}}));
         let local = home::local_root("CALENDAR_LOCAL_DIR", &conf.text("local_dir_name"));
-        let boot = Self::boot(&setup, &conf, &local, &config);
+        let boot = Self::boot(setup, &conf, &local, &config);
+        (conf, local, boot)
+    }
+
+    /// 大設定の「まとめて書き出す」
+    pub fn export_usual(setup: &Setup) -> Result<super::site::Written, super::admin::No> {
+        super::site::export_usual(&super::local::Local::new(Self::gather(setup).2, Arc::new(super::local::Silent)))
+    }
+
+    pub fn new(setup: Setup) -> Arc<Self> {
+        let (conf, local, boot) = Self::gather(&setup);
         let remote = Desk::new(remote_stop::Setup {
             app: "カレンダー".into(), app_id: "calendar".into(), version: conf.version(), local_root: Some(local.clone()),
             bundle: Some(setup.bundle.clone()), hosted: true, default_shared: setup.default_shared.clone(), root: None, log: LAUNCHER,

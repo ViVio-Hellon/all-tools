@@ -57,6 +57,25 @@ class BuildTests(unittest.TestCase):
                 self.assertFalse((self.out / "tools" / tool / "配布メモ.txt").exists(),
                                  "ツールの配布メモは一式の配布メモにまとめる")
 
+    def test_欠けた物と余分な物を見つける(self) -> None:
+        """Actions が現場に置く一式を確かめる道具(`scripts/check_dist.py`)。"""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import check_dist
+
+        copy, exe = self.tmp / "確かめ", self.tmp / "AllTools.exe"
+        shutil.copytree(self.out, copy)
+        self.addCleanup(shutil.rmtree, copy)
+        shutil.rmtree(copy / "配布設定", ignore_errors=True)
+        self.assertEqual(check_dist.problems(copy, exe), [])
+        (copy / "portal" / "templates" / "shell.html").unlink()
+        (copy / "config" / "tools.json").write_text("{}", encoding="utf-8")
+        (copy / "logs").mkdir()
+        (copy / "logs" / "a.log").write_text("x", encoding="utf-8")
+        (copy / make_dist.EXE_NAME).write_bytes(b"MZ-old")
+        self.assertEqual(check_dist.problems(copy, exe), ["入っていません: portal/templates/shell.html", "余分な物です: logs/a.log",
+                                                         "中身が違います: config/tools.json", f"中身が違います: {make_dist.EXE_NAME}"])
+
     def test_ショートカットを作るものが入り_配布メモに書く(self) -> None:
         self.assertTrue((self.out / "scripts" / "make_shortcuts.vbs").is_file())
         for name in ("trial", "make_trial.py", "check_windows.py", "desktop_smoke.py"):

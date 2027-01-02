@@ -59,6 +59,8 @@ pub struct Outcome {
     pub applied: Vec<&'static str>,
     pub kept: Vec<&'static str>,
     pub checks: Vec<J>,
+    /// 前に入れていたので、値のまま残したもの
+    pub carried: Vec<String>,
 }
 fn no(reason: &'static str, message: String) -> Outcome {
     Outcome { message, reason, ..Outcome::default() }
@@ -235,8 +237,20 @@ fn readme(created: &str, on: &str, settings: &Values) -> String {
              このフォルダには管理者パスワードのハッシュと社内の共有フォルダのパスが\n入っています。関係のない場所へは置かないでください。\n")
 }
 
+/// まとめて書き出すとき、前に入れていれば値のまま残す項目と、結果に出す名前
+const KEEP: [(&str, &str); 3] = [("line", "担当ライン"), ("csv_dir", "CSV の書き出し先"), ("log_dir", "記録(ログ)の置き場所")];
+
+/// 大設定の「まとめて書き出す」。はじめから選んである項目を書き、前に入れていたものは残す
+pub fn export_usual(facts: &Facts, now: NaiveDateTime) -> Outcome {
+    write(facts, &ITEMS.iter().filter(|i| i.2).map(|i| i.0.to_string()).collect::<Vec<_>>(), true, now)
+}
+
 /// この端末の設定のうち、選んだものを書き出す
 pub fn export(facts: &Facts, items: &[String], now: NaiveDateTime) -> Outcome {
+    write(facts, items, false, now)
+}
+
+fn write(facts: &Facts, items: &[String], keep: bool, now: NaiveDateTime) -> Outcome {
     let unknown: Vec<&str> = items.iter().filter(|k| find(k).is_none()).map(String::as_str).collect();
     if !unknown.is_empty() {
         return no("bad_input", format!("知らない項目です: {}", unknown.join(", ")));
@@ -251,7 +265,23 @@ pub fn export(facts: &Facts, items: &[String], now: NaiveDateTime) -> Outcome {
             return no("failed", format!("この端末の設定ファイルを読めないため、書き出しませんでした(少し待ってやり直してください): {why}"));
         }
     };
-    let settings: Values = items.iter().filter_map(|k| Some((k.clone(), here.get(k)?.clone()))).collect();
+    let mut settings: Values = items.iter().filter_map(|k| Some((k.clone(), here.get(k)?.clone()))).collect();
+    let mut carried = Vec::new();
+    if keep {
+        let before = match read_folder(facts, true) {
+            Ok(b) => b.map_or_else(Values::new, |b| b.settings),
+            Err(why) => {
+                log::warn(NAME, &format!("配布設定を書き出しません(いまの配布設定を読めない): {why}"));
+                return no("failed", format!("いまの配布設定を読めないため、書き出しませんでした(書き出すと、前に入れていた担当ラインなどが消えます): {why}"));
+            }
+        };
+        for (key, name) in KEEP {
+            if let Some(v) = before.get(key).filter(|_| !items.iter().any(|i| i == key)) {
+                settings.insert(key.into(), v.clone());
+                carried.push(format!("{name}({})", py_str(v)));
+            }
+        }
+    }
     let usual = labels(items.iter().filter(|k| !here.contains_key(*k))).join("・");
     if settings.is_empty() {
         return no("nothing", format!("書き出せる設定がありません({usual} はこの端末で変えていないため既定のままです)。"));
@@ -283,13 +313,14 @@ pub fn export(facts: &Facts, items: &[String], now: NaiveDateTime) -> Outcome {
         let message = format!("配布設定を書き出しましたが、確認で問題が見つかりました: {}", bad.join("、"));
         return Outcome { message, reason: "verify_failed", applied: names, checks, ..Outcome::default() };
     }
+    let (told, noted) = crate::distribution::carried_text(&carried);
     let whole = Some(inside(folder)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("アプリのフォルダの直下の「{}」フォルダに入っています({})。", file_name(folder), facts.dist));
-    let mut message = format!("配布設定を書き出しました({} 項目)。{whole}", names.len());
+    let mut message = format!("配布設定を書き出しました({} 項目)。{told}{whole}", names.len());
     if !usual.is_empty() {
         message += &format!(" 既定のままなので入れていないもの(配った先も既定で動きます): {usual}。");
     }
-    log::info(NAME, &format!("配布設定を書き出しました: {}", names.join(", ")));
-    Outcome { ok: true, message, applied: names, checks, ..Outcome::default() }
+    log::info(NAME, &format!("配布設定を書き出しました: {}{noted}", names.join(", ")));
+    Outcome { ok: true, message, applied: names, checks, carried, ..Outcome::default() }
 }
 
 /// 書いた直後に、配った先と同じ読み方で読み戻す

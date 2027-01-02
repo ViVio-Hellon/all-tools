@@ -92,7 +92,7 @@ struct Bundle {
 pub struct Done {
     pub message: String,
     pub root_changed: bool,
-    applied: Vec<&'static str>,
+    pub applied: Vec<&'static str>,
     kept: Vec<&'static str>,
 }
 
@@ -127,8 +127,8 @@ impl Distribution {
     fn parse(&self, path: &Path, whose: &str) -> Result<Option<J>, String> {
         let warn = |why: &str| self.out.warn(NAME, format!("{whose}を読めませんでした(読み込みません): {why}"));
         match std::fs::read_to_string(path) {
-            Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map(Some).map_err(|e| {
-                warn(&e.to_string());
+            Ok(t) => crate::pyjson_read::loads(crate::pyjson_read::without_bom(&t)).map(Some).map_err(|e| {
+                warn(&e);
                 format!("{}: {e}", path.display())
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -245,6 +245,15 @@ impl Distribution {
     /// この端末のいまの設定を書き出す(前の中身は置き換える)
     pub fn export(&self, password: &str, items: &[String]) -> Result<Done, Refusal> {
         self.need_password(password, "書き出す")?;
+        self.write(items)
+    }
+
+    /// 大設定の「まとめて書き出す」(パスワードは大設定が確かめた)。はじめから選んである項目を書く
+    pub fn export_usual(&self) -> Result<Done, Refusal> {
+        self.write(&ITEMS.iter().filter(|i| i.2).map(|i| i.0.to_string()).collect::<Vec<_>>())
+    }
+
+    fn write(&self, items: &[String]) -> Result<Done, Refusal> {
         let unknown: Vec<&str> = items.iter().filter(|k| label(k).is_none()).map(String::as_str).collect();
         if !unknown.is_empty() {
             return Err(Refusal::new(400, "bad_input", format!("知らない項目です: {}", unknown.join(", "))));
@@ -295,7 +304,7 @@ impl Distribution {
             message += &format!(" 既定のままなので入れていないもの(配った先も既定で動きます): {}。", defaults.join("・"));
         }
         self.out.info(NAME, format!("配布設定を書き出しました: {}", names.join(", ")));
-        Ok(Done { message, ..Done::default() })
+        Ok(Done { message, applied: names, ..Done::default() })
     }
 
     fn readme(&self, created: &str, settings: &Values) -> String {

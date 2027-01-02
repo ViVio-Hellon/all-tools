@@ -127,12 +127,26 @@ fn prune_dirs(folder: &Path, older: Duration) {
 }
 
 impl Inspection {
-    pub fn new(setup: Setup) -> Arc<Self> {
+    fn gather(setup: &Setup) -> (AppConf, PathBuf) {
         let conf = AppConf::load(&kit::from_env("INSPECTION_APP_CONFIG", setup.dir.join("config").join("app.json")), &json!({
             "app_id": "nlm.inspection-sheet-print", "display_name": "点検表 選択・印刷", "version": "0.0.0", "monitor_level": 2,
             "local_dir_name": "InspectionSheetPrint", "server": {"host": "127.0.0.1", "port": 8781, "port_retry": 3},
             "monitoring": {"health_poll_seconds": 15, "job_poll_ms": 500}}));
         let local = home::local_root("INSPECTION_LOCAL_DIR", &conf.text("local_dir_name"));
+        (conf, local)
+    }
+
+    /// 大設定の「まとめて書き出す」
+    pub fn export_usual(setup: &Setup) -> Result<super::distribution::Done, super::out::Refusal> {
+        let (conf, local) = Self::gather(setup);
+        let (boot, out) = (Self::boot(setup, &conf, &local, String::new()), Arc::new(Out::new(|_| {})));
+        let settings = Arc::new(super::settings::Settings::open(boot.data_dir, boot.backup_dir, &super::conf::load(&boot.config).root_folder, "", out.clone()));
+        let admin = Arc::new(super::Admin { settings: settings.clone(), default: boot.admin_default, out: out.clone() });
+        super::Distribution { at: boot.places, settings, admin, out }.export_usual()
+    }
+
+    pub fn new(setup: Setup) -> Arc<Self> {
+        let (conf, local) = Self::gather(&setup);
         let data = local.join("data");
         let remote = Desk::new(remote_stop::Setup {
             app: "点検表".into(), app_id: "inspection".into(), version: conf.version(), local_root: Some(local.clone()),
@@ -232,7 +246,7 @@ impl Inspection {
             self.info("app", &format!("模擬モード: 見本フォルダ {demo_root} を使用します"));
         }
         let (diary, me) = (self.diary.clone(), Arc::downgrade(self));
-        let business = Arc::new(Business::new(self.boot(demo_root), Out::new(move |r| drop(diary.take(r))), Box::new(Quiet), move |note| {
+        let business = Arc::new(Business::new(Self::boot(&self.setup, &self.conf, &self.local, demo_root), Out::new(move |r| drop(diary.take(r))), Box::new(Quiet), move |note| {
             if let (Some(me), Some(given)) = (me.upgrade(), note.get("settings")) {
                 me.logs_follow(given);
             }
@@ -267,19 +281,19 @@ impl Inspection {
             "folder": business.settings.effective_root(), "demo": self.setup.demo, "printer": super::proc::default_printer(), "excel": business.excel()})));
     }
 
-    fn boot(&self, forced_root: String) -> Boot {
-        let (root, dir) = (&self.setup.bundle, &self.setup.dir);
+    fn boot(setup: &Setup, conf: &AppConf, local: &Path, forced_root: String) -> Boot {
+        let (root, dir) = (&setup.bundle, &setup.dir);
         let own = dir.join("配布設定");
         let at = kit::from_env("INSPECTION_DISTRIBUTION_DIR", own.clone());
         let (integrated, shown) = (kit::integrated_file(root, at == own), kit::integrated_where(&at));
         Boot {
-            data_dir: self.local.join("data"), backup_dir: self.local.join("backup"), cache_dir: self.local.join("cache"),
-            runtime_dir: self.local.join("runtime"), config: kit::from_env("INSPECTION_BUSINESS_CONFIG", dir.join("config").join("inspection.json")),
-            worker: dir.join("app").join("vbscript").join("excel_worker.vbs"), forced_root, demo: self.setup.demo,
+            data_dir: local.join("data"), backup_dir: local.join("backup"), cache_dir: local.join("cache"),
+            runtime_dir: local.join("runtime"), config: kit::from_env("INSPECTION_BUSINESS_CONFIG", dir.join("config").join("inspection.json")),
+            worker: dir.join("app").join("vbscript").join("excel_worker.vbs"), forced_root, demo: setup.demo,
             admin_default: std::env::var("INSPECTION_ADMIN_PASSWORD").unwrap_or_else(|_| crate::admin_password::FIRST.into()),
             places: Places {
-                dir: at, integrated, integrated_where: shown, app_id: self.conf.text("app_id"), display_name: self.conf.text("display_name"),
-                version: self.conf.version(), node: pyos::host_name(), pid: u64::from(std::process::id()),
+                dir: at, integrated, integrated_where: shown, app_id: conf.text("app_id"), display_name: conf.text("display_name"),
+                version: conf.version(), node: pyos::host_name(), pid: u64::from(std::process::id()),
             },
         }
     }

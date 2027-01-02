@@ -95,7 +95,7 @@ impl List {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 other => other.map_err(|e| crate::pyos::open_text(&e, &self.cache))?,
             };
-            let data = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let data = crate::pyjson_read::loads(&text)?;
             Inventory::from_cache(&data).map(Some).ok_or_else(|| "控えの形が違います".into())
         };
         let found = match read() {

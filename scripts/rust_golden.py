@@ -6239,7 +6239,25 @@ def settings_texts(rng, many):
             "rename_kinds": list(line_rename.KINDS), "copy_kinds": list(accdb_copy.KINDS), "launchers": list(distribution.LAUNCHERS), "readme": distribution._readme({"created_at": "<日時>", "created_on": "<PC>", "settings": {}}, []), "labels": {k: s.setting_label(k) for k in sorted(distribution.SETTING_KEYS)}, "warned": warned}
 
 
-PARTS = {"土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
+def beside(name: str):
+    """隣に置いた、見本の部品。"""
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    ways = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ways)
+    return ways
+
+
+def portal_ways(rng, many):
+    """入1〜入3 入口の画面の道(`rust_golden_portal.py`)。"""
+    return {"場面": beside("rust_golden_portal").make(SimpleNamespace(**globals()), rng, many)}
+
+
+def portal_exports(rng, many):
+    """入2 4ツールの配布設定の書き出し(`rust_golden_exports.py`)。"""
+    return beside("rust_golden_exports").exports(SimpleNamespace(**globals()), rng, many)
+
+
+PARTS = {"入_入口.json": portal_ways, "入_書き出し.json": portal_exports, "土1_丸め.json": rounding, "土2_共有.json": sources, "土3_手元.json": local_store, "土4_ログ.json": logs,
          "土5_設定.json": settings, "土6_アクセス.json": access, "土7_画面.json": screens, "点1_一覧.json": inspection, "点2_印刷.json": office,
          "暦1_印刷.json": calendar, "暦2_同期.json": calendar_sync, "暦3_設定.json": calendar_settings, "暦4_記録.json": calendar_report,
          "看1_決まり.json": kanban_rules, "看2_集計.json": kanban_reports, "看2_読み方.json": kanban_reads, "看3_盤.json": kanban_desk, "看4_マスタ.json": kanban_master, "看4_設定.json": kanban_panel,

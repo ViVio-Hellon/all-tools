@@ -141,6 +141,21 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out trial
 
+      # 現場に置く一式。欠けた物・余分な物があれば失敗にする
+      - name: 現場に置く一式を作って、中身を確かめる
+        id: dist
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/check_dist.py --make dist --exe src-tauri/target/release/AllTools.exe --run
+
+      - uses: actions/upload-artifact@v4
+        if: (success() || failure()) && steps.dist.outcome == 'success'
+        with:
+          name: AllTools-genba
+          path: dist
+          if-no-files-found: error
+
       # run: の中は英数字だけ(Actions の一時スクリプトは BOM が無く、日本語が化ける)
       - name: 標準出力がパイプと bat で取れる(契約 2・8)
         if: (success() || failure()) && steps.build.outcome == 'success'
@@ -185,7 +200,7 @@ jobs:
         run: |
           python -m pip install playwright==1.49.1
           python -m playwright install chromium
-          python -m unittest -v tests.test_exe_browser tests.test_exe_window tests.test_exe_csv_check tests.test_exe_inspection tests.test_exe_calendar tests.test_exe_kanban tests.test_exe_nippou tests.test_trial
+          python -m unittest -v tests.test_exe_browser tests.test_exe_window tests.test_exe_csv_check tests.test_exe_inspection tests.test_exe_calendar tests.test_exe_kanban tests.test_exe_nippou tests.test_exe_portal tests.test_trial
 
       # zip を展開して「試しに起動.bat」を押すだけの一式
       - uses: actions/upload-artifact@v4
@@ -194,3 +209,27 @@ jobs:
           name: AllTools-trial
           path: trial
           if-no-files-found: error
+
+  # 置いた zip を別の PC で展開したつもりで、もう一度確かめる
+  dist-check:
+    name: 現場に置く一式(展開して確かめる)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: AllTools-genba
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: AllTools-windows
+          path: exe
+      - name: 中身を確かめて起動する
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/check_dist.py --dist dist --exe exe/AllTools.exe --run

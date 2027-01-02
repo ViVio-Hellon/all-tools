@@ -114,6 +114,7 @@ impl Pages {
                 Ok(if found.is_undefined() { args.get(1).cloned().unwrap_or_else(|| Value::from(())) } else { found })
             }
             ("as_dict", ValueKind::Map) => Ok(v.clone()),
+            ("label", ValueKind::Map) => v.get_attr("label"),
             // 3桁ごとの区切り
             ("format", ValueKind::String) if v.as_str() == Some("{:,}") => {
                 let digits = args.first().map_or_else(String::new, ToString::to_string);
