@@ -37,6 +37,13 @@ pub fn calm(v: &J) -> J {
     serde_json::from_str(&WHY.replace_all(&v.to_string(), "[断り]:")).unwrap()
 }
 
+/// 見本の断りの文に出る場所を、Windows の Python が言う場所にする。ファイルで塞がれた所の下にフォルダを作るとき、
+/// Linux はいちばん下の名前で断られ、Windows は上へさかのぼって、塞いでいるファイルの名前で断られる
+pub fn climbed(python: &J) -> J {
+    static UNDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\[断り\]: (?:'|&#x27;)<場所>/(?:出力\d|ふさがり))/[^'&]*('|&#x27;)").unwrap());
+    if cfg!(windows) { serde_json::from_str(&UNDER.replace_all(&calm(python).to_string(), "$1$2")).unwrap() } else { python.clone() }
+}
+
 /// 同じ記録が続いたら1つにする。1枚だけの束が送れなかったとき、Python は同じ1枚をもう一度送って同じ記録を2つ残す(exe は1度で断る)
 pub fn once(logs: &J) -> J {
     let mut out: Vec<J> = list(logs).to_vec();

@@ -6255,9 +6255,10 @@ def text_of(data) -> str:
     return "{\n" + ",\n".join(out) + "\n}\n"
 
 
-def build(many: bool) -> dict:
-    out = {}
-    for name, make in PARTS.items():
+def build(many: bool, part: str = "1/1") -> dict:
+    """`part` は「何番目/いくつに分けて」。乱数は見本ごとに作るので、分けても中身は同じ。"""
+    out, (at, of) = {}, map(int, part.split("/"))
+    for name, make in list(PARTS.items())[at - 1::of]:
         out[name] = text_of(make(random.Random(f"{name} 20261203"), many))
     return out
 
@@ -6266,13 +6267,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--many", action="store_true")
+    ap.add_argument("--part", default="1/1", help="見本を分けて作るとき。2/4 は、4つに分けた2番目")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
     if args.many and args.out == OUT:
         ap.error("--many は --out で別のフォルダに作ってください")
     logging.disable(logging.CRITICAL)                   # 見本を作る間は、何も記録しない
     try:
-        texts = build(args.many)
+        texts = build(args.many, args.part)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     if args.check:

@@ -66,7 +66,7 @@ fn placed_files(root: &Path) -> BTreeMap<String, J> {
     }
     for (k, v) in &mut out {
         if k.ends_with(".json") {
-            *v = placed(&json!(String::from_utf8_lossy(&std::fs::read(root.join(k)).unwrap())), root);
+            *v = placed(&json!(lines(&String::from_utf8_lossy(&std::fs::read(root.join(k)).unwrap()))), root);
         }
     }
     out
@@ -304,11 +304,11 @@ fn run(name: &str) {
             let told = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text.lines().next().unwrap_or("")]))),
                                  || act(&desks[pc - 1], &root.0, &backups, x));
             let at = || format!("場面{n} {i} PC-{pc} {} {}", s(&x["act"]), json!([x["key"], x["line"], x["shifts"], x["keys"]]));
-            d.same(at, &calm(&x["told"]), &calm(&placed(&told, &root.0)));
+            d.same(at, &calm(&climbed(&x["told"])), &calm(&placed(&told, &root.0)));
             let quiet = ["nippou.access_bridge.importer", "nippou.services.agg_exclude"];
             // 除いた人の名前を出さないよう、「集計から除きました」は枚数だけにしてある(Python は別の名前で、わけまで残す)
             let heard: Vec<J> = heard.lock().unwrap().iter().filter(|l| l[1] != "DEBUG" && !quiet.contains(&s(&l[0])) && !s(&l[2]).starts_with("集計から除きました")).cloned().collect();
-            d.same(|| at() + " 記録", &once(&calm(&x["logs"])), &once(&calm(&placed(&json!(heard), &root.0))));
+            d.same(|| at() + " 記録", &once(&calm(&climbed(&x["logs"]))), &once(&calm(&placed(&json!(heard), &root.0))));
             if !x["scripts"].is_null() {
                 d.same(|| at() + " 台本", &x["scripts"], &placed(&json!(*scripts.lock().unwrap()), &root.0));
             }
@@ -322,7 +322,7 @@ fn run(name: &str) {
                     want.insert(name, json!({}));
                 }
                 let found = if x["act"] == "控えなし" || root.0.join("控えよけ").exists() && !name.starts_with("PC") { want[name].clone() } else { dump(path) };
-                d.same(|| at() + " " + name, &calm(&want[name]), &calm(&placed(&found, &root.0)));
+                d.same(|| at() + " " + name, &calm(&climbed(&want[name])), &calm(&placed(&found, &root.0)));
             }
             let found = placed_files(&root.0);
             let changed: BTreeMap<&String, J> = found.keys().chain(files.keys()).filter(|k| found.get(*k) != files.get(*k)).map(|k| (k, found.get(k).cloned().unwrap_or(J::Null))).collect();

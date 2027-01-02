@@ -21,11 +21,30 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - uses: dtolnay/rust-toolchain@stable
       - name: 見本がいまの Python と同じ
         run: python scripts/rust_golden.py --check
-      - name: たくさんの入力で比べる
+
+  # 1つの仕事では60分を超えるので、見本を4つに分けて同時に流す
+  many-answers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: たくさんの入力で比べる(${{ matrix.part }}/4)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - uses: dtolnay/rust-toolchain@stable
+      - name: たくさんの入力の見本を作る
         run: |
-          python scripts/rust_golden.py --many --out "$RUNNER_TEMP/golden"
-          cd src-tauri
-          ALLTOOLS_GOLDEN_DIR="$RUNNER_TEMP/golden" cargo test --locked --release -p alltools-biz -- --nocapture
+          # ほかの3つに分けた分は、置いてある見本のまま(別の仕事が比べる)
+          cp -r src-tauri/biz/tests/golden "$RUNNER_TEMP/golden"
+          python scripts/rust_golden.py --many --part ${{ matrix.part }}/4 --out "$RUNNER_TEMP/golden"
+      - name: 比べる
+        working-directory: src-tauri
+        run: ALLTOOLS_GOLDEN_DIR="$RUNNER_TEMP/golden" cargo test --locked --release -p alltools-biz -- --nocapture

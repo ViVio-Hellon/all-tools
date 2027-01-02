@@ -18,6 +18,21 @@ fn sleeper() -> Child {
     python().args(["-c", "import time; print(1, flush=True); time.sleep(60)"]).stdout(Stdio::null()).spawn().unwrap()
 }
 
+/// 無い・名前が使えない・途中がファイル、のときに OS が返す番号が、Python と同じか(「無い」と「読めない」を分けるもと)
+#[test]
+fn 無いときの番号がPythonと同じ() {
+    let root = Temp::new("biz_stat");
+    std::fs::write(root.0.join("紙"), "x").unwrap();
+    let names = ["無い", "無い/下", "紙/下", "\"c.sqlite3", "無い/\"c.sqlite3", "a?b", "無い/a?b"].map(|n| root.0.join(n));
+    let code = "import os, sys\nfor p in sys.stdin.buffer.read().decode('utf-8').split('\\n'):\n    try: os.stat(p); print(0)\n    except OSError as e: print(getattr(e, 'winerror', None) or e.errno)";
+    let mut child = python().args(["-c", code]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let text = names.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    let seen = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let ours: Vec<String> = names.iter().map(|p| std::fs::metadata(p).err().and_then(|e| e.raw_os_error()).unwrap_or(0).to_string()).collect();
+    assert_eq!(seen.lines().collect::<Vec<_>>(), ours, "{names:?}");
+}
+
 /// Python の `core.process_tracking` が見る作成時刻と同じか(控えのファイルは2つの版で使い回す)
 #[test]
 fn プロセスを取り違えずに止める() {

@@ -208,7 +208,8 @@ class Scene:
         text = got.get_data(as_text=True) if kind.startswith("text/") else hashlib.sha256(got.get_data()).hexdigest()
         if "html" in kind:
             text = self.hide(text)
-            return text if os.environ.get("GOLDEN_FULL") else {"長さ": len(text), "印": hashlib.sha256(text.encode()).hexdigest()[:16]}
+            # OS が断った文の入ったページは、OS ごとに言葉が違うので、印にせず文のまま残す
+            return text if os.environ.get("GOLDEN_FULL") or re.search(r"\[(Errno|WinError) \d+\] ", text) else {"長さ": len(text), "印": hashlib.sha256(text.encode()).hexdigest()[:16]}
         return text
 
     @staticmethod

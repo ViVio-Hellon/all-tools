@@ -12,7 +12,7 @@ use regex::Regex;
 use serde_json::{json, Value as J};
 
 pub fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
 }
 
 /// 見本。`ALLTOOLS_GOLDEN_DIR` があればそちら(乱数をたくさん足したもの)
@@ -132,7 +132,9 @@ impl Temp {
         let dir = std::env::temp_dir().join(format!("{name}_{}_{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        // Windows の一時フォルダは `RUNNER~1` のような短い名前のことがある。答えに出るのは長い名前なので、はじめから長い名前で使う
+        let long = dir.canonicalize().unwrap().display().to_string();
+        Self(long.strip_prefix(r"\\?\").unwrap_or(&long).into())
     }
 }
 
@@ -259,7 +261,13 @@ pub fn slashes(t: &str) -> String {
 /// 試すたびに変わる場所を `<場所>` に。Python の断りの文の中では、`\` が2つずつになっている
 fn hide(t: &str, root: &Path) -> String {
     let root = root.display().to_string();
-    t.replace(&root.replace('\\', "\\\\"), "<場所>").replace(&root, "<場所>")
+    t.replace(&root.replace('\\', "\\\\"), "<場所>").replace(&root, "<場所>").replace(&root.replace('\\', "/"), "<場所>")
+}
+
+/// 文字で書くファイルの行の終わりは、Windows では Python も exe も `\r\n`。見本は Linux で作ったので、そろえてから比べる
+/// (Windows の上での1バイトずつの比べは `tests/test_exe_*.py` が、本物の Python と並べて行う)
+pub fn lines(text: &str) -> String {
+    if cfg!(windows) { text.replace("\r\n", "\n") } else { text.into() }
 }
 
 /// 答えの中の、試すたびに変わる場所を消す。`<場所>` に続く道の区切りは `/` にそろえる(見本は Linux で作るので)
@@ -294,7 +302,10 @@ pub fn files_if(root: &Path, tops: &[&str], wanted: impl Fn(&str) -> bool) -> st
                 if !wanted(&name) {
                     continue;
                 }
-                let body = std::fs::read(&p).unwrap();
+                let mut body = std::fs::read(&p).unwrap();
+                if [".html", ".json"].iter().any(|end| name.ends_with(end)) {
+                    body = String::from_utf8(body).map_or_else(|e| e.into_bytes(), |t| lines(&t).into_bytes());
+                }
                 let shown = if full { String::from_utf8_lossy(&body).into_owned() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };
                 out.insert(name, json!(shown));
             }
