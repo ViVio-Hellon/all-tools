@@ -2921,8 +2921,7 @@ PANEL_ROUTES = {
 #: 試験用の合言葉。1つ目を「既定の値」とする
 PANEL_WORDS = ["kitei-1", "atarashii-2", "betsu-3"]
 PANEL_NAMES = {"settings", "config", "distribution", "fs_browse"}
-MASKS = [(re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}"), "<撹拌>"), (re.compile(r"\[(Errno|WinError) \d+\][^\"]*?'.*?'"), "<失敗>"), (re.compile(r"入れ替える前_\d{8}_\d{6}"), "入れ替える前_<時刻>"),
-         (re.compile(r"[A-Z][^()\"]*: line \d+ column \d+ \(char \d+\)"), "<形の誤り>")]
+MASKS = [(re.compile(r"[0-9a-f]{32}\$[0-9a-f]{64}"), "<撹拌>"), (re.compile(r"\[(Errno|WinError) \d+\][^\"]*?'.*?'"), "<失敗>"), (re.compile(r"入れ替える前_\d{8}_\d{6}"), "入れ替える前_<時刻>")]
 
 
 def panel_hash(word, salt="00112233445566778899aabbccddeeff"):

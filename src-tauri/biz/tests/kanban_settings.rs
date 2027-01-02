@@ -25,7 +25,7 @@ struct Room {
 }
 impl Room {
     fn new(root: &Path) -> Self {
-        let masks = [(r"[0-9a-f]{32}\$[0-9a-f]{64}", "<撹拌>"), (r#"\[(Errno|WinError) \d+\][^"]*?'.*?'"#, "<失敗>"), (r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>"), (r#"[A-Za-z][^()"]* at line \d+ column \d+"#, "<形の誤り>")];
+        let masks = [(r"[0-9a-f]{32}\$[0-9a-f]{64}", "<撹拌>"), (r#"\[(Errno|WinError) \d+\][^"]*?'.*?'"#, "<失敗>"), (r"入れ替える前_\d{8}_\d{6}", "入れ替える前_<時刻>")];
         Self { root: root.into(), masks: masks.into_iter().map(|(p, to)| (Regex::new(p).unwrap(), to)).collect() }
     }
     fn at(&self) -> String {
