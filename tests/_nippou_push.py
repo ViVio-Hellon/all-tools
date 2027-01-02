@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from datetime import datetime, timedelta
 
 from _nippou_months import LINE
 from _nippou_views import main as views
@@ -52,6 +53,10 @@ def main() -> int:
         repo.save(models.HeaderRecord(**key, worker="甲", day_shift="無", reason="it's"), rows)
         summary.refresh_shift(repo, key["report_date"], LINE, shift)
     repo.conn.execute("DELETE FROM backup_pending")
+    # 保存した時刻は秒まで。一覧は新しい順に並ぶので、作る途中で秒をまたぐかどうかで並びが変わらないよう、1件ずつ1秒ずらす
+    last = datetime.now() - timedelta(minutes=5)
+    for i, (row,) in enumerate(repo.conn.execute("SELECT rowid FROM daily_header ORDER BY rowid DESC").fetchall()):
+        repo.conn.execute("UPDATE daily_header SET saved_at=? WHERE rowid=?", ((last - timedelta(seconds=i)).isoformat(timespec="seconds"), row))
     repo.conn.commit()
     repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     repo.conn.close()

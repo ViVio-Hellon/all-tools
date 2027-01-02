@@ -77,9 +77,10 @@ class NippouTests(_exe.ExeCase):
         return "".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted(self.place.rglob("*.log")))
 
     def steady(self, text: str) -> str:
-        once = json.dumps(str(self.place), ensure_ascii=False)[1:-1]
-        for shown in (json.dumps(once, ensure_ascii=False)[1:-1], once, str(self.place)):        # 文字の中の JSON では、もう一度逃がしてある
-            text = text.replace(shown, "<場所>")
+        for place in {str(self.place.resolve()), str(self.place)}:                                  # Windows の一時フォルダは、短い名前(RUNNER~1)と長い名前の両方で書かれる
+            once = json.dumps(place, ensure_ascii=False)[1:-1]
+            for shown in (json.dumps(once, ensure_ascii=False)[1:-1], once, place):                 # 文字の中の JSON では、もう一度逃がしてある
+                text = text.replace(shown, "<場所>")
         return text
 
     def get(self, path: str, body=None) -> list:
