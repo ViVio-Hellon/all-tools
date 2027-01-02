@@ -165,10 +165,11 @@ fn 二台が同時に控えへ写しても失わない() {
         })
     }).collect();
     // もう1台が控えを作っている最中に当たったら、断りを返して待ちに残る。次の回に写る(1分ごとのやり直しと同じ)
-    for (pc, done) in (1..).zip(both) {
-        let got = done.join().unwrap();
+    // 断りの文は、表を作る途中で当たると「開けません: database is locked」、ファイルを作る途中で当たると「少しして自動でやり直します」(Python も同じ)
+    let both: Vec<J> = both.into_iter().map(|done| done.join().unwrap()).collect();
+    for (pc, got) in (1..).zip(both) {
         if got["error"] != "" {
-            assert!(got["pending"] == 1 && s(&got["error"]).ends_with("少しして自動でやり直します"), "{got}");
+            assert!(got["pending"] == 1 && ["少しして自動でやり直します", "を開けません: database is locked"].iter().any(|end| s(&got["error"]).ends_with(end)), "{got}");
             let again = place.ask("backup_flush", &flush, &json!(pc), &json!(NOW)).unwrap();
             assert_eq!((s(&again["error"]), &again["pending"]), ("", &json!(0)), "{again}");
         } else {
