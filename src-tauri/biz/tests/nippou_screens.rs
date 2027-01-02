@@ -144,7 +144,7 @@ fn 共有へ写す仕事が_切れても_重なっても_同じ中身になる()
             std::fs::remove_dir_all(backups).unwrap();
         }
         me.settle();
-        drop_own_events(root);
+        drop_own_events(root, &[]);
         seen.lock().unwrap().push(i);
     });
     assert_eq!(*seen.lock().unwrap(), [39, 59]);
@@ -339,18 +339,19 @@ fn form(parts: &J) -> Vec<u8> {
     out
 }
 
-/// 自分で書いた出来事と動作の記録を消す。そのために出来たフォルダも(ほかの物があれば残る)
-fn drop_own_events(dir: &Path) -> bool {
+/// 自分で書いた出来事と動作の記録を消す。そのために出来たフォルダも(ほかの物があれば残る)。
+/// `kept` は、「ログの出力パス」を変えたときに作ったフォルダ。Python も作るので、中が空になっても残す
+fn drop_own_events(dir: &Path, kept: &[PathBuf]) -> bool {
     let mut mine = false;
     for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
         if p.is_dir() {
-            mine |= drop_own_events(&p);
+            mine |= drop_own_events(&p, kept);
         } else if p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); (n.contains("_出来事_") && n.ends_with("_PC-1.jsonl")) || (n.contains("_動作記録_") && n.ends_with("PC-1.log")) }) {
             std::fs::remove_file(p).unwrap();
             mine = true;
         }
     }
-    mine && std::fs::remove_dir(dir).is_ok()
+    mine && !kept.iter().any(|k| k.starts_with(dir)) && std::fs::remove_dir(dir).is_ok()
 }
 
 fn went_on(l: &J) -> bool {
@@ -414,6 +415,7 @@ fn run_with(name: &str, only: Option<usize>, first: Before) {
         let mut before = BTreeMap::new();
         // 消した記録の番号は動かすたびに違う。答えに出た順に、見本の番号と対にする
         let mut ids: Vec<(String, String)> = Vec::new();
+        let mut kept_dirs: Vec<PathBuf> = Vec::new();
         let mut went: [std::collections::BTreeSet<String>; 2] = Default::default();
         for (i, x) in list(&scene["steps"]).iter().enumerate() {
             match s(&x["act"]) {
@@ -443,7 +445,7 @@ fn run_with(name: &str, only: Option<usize>, first: Before) {
             }
             // 見本は出来事を書かない。エラーの数の札が変わらないように、自分で書いた分は消しておく
             me.settle();
-            drop_own_events(root);
+            drop_own_events(root, &kept_dirs);
             let mono = x["mono"].as_f64().unwrap();
             *now.lock().unwrap() = Now { at: s(&x["now"]).parse().unwrap(), mono, awake: mono };
             *says.lock().unwrap() = x["says"].as_array().cloned().unwrap_or_default();
@@ -461,6 +463,9 @@ fn run_with(name: &str, only: Option<usize>, first: Before) {
             let heard = Arc::new(Mutex::new(Vec::new()));
             let sink = heard.clone();
             let a = log::with(Arc::new(move |name, level, text| sink.lock().unwrap().push(json!([name, level.name(), text]))), || me.answer(&ask));
+            for told in heard.lock().unwrap().iter().filter(|l| l[0] == "nippou.logging") {
+                kept_dirs.extend(s(&told[2]).strip_prefix("ログの書き先を移しました: ").and_then(|t| t.split(" → ").last()).and_then(|f| Path::new(f).parent()).map(Path::to_path_buf));
+            }
             if ask.path.ends_with("/removal/delete") {
                 let got: J = serde_json::from_slice(&a.body).unwrap();
                 ids.extend(got["ids"].as_array().into_iter().flatten().map(|v| s(v).to_string()).zip(x["told"]["ids"].as_array().into_iter().flatten().map(|v| s(v).to_string())));

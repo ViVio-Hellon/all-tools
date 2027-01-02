@@ -4986,6 +4986,12 @@ def _entry_screen(rng, many, more=False):
         return {"ctx": {k: ctx[k] for k in ("line", "maru_sub", "anchor", "recall")}, "pressed": [list(p) for p in pressed],
                 "overdue": where.read_text(encoding="utf-8") if where.is_file() else None, "gate": [list(k) for k in m.prev.gate().marked()]}
 
+    def asked_gate(key):
+        """保存の前に確かめた「前の直」。Python は要求1つの覚え(`routes._handover`)に置き、同じ返事の画面でも使う。"""
+        from flask import g as asked
+        found = [getattr(asked, name) for name in asked if name.startswith(f"handover:{tuple(key[:3])}:False:")]
+        return {"key": list(key[:3]), "told": found[0].as_dict()} if found else None
+
     def gate(name, plain, tell):
         def run(*args, **kwargs):
             got = plain(*args, **kwargs)
@@ -5020,7 +5026,7 @@ def _entry_screen(rng, many, more=False):
         put(m.users, "get", lambda key, *a: held["factors"] if key == factors else users(key, *a))
         true_take = m.handover.take_over
         put(m.handover, "take_over", lambda repo, **k: (mark.update(go={"worker": k["worker"], "key": list(k["current_key"]), "count": len(m.handover.left_behind(repo, current_key=k["current_key"], admin=k["admin"]))}, **snap()), true_take(repo, **k))[1])
-        stack.enter_context(gate("_save_gate", routes._save_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key, "problem": ex.problem_json(g.problem), "current": g.current}))
+        stack.enter_context(gate("_save_gate", routes._save_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key, "problem": ex.problem_json(g.problem), "current": g.current, "gate": asked_gate(g.key)}))
         stack.enter_context(gate("_new_page_gate", routes._new_page_gate, lambda g: {"state": ex.state_json(g.state), "key": g.key}))
         stack.enter_context(gate("_spread", routes._spread, lambda g: {"key": g.shift, "screen_key": g.screen_key, "state": ex.state_json(g.state), "problem": ex.problem_json(g.problem),
                                                                      "save": [{"page": n, "state": ex.state_json(s)} for n, s in g.save], "summary": g.summary, "message": g.message, "extra": g.extra}))

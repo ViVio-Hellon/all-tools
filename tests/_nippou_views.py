@@ -75,7 +75,7 @@ def main() -> int:
     rng = random.Random(5)
     repo = NippouRepository(connection.connect(SETTINGS.sqlite_path))
     today = date.today()
-    for day in {max(today.replace(day=1), today - timedelta(days=n)) for n in (0, 1, 2)}:
+    for day in sorted({max(today.replace(day=1), today - timedelta(days=n)) for n in (0, 1, 2)}):          # 並べないと、作るたびに順が変わり、2台で違うデータになる
         for shift in ("1直", "3直", "4直"):
             repo.save(*page(rng, models, f"{day.year}年{day.month}月{day.day}日", LINE, shift, 1))
     labels = summary.StopLabels({"1": "朝礼", "99": "その他"})

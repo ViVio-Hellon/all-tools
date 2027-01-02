@@ -303,7 +303,8 @@ pub fn files_if(root: &Path, tops: &[&str], wanted: impl Fn(&str) -> bool) -> st
                     continue;
                 }
                 let mut body = std::fs::read(&p).unwrap();
-                if [".html", ".json"].iter().any(|end| name.ends_with(end)) {
+                // 目標CSV も文字で書く(見本CSV と集計CSV は、どの OS でも `\r\n` と決めて書くので、そのまま比べる)
+                if [".html", ".json", "目標.csv"].iter().any(|end| name.ends_with(end)) {
                     body = String::from_utf8(body).map_or_else(|e| e.into_bytes(), |t| lines(&t).into_bytes());
                 }
                 let shown = if full { String::from_utf8_lossy(&body).into_owned() } else { hex(&<sha2::Sha256 as sha2::Digest>::digest(&body)[..8]) };

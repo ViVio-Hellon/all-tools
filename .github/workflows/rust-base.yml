@@ -47,4 +47,4 @@ jobs:
           python scripts/rust_golden.py --many --part ${{ matrix.part }}/4 --out "$RUNNER_TEMP/golden"
       - name: 比べる
         working-directory: src-tauri
-        run: ALLTOOLS_GOLDEN_DIR="$RUNNER_TEMP/golden" cargo test --locked --release -p alltools-biz -- --nocapture
+        run: ALLTOOLS_GOLDEN_DIR="$RUNNER_TEMP/golden" cargo test --locked --release --no-fail-fast -p alltools-biz -- --nocapture

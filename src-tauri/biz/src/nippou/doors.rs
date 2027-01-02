@@ -178,6 +178,11 @@ impl Doors {
     }
 }
 
+/// 並べる順。Python の `sorted(道)` と同じで、Windows では大文字と小文字を分けない
+fn order(path: &Path, win: bool) -> Vec<String> {
+    path.components().map(|c| c.as_os_str().to_string_lossy()).map(|c| if win { c.to_lowercase() } else { c.into_owned() }).collect()
+}
+
 /// 部品一式の中身の印
 fn stamp(folder: &Path, version: &str) -> String {
     fn walk(dir: &Path, out: &mut BTreeSet<PathBuf>) {
@@ -190,6 +195,8 @@ fn stamp(folder: &Path, version: &str) -> String {
     if files.is_empty() {
         return version.into();
     }
+    let mut files: Vec<_> = files.into_iter().collect();
+    files.sort_by_key(|p| order(p.strip_prefix(folder).unwrap_or(p), cfg!(windows)));
     for p in &files {
         digest.update(p.strip_prefix(folder).unwrap_or(p).to_string_lossy().as_bytes());
         match std::fs::read(p) {
@@ -565,5 +572,23 @@ pub(super) fn number_of(v: Option<&J>) -> Option<f64> {
         J::String(t) => py_float(t),
         J::Bool(b) => Some(f64::from(u8::from(*b))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 部品を並べる順は今までと同じ() {
+        // Python の sorted(PureWindowsPath(..)) と sorted(PurePosixPath(..)) の答え
+        let names = ["v/three/three.js", "v/three/LICENSE.txt", "v/three.js", "v/three/OrbitControls.js", "a_b/x", "aB/x"];
+        let sorted = |win| {
+            let mut all = names;
+            all.sort_by_key(|n| order(Path::new(n), win));
+            all
+        };
+        assert_eq!(sorted(true), ["a_b/x", "aB/x", "v/three/LICENSE.txt", "v/three/OrbitControls.js", "v/three/three.js", "v/three.js"]);
+        assert_eq!(sorted(false), ["aB/x", "a_b/x", "v/three/LICENSE.txt", "v/three/OrbitControls.js", "v/three/three.js", "v/three.js"]);
     }
 }

@@ -77,7 +77,8 @@ class NippouTests(_exe.ExeCase):
         return "".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted(self.place.rglob("*.log")))
 
     def steady(self, text: str) -> str:
-        for shown in (json.dumps(str(self.place), ensure_ascii=False)[1:-1], str(self.place)):
+        once = json.dumps(str(self.place), ensure_ascii=False)[1:-1]
+        for shown in (json.dumps(once, ensure_ascii=False)[1:-1], once, str(self.place)):        # 文字の中の JSON では、もう一度逃がしてある
             text = text.replace(shown, "<場所>")
         return text
 
