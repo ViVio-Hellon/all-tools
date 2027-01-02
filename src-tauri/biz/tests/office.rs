@@ -161,7 +161,7 @@ fn scene(extra: &J, conf_: &J, steps: &[J]) -> J {
     (c.preview_timeout_sec, c.print_item_timeout_sec, c.exit_grace_sec) = (n("preview_timeout_sec"), n("print_item_timeout_sec"), n("excel_exit_grace_sec"));
 
     let run = "import os,runpy,sys; os.environ['ISP_FAKE_TEMP']=sys.argv[1]; sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')";
-    let fake = repo().join("tools/inspection/tests/fake_worker.py");
+    let fake = repo().join("src-tauri/biz/tests/fake_worker.py");
     let command = vec![python(), "-c".into(), run.into(), root.0.join("temp").display().to_string(), fake.display().to_string(), "session".into(), extra.to_string()];
     let registry = Arc::new(Registry::new(root.0.join("runtime").join("tracked_processes.json"), out.clone()));
     let machine = Machine::new(c.clone(), command, fake, registry.clone(), out.clone(), || "P1".into());

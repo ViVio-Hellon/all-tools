@@ -17,7 +17,7 @@
 //! | `save_url` | (予備) | ツールの経路の中身を外枠が取りに行って保存 |
 //! | `pick_path` | 看板・日報 | OS の標準のフォルダ/ファイル選択 |
 //! | `pick_folder` | 点検表 | OS の標準のフォルダ選択 |
-//! | `restart_app` | 看板 | **そのツールの Python だけ**を立て直す(モード切替) |
+//! | `restart_app` | 看板 | **そのツールだけ**を立て直す(モード切替) |
 
 use std::path::Path;
 use std::sync::Arc;
@@ -154,7 +154,7 @@ pub async fn tool_invoke_raw(
 // ------------------------------------------------------------------
 // 大きなタブの画面から
 // ------------------------------------------------------------------
-/// 各ツールの Python の状態(タブの印)
+/// 各ツールの状態(タブの印)
 #[tauri::command]
 pub fn shell_status(shell: State<'_, Arc<Shell>>) -> Vec<Value> {
     shell.status()
@@ -207,8 +207,8 @@ pub fn shell_opened(shell: State<'_, Arc<Shell>>, tool: String, shown: bool) {
     shell.screen_opened(&tool, shown);
 }
 
-/// そのツールの Python を起こし直す(大設定・止まった知らせの「もう一度開く」)。
-/// 入口(`portal`)は画面を読み直さずに Python だけ起こし直す
+/// そのツールを起こし直す(大設定・止まった知らせの「もう一度開く」)。
+/// 入口(`portal`)は画面を読み直さずに起こし直す
 #[tauri::command]
 pub fn shell_restart_tool(shell: State<'_, Arc<Shell>>, tool: String) -> Result<(), String> {
     let shell = shell.inner().clone();
@@ -444,7 +444,7 @@ async fn save_text_file(app: &AppHandle, webview: &Webview, file_name: &str, tex
 }
 
 /// ツールの経路の中身を**外枠が自分で取りに行き**、「名前を付けて保存」で保存する
-/// (画面を通さずに、Python → Rust → ファイル)。
+/// (画面を通さない)。
 async fn save_url(app: &AppHandle, shell: &Arc<Shell>, webview: &Webview, tool: &Tool, url: &str, name: Option<String>) -> Result<Option<String>, String> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     if !path.starts_with('/') || path.starts_with("//") {
@@ -453,13 +453,12 @@ async fn save_url(app: &AppHandle, shell: &Arc<Shell>, webview: &Webview, tool: 
     let bridge = shell.bridge(&tool.id).ok_or("そのツールはありません")?.clone();
     let (path, query) = (path.to_string(), query.to_string());
     let reply = tauri::async_runtime::spawn_blocking(move || {
-        bridge.call_with(
+        bridge.call(
             "GET",
             &path,
             &query,
             vec![("Host".into(), crate::relay::TOOL_HOST.into()), ("Sec-Fetch-Site".into(), "same-origin".into())],
             b"",
-            Duration::from_secs(300),
         )
     })
     .await

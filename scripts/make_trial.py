@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """「試しに起動.bat」入りの一式を作る(GitHub Actions の成果物 AllTools-trial)
 
-    python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out trial
+    python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out <リポジトリの外>
 
-できるもの: <out>\\試しに起動.bat・<out>\\日報複合ツール\\(配布用の一式)・<out>\\中身\\(写しを作る道具と見本)
+できるもの: <out>\\試しに起動.bat・<out>\\日報複合ツール\\(配布用の一式)・<out>\\中身\\見本データ\\
+写しを作って起こすのは exe の `--trial`。できたものに Python は要らない(この道具は Actions だけで使う)。
 
 **アプリID を変える**(末尾に .trial)。ふだんの日報複合ツールが動いている PC でも、互いを「もう動いている」と
 取り違えず、止め合わない。版・画面・動きは配るものと同じ。
@@ -12,13 +13,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
 
 #: 見本の点検表(名前だけの空のファイル)。{ラインの分類: {点検の種類: [ファイル]}}
 SHEETS = {"L1": {"日常点検": ["日常点検表.xlsx"], "月例点検": ["月例点検表.xlsx"]},
@@ -51,16 +53,15 @@ def make_samples(folder: Path) -> None:
 
 
 def build(exe: Path, out: Path) -> None:
-    import make_dist
-
     out.mkdir(parents=True, exist_ok=True)
-    tool_dir = out / make_dist.display_name()
-    make_dist.build(tool_dir, with_settings=False, exe=exe, inside_ok=True)
+    tool_dir = out / json.loads((ROOT / "config" / "app.json").read_text(encoding="utf-8-sig"))["display_name"]
+    done = subprocess.run([str(exe), "--make-dist", "--no-settings", "--out", str(tool_dir), "--exe", str(exe)],
+                          env={**os.environ, "ALLTOOLS_ROOT": str(ROOT)}, capture_output=True, stdin=subprocess.DEVNULL)
+    if done.returncode:
+        raise SystemExit("配布用フォルダを作れません: " + (done.stdout + done.stderr).decode("utf-8", "replace"))
     rename_app(tool_dir)
-    trial = ROOT / "scripts" / "trial"
-    shutil.copy2(trial / "試しに起動.bat", out)
+    shutil.copy2(ROOT / "scripts" / "trial" / "試しに起動.bat", out)
     make_samples(out / "中身" / "見本データ")
-    shutil.copy2(trial / "trial.py", out / "中身")
 
 
 def main(argv=None) -> int:

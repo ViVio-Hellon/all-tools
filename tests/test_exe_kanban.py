@@ -159,6 +159,7 @@ class KanbanTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_集計も記録も帳票も_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.one("p", True), self.one("r", False)
         for want, got in zip(by_python[0], by_rust[0]):
@@ -407,7 +408,7 @@ class KanbanTests(_exe.ExeCase):
         conn.commit()
         conn.close()
         os.utime(source, (self.now.timestamp() - 100,) * 2)
-        accdb = Path(__file__).resolve().parent.parent / "tools" / "calendar" / "tests" / "data" / "sample.accdb"
+        accdb = Path(__file__).resolve().parent.parent / "src-tauri" / "biz" / "tests" / "data" / "sample.accdb"
         conn = sqlite3.connect(self.place / "共有" / "看板マスタ.sqlite3")
         conn.execute('CREATE TABLE "休み管理" ("ID" INTEGER, "日付" TEXT, "区分" TEXT, "元からある列" TEXT)')
         conn.commit()
@@ -423,6 +424,7 @@ class KanbanTests(_exe.ExeCase):
         self.do("/api/table-refresh/run", {"path": str(source), "tables": ["無い表"], **pw})
         self.sent()
 
+    @_exe.beside
     def test_盤と共有DBも_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.desk("p", True), self.desk("r", False)
         for want, got in zip(by_python[0], by_rust[0]):
@@ -569,6 +571,7 @@ class KanbanTests(_exe.ExeCase):
                 rows.append([json.loads(self.plain(json.dumps(row, ensure_ascii=False))), list(row)])
         return rows
 
+    @_exe.beside
     def test_画面の道がPythonと1字も違わない(self) -> None:
         (by_python, said), (by_rust, told) = self.screens("hp", True), self.screens("hr", False)
         self.assertEqual(len(by_python), len(by_rust))
@@ -614,6 +617,7 @@ class KanbanTests(_exe.ExeCase):
         self.assertTrue(found.get("ok"), found)
         self._end(self.run_)
 
+    @_exe.beside
     def test_モードごとの画面も同じ(self) -> None:
         for mode, site in (("warehouse", ""), ("view", ""), ("view", "LVC")):
             by_python, by_rust = self.viewed(f"p{mode}{site}", True, mode, site), self.viewed(f"r{mode}{site}", False, mode, site)
@@ -642,6 +646,7 @@ class KanbanTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_開いたときの記録も同じ(self) -> None:
         (want, said, notice), (got, told, shown) = self.started("bp", True), self.started("br", False)
         self.assertTrue(notice)
@@ -676,20 +681,21 @@ class KanbanTests(_exe.ExeCase):
         self.open("again", False)
         portal = self.place / "AllTools" / "data" / "user_settings.json"
         try:
-            for turn, tools in enumerate((["kanban"], [])):                  # Python の処理に戻す → また exe に
+            for turn, tools in enumerate((["kanban"], [])):                  # 前の版で「Python の処理に戻す」にしてあっても、exe が動かす
                 portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
                 self.assertEqual(self.get("/__alltools__/restart", "POST")[0], 200)
                 self.waited(lambda: self.log().count("デバッグログ開始") >= turn + 2 and json.loads(_exe.http(self.url + "/api/health")[2]).get("ready"), "起き直さない")
-                self.assertEqual(self.log().count(NATIVE), 1 if tools else 2)
+                self.assertEqual(self.log().count(NATIVE), turn + 2)
                 self.token = self.waited(self.token_of, "画面が出ない")
                 self.assertEqual(self.get("/api/board/order", "POST", self.item("1"))[0], 200)
                 self.sent()
         finally:
             self._end(self.run_)
 
+    @_exe.with_old
     def test_ブラウザ版と同時に動かない(self) -> None:
         """ブラウザ版の印(モードごと)と、デスクトップ版の錠。残っていた印は片付ける。"""
-        tool = ROOT / "tools" / "kanban"
+        tool = _exe.OLD_ROOT / "tools" / "kanban"
         local = self.dir / "r" / "KanbanSystem"
         code = ("import http.server, json, os, sys, launch_guard as g\n"
                 "class H(http.server.BaseHTTPRequestHandler):\n"

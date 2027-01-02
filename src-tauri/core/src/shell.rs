@@ -1,4 +1,4 @@
-//! 外枠が持っている状態(全ツールの Python・画面・終わり方)。
+//! 外枠が持っている状態(全ツール・画面・終わり方)。
 //!
 //! `relay.rs`(画面の要求)・`stopping.rs`(止め方)と、窓の側の `services.rs`(画面からの
 //! 頼まれごと)・`closing.rs`(× の終わり方)がこれを共有する。窓そのものは知らない ──
@@ -10,26 +10,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crate::bridge::{self, Bridge, Phase, Spec};
 use crate::catalog::{Catalog, Tool};
-use crate::{native, nippou};
+use crate::native;
 use crate::screens::Screens;
 use crate::waiting::{self, Deadline, SharedClock};
-
-/// 外枠の exe の名前(案内に出す)
-pub const EXE_LABEL: &str = "日報複合ツール.exe(AllTools.exe)";
 
 /// 大きなタブの画面が「待っています」(本人に訊いている・ツールの画面の返事を待っている)と
 /// 言ってきたあと、「済んだ」を待つ上限。来なければ**閉じない**(画面が固まった)。
 /// 画面の側の上限(shell.js の `ACKED_MS`、10分)より長くしておく
 pub const PREPARE_WAITING_LIMIT: Duration = Duration::from_secs(30 * 60);
-
-/// 入口の Python が落ちたとき、自分で起こし直す回数の上限(この時間のうちに)。
-/// 起こしてもすぐ落ちる(壊れている)ときに、起こし続けない
-const PORTAL_RESTARTS: usize = 3;
-const PORTAL_RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// 大きなタブの画面からの、終える前の返事
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,11 +112,11 @@ pub struct Shell {
     hands: OnceLock<Hands>,
     /// 終わり方の途中か(× を何度押しても、確認は1つだけ)
     pub closing: AtomicBool,
-    /// 全部の Python を終えているところ(標準入力を閉じた入口が「落ちた」に見えても起こし直さない)
+    /// 全部のツールを終えているところ
     exiting: AtomicBool,
     /// 終わると決めた(画面からの書き込みをもう受けない)
     leaving: AtomicBool,
-    /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口の Python が教える)
+    /// ブラウザ版: 最初の画面を待つ長さ(分。大設定の値。入口が教える)
     first_contact_min: AtomicU64,
     /// 管理者以外停止で、確認なしに閉じているところ([`crate::closing::force_close`]。1度だけ)
     pub remote_stopping: AtomicBool,
@@ -136,8 +128,6 @@ pub struct Shell {
     prepared: Mutex<Option<Sender<Prepared>>>,
     /// 窓: 大きなタブの画面が出たか・中身まで出たタブ([`Shell::screen_opened`])
     opened: Mutex<Option<Vec<String>>>,
-    /// 入口の Python を自分で起こし直した時刻(起こし続けないため)
-    portal_restarts: Mutex<Vec<Instant>>,
 }
 
 impl Shell {
@@ -149,45 +139,9 @@ impl Shell {
             .collect();
         let mut bridges = HashMap::new();
         for tool in catalog.all() {
-            let mut env = vec![
-                ("ALLTOOLS_SHELL".to_string(), "1".to_string()),
-                ("ALLTOOLS_TOOL".to_string(), tool.id.clone()),
-                ("ALLTOOLS_ROOT".to_string(), root.display().to_string()),
-                // 上の ALLTOOLS_SHELL は「標準入出力で中継している」、こちらは「窓かブラウザか」
-                ("ALLTOOLS_VIEW".to_string(), view.mode().to_string()),
-            ];
-            // 日報が裏で集計CSV を比べるとき、この exe を `--csv-check` で起こす
-            if let Ok(exe) = std::env::current_exe() {
-                env.push(("ALLTOOLS_EXE".to_string(), exe.display().to_string()));
-            }
-            if tool.is_portal() && !urls.is_empty() {
-                env.push(("ALLTOOLS_TOOL_URLS".to_string(), serde_json::Value::Object(urls.clone()).to_string()));
-            }
-            if let Some(name) = &tool.demo_env {
-                env.push((name.clone(), if demo { "1" } else { "0" }.to_string()));
-            }
-            let secret = bridge::new_token();
-            if tool.id == nippou::ID {
-                env.push((nippou::ENV.to_string(), secret.clone()));
-            }
-            let spec = Spec {
-                id: tool.id.clone(),
-                dir: tool.dir.clone(),
-                token_env: tool.token_env(),
-                python_envs: vec![tool.python_env(), "ALLTOOLS_PYTHON".to_string()],
-                env,
-                exit_grace: tool.exit_grace,
-                exe_label: EXE_LABEL.to_string(),
-            };
-            let made = Bridge::new(spec, bridge::new_token());
+            let made = Bridge::new(Spec { id: tool.id.clone(), exit_grace: tool.exit_grace }, bridge::new_token());
             let urls = if urls.is_empty() { String::new() } else { serde_json::Value::Object(urls.clone()).to_string() };
             native::install(&made, &root, tool, view.mode(), demo, &urls);
-            if tool.id == nippou::ID {
-                let (weak, secret) = (Arc::downgrade(&made), secret);
-                made.set_on_ask(move |ask| if let (Some(ask), Some(bridge)) = (ask, weak.upgrade()) {
-                    nippou::begin(&bridge, &secret, ask);
-                });
-            }
             bridges.insert(tool.id.clone(), made);
         }
         Arc::new(Self {
@@ -206,7 +160,6 @@ impl Shell {
             shim: Mutex::new(None),
             prepared: Mutex::new(None),
             opened: Mutex::new(None),
-            portal_restarts: Mutex::new(Vec::new()),
         })
     }
 
@@ -215,7 +168,7 @@ impl Shell {
     ///     デスクトップ版の窓の×・終了では、日報の打ちかけはまだ保存されません:
     ///     保存するようにしてください
     ///
-    /// 画面のデータは Python には無く、画面の中にしか無い。大きなタブの画面に頼み
+    /// 打ちかけは画面の中にしか無い。大きなタブの画面に頼み
     /// (`window.__shell.prepareClose()` → 各ツールの枠へ)、返事([`Shell::screens_prepared`])
     /// を待つ。`false`(置けずに「閉じない」を選ばれた)なら終えない。
     /// 返事が来ない(画面が固まっている)ときは上限で進む ── 窓が閉じられなくなるよりよい。
@@ -257,40 +210,7 @@ impl Shell {
         slot.as_ref().is_some_and(|tools| tool.is_none_or(|t| tools.iter().any(|x| x == t)))
     }
 
-    /// 入口の Python が知らせずに終わった(落ちた)。
-    ///
-    /// 以前は大きなタブの画面ごと読み直していた(`location.reload()`)── **全タブの
-    /// ツールの画面が読み直され、打ちかけが全部消えていた。** とんでもない話である。
-    /// 画面は読み直さず、大設定に知らせを出し、**入口の Python だけ**を起こし直す
-    /// (画面の部品は exe が返すので、大きなタブの画面はそのまま動く。合言葉も同じ)。
-    pub fn portal_lost(self: &Arc<Self>) {
-        if self.exiting.load(Ordering::SeqCst) {
-            return; // 終えるために標準入力を閉じた(落ちたのではない)
-        }
-        self.tell_shell("window.__shell && window.__shell.portalLost && window.__shell.portalLost()");
-        let allowed = {
-            let mut times = self.portal_restarts.lock().unwrap();
-            let now = Instant::now();
-            times.retain(|at| now.duration_since(*at) < PORTAL_RESTART_WINDOW);
-            if times.len() >= PORTAL_RESTARTS {
-                false
-            } else {
-                times.push(now);
-                true
-            }
-        };
-        if !allowed {
-            crate::places::shell_log(&self.root, "入口の Python が続けて落ちたので、自分では起こし直しません");
-            self.tell_shell(&format!(
-                "window.__shell && window.__shell.portalDown && window.__shell.portalDown({})",
-                js_string("続けて止まったので、自動では起こし直しません。大設定の「もう一度開く」で起こし直せます")
-            ));
-            return;
-        }
-        self.restart_portal();
-    }
-
-    /// 入口の Python だけを起こし直す(画面は読み直さない)。済んだら大きなタブの画面に知らせる
+    /// 入口だけを起こし直す(画面は読み直さない)。済んだら大きなタブの画面に知らせる
     pub fn restart_portal(self: &Arc<Self>) {
         let bridge = self.portal_bridge().clone();
         bridge.mark_restarting();
@@ -301,11 +221,11 @@ impl Shell {
             }
             bridge.finish_restart();
             if bridge.phase() == Phase::Started {
-                crate::places::shell_log(&me.root, "入口の Python を起こし直しました(画面は読み直していません)");
+                crate::places::shell_log(&me.root, "入口を起こし直しました(画面は読み直していません)");
                 me.tell_shell("window.__shell && window.__shell.portalBack && window.__shell.portalBack()");
             } else {
                 let reason = bridge.failure().map(|f| f.message).unwrap_or_default();
-                crate::places::shell_log(&me.root, &format!("入口の Python を起こし直せませんでした: {reason}"));
+                crate::places::shell_log(&me.root, &format!("入口を起こし直せませんでした: {reason}"));
                 me.tell_shell(&format!(
                     "window.__shell && window.__shell.portalDown && window.__shell.portalDown({})",
                     js_string(&reason)
@@ -314,12 +234,12 @@ impl Shell {
         });
     }
 
-    /// 全部の Python を終えているところか
+    /// 全部のツールを終えているところか
     pub fn is_exiting(&self) -> bool {
         self.exiting.load(Ordering::SeqCst)
     }
 
-    /// もう起こし直さない(標準入力を閉じた入口が「落ちた」に見えても)
+    /// もう起こし直さない
     pub fn set_exiting(&self) {
         self.closing.store(true, Ordering::SeqCst); // 各ツールの「終了してよい」で、×の終わり方を始めない
         self.exiting.store(true, Ordering::SeqCst);
@@ -353,7 +273,7 @@ impl Shell {
         &self.bridges[crate::catalog::PORTAL]
     }
 
-    /// 入口と全ツールの Python(入口が先)
+    /// 入口と全ツール(入口が先)
     pub fn all_bridges(&self) -> Vec<(&Tool, Arc<Bridge>)> {
         self.catalog.all().filter_map(|t| Some((t, self.bridges.get(&t.id)?.clone()))).collect()
     }
@@ -377,9 +297,9 @@ impl Shell {
         }
     }
 
-    /// そのツールの Python だけを起こし直す(窓は閉じない)。
+    /// そのツールだけを起こし直す(窓は閉じない)。
     ///
-    /// 看板のモード切替(`restart_app`)と、「もう一度開く」で使う。前の Python は
+    /// 看板のモード切替(`restart_app`)と、「もう一度開く」で使う。前の代は
     /// 最後の書き戻しを済ませてから終わる(待つ上限はツールごと)。
     pub fn restart_tool(self: &Arc<Self>, tool: &str, reload_frame: bool) -> Result<(), String> {
         let bridge = self.bridge(tool).ok_or_else(|| format!("知らないツールです: {tool}"))?.clone();
@@ -439,7 +359,7 @@ impl Shell {
             .collect()
     }
 
-    /// 全部の Python を終える(並べて待つ。いちばん長いツールの分だけ掛かる)
+    /// 全部のツールを終える(並べて待つ。いちばん長いツールの分だけ掛かる)
     pub fn shutdown_all(&self) {
         self.shutdown_all_within(Duration::MAX);
     }

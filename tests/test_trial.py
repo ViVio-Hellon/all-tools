@@ -1,4 +1,4 @@
-"""「試しに起動.bat」の中身(`scripts/make_trial.py`・`scripts/trial/trial.py`)
+"""「試しに起動.bat」の中身(`scripts/make_trial.py`・exe の `--trial`)
 
 ふだんの設定と共有がある PC の代わりを作り、試しの一式を本当に動かす。**ふだんの設定・手元のデータ・
 共有は1バイトも変わらない**こと、試しの設定がどこも外を指していないことを確かめる。
@@ -42,16 +42,17 @@ class TrialTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="業務 (試し)_")).resolve()      # 短い形の道(RUNNER~1)を戻す
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        exe = self.tmp / "AllTools.exe"
-        exe.write_bytes(b"MZ-fake")
+        if not find():
+            self.skipTest("外枠がありません(cd src-tauri && cargo build -p alltools-core)")
         self.top = self.tmp / "展開した所"
-        make_trial.build(Path(find() or exe), self.top)
+        make_trial.build(Path(find()), self.top)
         self.usual, self.share = self.tmp / "ふだん", self.tmp / "共有"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(PREFIXES)}
         self.env.update(LOCALAPPDATA=str(self.usual / "Local"), APPDATA=str(self.usual / "Roaming"),
                         ALLTOOLS_QUIET="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
-        if find():
-            self.env["ALLTOOLS_TEST_EXE"] = find()
+        # 「試しに起動.bat」が起こすのと同じ、一式の中の exe
+        self.exe = self.top / "日報複合ツール" / "日報複合ツール.exe"
+        self.exe.chmod(0o755)
 
     def make_usual(self) -> None:
         """ふだん使っている PC: 5つの設定と手元の DB、共有のファイル。"""
@@ -84,7 +85,7 @@ class TrialTests(unittest.TestCase):
         self.live.commit()
 
     def run_trial(self, *args: str, timeout: float = 100) -> tuple:
-        done = subprocess.run([sys.executable, str(self.top / "中身" / "trial.py"), *args], env=self.env,
+        done = subprocess.run([str(self.exe), "--trial", *args], env=self.env,
                               cwd=str(self.top), capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
         return done.returncode, (done.stdout + done.stderr).decode("utf-8", "replace")
 
@@ -133,8 +134,6 @@ class TrialTests(unittest.TestCase):
         self.assertIn("見本を使います: 点検表", said)
 
     def test_ブラウザ版で動かして止める(self) -> None:
-        if not find():
-            self.skipTest("外枠がありません")
         self.make_usual()
         before = (digest(self.usual), digest(self.share))
         code, said = self.run_trial("--browser", "--no-browser")

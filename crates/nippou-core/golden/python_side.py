@@ -20,7 +20,9 @@ import sys
 from dataclasses import fields
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+#: この版に Python は無い。正解を作り直すときだけ、前の版の一式を指す(ALLTOOLS_TEST_OLD_ROOT)
+HERE = Path(__file__).resolve().parents[3]
+ROOT = Path(os.environ.get("ALLTOOLS_TEST_OLD_ROOT", "").strip() or HERE)
 NIPPOU = ROOT / "tools" / "nippou"
 
 #: 変換ツールが集計する直(converter/run.py と同じ)

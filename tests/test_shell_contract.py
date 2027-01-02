@@ -1,23 +1,28 @@
-"""外枠(Rust/Tauri、`src-tauri/`)と、入口・各ツール(Python・JS)との取り決め
+"""exe(Rust、`src-tauri/`)と、入口・各ツールの画面(JS)との取り決め
 
 言語をまたぐ取り決めは、片方だけ直すと**黙って**食い違う(既定の値で動いてしまう・
 頼みごとが届かない)。ここでソースを突き合わせて見つける。
+
+文中の `test_shell_frames_browser.py`・`test_shell_close_browser.py`・`test_settings_browser.py` は既定ブランチにある
+(画面の JS を本物のブラウザで動かす試験)。JS が既定ブランチと同じことは `test_parts.py` が見る。
 """
 from __future__ import annotations
 
 import json
 import re
-import sys
 import unittest
 from pathlib import Path
 
 import tests  # noqa: F401  (一時フォルダへ向ける)
 
-from portal import app_config, catalog as catalog_mod, instance_guard
+from tests import _tools
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST = ROOT / "src-tauri" / "src"
 CORE = ROOT / "src-tauri" / "core" / "src"      # 窓を使わない側(ブラウザ版・起動確認・停止)
+
+
+BIZ = ROOT / "src-tauri" / "biz" / "src"        # 業務の処理
 
 
 def rust(name: str) -> str:
@@ -25,17 +30,35 @@ def rust(name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+class NoPythonTests(unittest.TestCase):
+    def test_動かすものの中にPythonが無い(self) -> None:
+        """この版は Python の無い PC で動く。画面の部品・設定・起動ファイルの中に紛れ込ませない。"""
+        left = [str(p.relative_to(ROOT)) for top in ("portal", "tools", "config", "docs") for p in (ROOT / top).rglob("*.py")]
+        left += [p.name for p in ROOT.glob("*.py")] + [p.name for p in ROOT.glob("requirements*.txt")]
+        self.assertEqual(left, [])
+
+    def test_起動ファイルもexeもPythonを起こさない(self) -> None:
+        starts = [*ROOT.glob("*.bat"), *ROOT.glob("*.vbs"), *(ROOT / "scripts").glob("*.bat"), *(ROOT / "scripts").glob("*.vbs"), *(ROOT / "scripts" / "trial").glob("*.bat"), *(ROOT / "tools").glob("*/*.bat"), *(ROOT / "tools").glob("*/*.vbs")]
+        self.assertTrue(starts)
+        for path in starts:
+            with self.subTest(path=path.name):
+                text = path.read_bytes().decode("cp932")
+                self.assertNotRegex("\n".join(line for line in text.splitlines() if not re.match(r"\s*(rem\b|::|')", line, re.I)), r"(?i)python|\.py\b")
+        for path in [*RUST.glob("*.rs"), *CORE.rglob("*.rs"), *BIZ.rglob("*.rs")]:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r'Command::new\([^)]*(python|\bpy\b)|bridge\.py"')
+
+
 class CatalogTests(unittest.TestCase):
     """`config/tools.json` は外枠と入口が同じものを読む。"""
 
     def setUp(self) -> None:
-        self.raw = json.loads((ROOT / "config" / "tools.json").read_text(encoding="utf-8"))
-        self.catalog = catalog_mod.load()
+        self.raw = _tools.listing()
 
-    def test_各ツールの置き場所に入口がある(self) -> None:
-        for tool in self.catalog.tools:
+    def test_各ツールの置き場所に画面と設定がある(self) -> None:
+        for tool in _tools.tools():
             with self.subTest(tool=tool.id):
-                for name in ("bridge.py", "start_app.py", "config/app.json", "app/static"):
+                for name in ("config/app.json", "app/static", "app/templates"):
                     self.assertTrue((tool.dir / name).exists(), f"{tool.dir / name}")
 
     def test_宛先と名前は英小文字で重ならない(self) -> None:
@@ -49,35 +72,20 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.raw["portal"]["id"], "portal")
         self.assertIn('pub const PORTAL: &str = "portal";', rust("catalog.rs"))
 
-    def test_環境変数の頭はツールが読む名前と同じ(self) -> None:
-        """外枠は <頭>_TOKEN を渡す。ツールの bridge.py がその名前を読んでいること。"""
-        for tool in self.catalog.tools:
-            with self.subTest(tool=tool.id):
-                bridge = (tool.dir / "bridge.py").read_text(encoding="utf-8")
-                self.assertIn(tool.token_env, bridge)
-        self.assertIn('format!("{}_TOKEN", self.env_prefix)', rust("catalog.rs"))
-        self.assertIn('format!("{}_PYTHON", self.env_prefix)', rust("catalog.rs"))
-        self.assertIn("ALLTOOLS_TOKEN", (ROOT / "bridge.py").read_text(encoding="utf-8"))
-
     def test_手元の領域の名前はツールの設定と同じ(self) -> None:
-        for tool in self.catalog.tools:
+        for tool in _tools.tools():
             with self.subTest(tool=tool.id):
-                self.assertEqual(tool.local_dir_name, tool.app_config().get("local_dir_name"))
+                self.assertEqual(tool.local_dir_name, tool.config.get("local_dir_name"))
 
-
-class OriginTests(unittest.TestCase):
-    def test_宛先の頭の作り方はPythonとRustで同じ(self) -> None:
-        catalog_rs = rust("catalog.rs")
-        self.assertIn('format!("http://{scheme}.localhost")', catalog_rs)
-        self.assertIn('format!("{scheme}://localhost")', catalog_rs)
-        expected = "http://kanban.localhost" if sys.platform == "win32" else "kanban://localhost"
-        self.assertEqual(app_config.origin_of("kanban"), expected)
-
-    def test_ツールへ渡すHostは各ツールが受け付ける名前(self) -> None:
-        relay = rust("relay.rs")
-        self.assertIn('pub const TOOL_HOST: &str = "app.localhost";', relay)
-        self.assertIn('pub const TOOL_ORIGIN: &str = "http://app.localhost";', relay)
-        self.assertIn("app.localhost", app_config.BRIDGE_HOSTS)
+    def test_手元の領域の名前とアプリIDは前の版から変えない(self) -> None:
+        """変えると、前の版で入力したデータが見えなくなる・前の版と同時に動いてしまう。"""
+        self.assertEqual({t.id: (t.config["app_id"], t.local_dir_name) for t in _tools.tools()}, {
+            "nippou": ("nlm.nippou-tool", "NippouTool"),
+            "kanban": ("nlm.kanban-system", "KanbanSystem"),
+            "calendar": ("nlm.line-calendar", "LineCalendar"),
+            "inspection": ("nlm.inspection-sheet-print", "InspectionSheetPrint"),})
+        app = _tools.read(ROOT / "config" / "app.json")
+        self.assertEqual((app["app_id"], app["local_dir_name"]), ("nlm.all-tools", "AllTools"))
 
 
 class ServicesTests(unittest.TestCase):
@@ -129,25 +137,16 @@ class VersionTests(unittest.TestCase):
     def test_exeの名前(self) -> None:
         cargo = (ROOT / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
         self.assertRegex(cargo, r'(?m)^name = "AllTools"$')
-        self.assertIn("AllTools.exe", instance_guard.DESKTOP_EXES)
-        self.assertIn("日報複合ツール.exe", instance_guard.DESKTOP_EXES)
-        self.assertEqual(instance_guard.DESKTOP_EXES[0], "日報複合ツール.exe", "配るときの名前が先")
-        # 名前を変える前(1.3.x まで)に配った exe が置いたままでも、デスクトップ版として見つける
-        self.assertIn("統合ツール.exe", instance_guard.DESKTOP_EXES)
+        self.assertIn('pub const EXE: &str = "日報複合ツール.exe";', (BIZ / "make_dist.rs").read_text(encoding="utf-8"), "配るときの名前")
 
 
 class InstanceNameTests(unittest.TestCase):
-    """ブラウザ版(Python)とデスクトップ版(Rust)が同じ名前の錠を見る。"""
-
-    def test_錠の名前の作り方はPythonとRustで揃っている(self) -> None:
+    def test_錠の名前は前の版と同じ(self) -> None:
+        """前の版の窓・ブラウザ版と同時に動かないために、同じ名前の錠を見る。"""
         source = rust("instance.rs")
         for suffix in ("instance", "desktop", "browser"):
             self.assertIn(f'format!("{{base}}.{suffix}")', source)
-            self.assertTrue(instance_guard.names()[suffix if suffix == "instance" else suffix]
-                            .endswith(f".{suffix}"))
         self.assertIn('format!("Local\\\\{name}")', source)
-        self.assertIn('"._-"', source)
-        self.assertEqual(instance_guard.base_name(), "nlm.all-tools")
         self.assertIn('"nlm.all-tools"', source)
 
 
@@ -172,37 +171,6 @@ class DialogTests(unittest.TestCase):
         """大きなタブの画面とツールの画面が記録に「[確認ダイアログ: native/replaced]」を残すことは
         `test_shell_frames_browser.py` の DialogTests。ここは起動確認がその記録を読むこと。"""
         self.assertIn("確認ダイアログ", (ROOT / "scripts" / "desktop_smoke.py").read_text(encoding="utf-8"))
-
-
-
-class ConsoleEncodingTests(unittest.TestCase):
-    """Windows のコマンドの日本語の出力(Shift-JIS)で、ツールが起動できなくならない。
-
-    tasklist はそのプロセスが無いとき「情報: 指定された条件に一致するタスクは…」と返す。
-    外枠が Python を UTF-8 モード(`-X utf8`)で起こしていたため、これを UTF-8 で読もうとして
-    落ち、日報が起動できなかった(前の起動の印が残っていたとき)。
-    """
-
-    FILES = ("portal/browser_tools.py", "tools/nippou/launch_guard.py", "tools/kanban/launch_guard.py",
-             "tools/calendar/launch_guard.py", "tools/inspection/launch_guard.py")
-
-    def test_ツールのPythonをUTF8モードで起こさない(self) -> None:
-        bridge = rust("bridge.rs")
-        self.assertNotIn('.arg("utf8")', bridge)
-        self.assertIn('.env_remove("PYTHONUTF8")', bridge)
-
-    def test_tasklistとwmicはコンソールの文字コードで_読めない字は置き換えて読む(self) -> None:
-        for name in self.FILES:
-            source = (ROOT / name).read_text(encoding="utf-8")
-            calls = re.findall(r"subprocess\.run\((?:[^()]|\([^()]*\))*\)", source, re.S)
-            calls = [c for c in calls if "tasklist" in c or "wmic" in c]
-            with self.subTest(file=name):
-                self.assertTrue(calls)
-                for call in calls:
-                    self.assertIn("encoding=CONSOLE_ENCODING", call)
-                    self.assertIn('errors="replace"', call)
-                self.assertIn('CONSOLE_ENCODING = "oem" if os.name == "nt" else None', source)
-                self.assertNotRegex(source, r"\bout\.stdout\b(?! or)")
 
 
 
@@ -244,7 +212,7 @@ class ThemeDefaultTests(unittest.TestCase):
     def test_入口と説明書はライト(self) -> None:
         self.assertIn('data-theme="{{ theme or \'light\' }}"',
                       self.text("portal", "templates", "shell.html").split("<head>")[0])
-        self.assertIn('return value if value in THEMES else "light"', self.text("portal", "user_settings.py"))
+        self.assertIn('unwrap_or("light")', self.text("src-tauri", "biz", "src", "portal", "settings.rs"))
         for page in (ROOT / "portal" / "static" / "manual").glob("*.html"):
             with self.subTest(page=page.name):
                 self.assertIn('<html lang="ja" data-theme="light">', page.read_text(encoding="utf-8"))
@@ -265,12 +233,7 @@ class ThemeDefaultTests(unittest.TestCase):
         self.assertIn("const DEFAULT = 'light';", self.text("tools", "kanban", "app", "static", "js", "theme.js"))
 
     def test_カレンダーと点検表はライト(self) -> None:
-        self.assertIn("value = get(KEY_THEME, THEME_LIGHT)",
-                      self.text("tools", "calendar", "calendar_app", "settings.py"))
-        # 点検表は VER2.4.0 から theme_choice。選んでいなければ既定(大設定に従う)、サーバが描くのはライト
-        service = self.text("tools", "inspection", "app", "services", "settings_service.py")
-        self.assertIn('return value if value in THEMES else THEME_DEFAULT', service)
-        self.assertIn('return self.theme_choice() == "dark"', service)
+        self.assertIn('unwrap_or("light")', self.text("src-tauri", "biz", "src", "calendar", "desk.rs"))
         self.assertIn('const DEFAULT = "light";', self.text("tools", "inspection", "app", "static", "js", "theme.js"))
 
 
@@ -360,21 +323,13 @@ class LostToolTests(unittest.TestCase):
     # ツールが落ちても枠は読み直さず知らせを重ねる・ブラウザ版は印が消えるまで終わったとしない は
     # `test_shell_frames_browser.py` の LostToolTests・BrowserEndedTests
 
-    def test_入口が落ちても窓ごと読み直さない(self) -> None:
-        """外枠(Rust)の側。大きなタブの画面が知らせを出す(portalLost / portalBack / portalDown)のは
-        `test_shell_frames_browser.py` の LostToolTests。"""
-        main = rust("main.rs")
-        self.assertNotIn('tell_shell("location.reload()")', main)
-        self.assertIn("lost_shell.portal_lost()", main)
-        shell_rs = rust("shell.rs")
-        self.assertIn("pub fn portal_lost(self: &Arc<Self>)", shell_rs)
-        restart = between(shell_rs, "pub fn restart_portal(", "\n    }\n")
+    def test_入口を起こし直しても窓ごと読み直さない(self) -> None:
+        """入口は exe の中にあるので、ひとりでに落ちて起こし直すことは無い(1つの頼みの中の失敗は、その頼みだけが
+        失敗になる ── Rust の試験 `bridge.rs`)。本人が「もう一度開く」を押したときも、全部のタブは読み直さない。"""
+        self.assertNotIn('tell_shell("location.reload()")', rust("main.rs"))
+        restart = between(rust("shell.rs"), "pub fn restart_portal(", "\n    }\n")
         self.assertIn("finish_restart()", restart)
         self.assertNotIn("location.reload", restart)
-        self.assertIn("if self.exiting.load(Ordering::SeqCst)", shell_rs, "終えるときに起こし直さない")
-        # 外枠が呼ぶ口の名前(画面の側はこの名前で呼んで確かめている)
-        for name in ("portalLost()", "portalBack()", "portalDown("):
-            self.assertIn(f"window.__shell.{name}", shell_rs)
         self.assertIn("Some(t) if t.is_portal() =>", rust("services.rs"))
 
 

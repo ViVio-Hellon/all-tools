@@ -11,27 +11,27 @@
 //! --status [--text]   状態。0 = 使える / 2 = 準備中 / 1 = 動いていない
 //! --stop [--force]    停止。0 = 止めた / 3 = 処理中・未保存なので止めない / 1 = 止められない
 //! --check             実行環境の確認だけして終わる(start.bat --check)
-//! --csv-day           標準入力の日報1日ぶんの集計から、**正式な**集計CSV 3本と説明2つを作り、標準出力へ返す
-//!                     (日報が書く。同じく何も開かず、どこにも書かない。`csv_day.rs`)
-//! --csv-check         標準入力の日報1日ぶんから集計CSV 3本を作り、標準出力へ返す(日報が裏で使う。
-//!                     何も開かず、どこにも書かず、動いている画面にも触らない。`csv_check.rs`)
+//! --make-dist         配布用フォルダを作る(scripts\\make_dist.bat。`--out 場所 --zip --no-settings --force --exe 入れるexe`)
+//! --trial             試しに起動.bat。設定とデータの写しだけで動かす(`--prepare` は写すだけ。ほかは続きの引数どおり)
 //! --can-ask           人が答えられる窓から呼ばれたか(0 = はい。stop.bat が質問の前に使う)
 //! ```
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::bridge::{self, Phase};
+use alltools_biz::make_dist;
+use alltools_biz::trial::{Trial, PREFIXES};
+
+use crate::bridge::Phase;
 use crate::catalog::Catalog;
 use crate::instance::{self, sys::Held, Claim, BROWSER, DESKTOP};
 use crate::shell::{Shell, View};
-use crate::{browser, config, control, logs, places, process, stopping, web};
+use crate::{browser, config, control, logs, old_version, places, process, stopping, web};
 
 /// 同じものを2つ起こしたとき、動いている方の準備を待つ上限(ランチャーは最大300秒まで待つ)
 const REUSE_WAIT: Duration = Duration::from_secs(280);
@@ -41,8 +41,6 @@ const TOOL_READY_WAIT: Duration = Duration::from_secs(240);
 const FIRST_SCREEN_WAIT: Duration = Duration::from_secs(30);
 /// 前の起動が終わるのを待つ上限
 const GONE_WAIT: Duration = Duration::from_secs(45);
-/// 1.5.139 までのブラウザ版(Python が待ち受ける)の番号
-const OLD_PORTS: std::ops::RangeInclusive<u16> = 8700..=8709;
 
 const KNOWN: [&str; 12] = [
     "--browser", "--launcher-protocol", "--console", "--no-browser", "--demo", "--status", "--text", "--stop", "--force",
@@ -77,17 +75,19 @@ fn unknown(args: &[String]) -> Option<String> {
 }
 
 pub fn run(args: &[String], desktop: Option<Desktop>) -> i32 {
-    if args == ["--csv-check"] {
-        return crate::csv_check::run();
-    }
-    if args == ["--csv-day"] {
-        return crate::csv_day::run();
-    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let mode = if has("--browser") { BROWSER } else { DESKTOP };
     process::keep_std_handles_private();
     if has("--can-ask") {
         return i32::from(!process::can_ask());
+    }
+    if args.first().is_some_and(|a| a == "--make-dist") {
+        process::attach_console();
+        return make_dist(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "--trial") {
+        process::attach_console();
+        return trial(&args[1..], desktop);
     }
     let root = places::app_root();
     let catalog = Catalog::load(&root);
@@ -123,7 +123,7 @@ pub fn run(args: &[String], desktop: Option<Desktop>) -> i32 {
         Ok(catalog) => catalog,
         Err(reason) => {
             let why = format!(
-                "日報複合ツールの一式を読めません。\n\n{reason}\n\n日報複合ツール.exe は、一式のフォルダ(config\\tools.json と bridge.py がある所)の直下に置いてください。\n(ショートカットを作るのは大丈夫です)"
+                "日報複合ツールの一式を読めません。\n\n{reason}\n\n日報複合ツール.exe は、一式のフォルダ(config\\tools.json と portal がある所)の直下に置いてください。\n(ショートカットを作るのは大丈夫です)"
             );
             control::emit_error(mode, "config_error", &why);
             process::notice(&why);
@@ -137,6 +137,85 @@ pub fn run(args: &[String], desktop: Option<Desktop>) -> i32 {
         Some(window) => run_desktop(catalog, has("--demo"), window),
         None => {
             control::emit_error(DESKTOP, "internal", "この実行ファイルは窓を持っていません");
+            1
+        }
+    }
+}
+
+fn make_dist(args: &[String]) -> i32 {
+    let root = places::app_root();
+    let mut want = make_dist::Want { out: None, stamped: false, settings: true, force: false, zip: false, exe: std::env::current_exe().unwrap_or_default() };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--zip" => want.zip = true,
+            "--force" => want.force = true,
+            "--no-settings" => want.settings = false,
+            "--out" | "--exe" => match rest.next() {
+                Some(path) if arg == "--out" => want.out = Some(path.into()),
+                Some(path) => want.exe = path.into(),
+                None => {
+                    control::out_line(&format!("{arg} のあとに場所がありません"));
+                    return 1;
+                }
+            },
+            other => {
+                control::out_line(&format!("知らない引数です: {other}"));
+                return 1;
+            }
+        }
+    }
+    match make_dist::build(&root, &want, chrono::Local::now().naive_local()) {
+        Ok((_, lines)) => {
+            control::out_line(&lines.join("\n"));
+            0
+        }
+        Err(make_dist::Refused::No(why) | make_dist::Refused::Io(why)) => {
+            control::out_line(&format!("[エラー] {why}"));
+            1
+        }
+    }
+}
+
+/// 試しに起動。**環境を写しへ向けてから**、ふだんと同じ起動・確認・停止をする
+fn trial(args: &[String], desktop: Option<Desktop>) -> i32 {
+    let root = places::app_root();
+    // ふだんの一式で流すと、ふだんの錠と止め合う。試しの一式(make_trial)だけで動く
+    if !Catalog::load(&root).is_ok_and(|c| c.app_id.ends_with(".trial")) {
+        control::out_line("[エラー] これは試しの一式ではありません。zip を全部展開してから「試しに起動.bat」を押してください。");
+        return 1;
+    }
+    let trial = Trial::new(&root, &control::out_line);
+    let asking = args.iter().any(|a| a == "--status" || a == "--stop");
+    if !asking {
+        if let Err(why) = trial.prepare() {
+            control::out_line(&format!("[エラー] {why}"));
+            return 1;
+        }
+        if args.iter().any(|a| a == "--prepare") {
+            return 0;
+        }
+    }
+    let env = trial.env();
+    for (name, _) in std::env::vars_os() {
+        if PREFIXES.iter().any(|p| name.to_string_lossy().starts_with(p)) {
+            std::env::remove_var(name);
+        }
+    }
+    for (name, value) in env {
+        std::env::set_var(name, value);
+    }
+    if asking {
+        return run(args, desktop);
+    }
+    let null = std::process::Stdio::null;
+    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(args).current_dir(trial.data()).stdin(null()).stdout(null()).stderr(null()).spawn()) {
+        Ok(_) => {
+            control::out_line("起動しました。この窓は閉じます。");
+            0
+        }
+        Err(why) => {
+            control::out_line(&format!("[エラー] 起動できません: {why}"));
             1
         }
     }
@@ -222,8 +301,7 @@ fn other_mode(mode: &'static str, running: &str) -> Entry {
     Entry::Done(1)
 }
 
-/// 1.5.139 以前が動いている。止め方はその版の決まり(`process_manager.py`)に任せ、
-/// 処理中などで止まらなければ、動いている方を使う
+/// 1.5.139 以前が動いている。ふつうに止め(`old_version.rs`)、処理中などで止まらなければ、動いている方を使う
 fn old_version(mode: &'static str, running: &'static str, open: bool, tried: &mut bool) -> Option<Entry> {
     if running != mode {
         return Some(other_mode(mode, running));
@@ -236,11 +314,11 @@ fn old_version(mode: &'static str, running: &'static str, open: bool, tried: &mu
         control::emit_error(mode, "internal", why);
         return Some(Entry::Done(1));
     }
-    let (port, pid) = OLD_PORTS.filter_map(|p| Some((p, old_health(p)?))).next()?;
+    let (port, pid) = old_version::find()?;
     if !*tried {
         *tried = true;
         control::emit_progress(mode, "前の版を終わらせています");
-        let answer = python("process_manager.py", &[], Duration::from_secs(40));
+        let answer = old_version::stop(false);
         logs::info(&format!("前の版(Python が待ち受けるブラウザ版)を終わらせます: {answer:?}"));
         if matches!(answer, Some((_, 0))) {
             return None;
@@ -253,19 +331,6 @@ fn old_version(mode: &'static str, running: &'static str, open: bool, tried: &mu
         open_browser(&url);
     }
     Some(Entry::Done(0))
-}
-
-/// その番号で待ち受けているのが 1.5.139 以前の入口なら、その pid
-fn old_health(port: u16) -> Option<u32> {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    stream.write_all(format!("GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).ok()?;
-    let mut text = Vec::new();
-    let _ = stream.take(64 * 1024).read_to_end(&mut text);
-    let text = String::from_utf8_lossy(&text);
-    let v: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
-    (v["app_id"].as_str() == Some(&config::app_id())).then(|| v["pid"].as_u64())?.map(|p| p as u32)
 }
 
 /// 同じモードでもう動いている。動いている方を使う(契約 §3)
@@ -333,7 +398,7 @@ fn begin(catalog: Catalog, demo: bool, view: View) -> Arc<Shell> {
     shell
 }
 
-/// 入口の Python に訊く(管理者以外停止の途中か・最初の画面を待つ時間・最初に開くタブ)
+/// 入口に訊く(管理者以外停止の途中か・最初の画面を待つ時間・最初に開くタブ)
 fn ask_portal(shell: &Shell) -> Option<Value> {
     match shell.portal_bridge().call_json("GET", "/api/control", &json!({}), Duration::from_secs(30)) {
         Ok((200, v)) => {
@@ -432,7 +497,7 @@ pub fn prepare(shell: Arc<Shell>) {
     });
 }
 
-/// 窓に画面が出るまで待つ。**出ないうちは「使えます」と知らせない**(Python の準備ができても、
+/// 窓に画面が出るまで待つ。**出ないうちは「使えます」と知らせない**(ツールの準備ができても、
 /// WebView の用意が遅い PC では窓がまだ白い)。終わり始めたら偽
 fn wait_window(shell: &Shell, first: &str) -> bool {
     control::set_stage("画面を開いています");
@@ -467,7 +532,7 @@ fn run_browser(catalog: Catalog, demo: bool, open: bool) -> i32 {
         Entry::Done(code) => return code,
         Entry::Second => return 0,
     };
-    // **Python を起こす前に**、入口と全ツールの分を開けておく(番号をツールへ知らせるため)
+    // **ツールを起こす前に**、入口と全ツールの分を開けておく(番号をツールへ知らせるため)
     let start = || -> std::io::Result<_> {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let mut listeners = Vec::new();
@@ -496,10 +561,10 @@ fn run_browser(catalog: Catalog, demo: bool, open: bool) -> i32 {
         let _ = tell_stop.send(true);
     });
     for (tool, bridge) in shell.all_bridges() {
-        let (portal, for_quit, own, for_stop, for_lost) = (tool.is_portal(), shell.clone(), bridge.clone(), shell.clone(), shell.clone());
+        let (portal, for_quit, own, for_stop) = (tool.is_portal(), shell.clone(), bridge.clone(), shell.clone());
         bridge.set_on_quit(move || {
             if portal {
-                // 入口の Python が自分で「終了してよい」と言うのは、管理者以外停止の頼み直しだけ
+                // 入口が自分で「終了してよい」と言うのは、管理者以外停止の頼み直しだけ
                 stopping::force_close(for_quit.clone());
             } else if !for_quit.is_exiting() && !for_quit.closing.load(std::sync::atomic::Ordering::SeqCst) {
                 // そのツールの画面の「終了」。そのツールだけ終わる(タブに知らせが出る)
@@ -508,11 +573,6 @@ fn run_browser(catalog: Catalog, demo: bool, open: bool) -> i32 {
             }
         });
         bridge.set_on_remote_stop(move || stopping::force_close(for_stop.clone()));
-        bridge.set_on_lost(move || {
-            if portal {
-                for_lost.portal_lost();
-            }
-        });
     }
     prepare(shell.clone());
     browser::watch(shell.clone());
@@ -560,11 +620,9 @@ fn stop(force: bool) -> (String, i32) {
     if s.pid.is_none() && s.state != "stopped" {
         thread::sleep(Duration::from_secs(1)); // 起動した直後の exe なら、すぐ状態を書く
         if control::seen().pid.is_none() {
-            // 入れ替える前の版(1.5.139 まで)が動いている。止め方はその版の決まりに任せる
-            let args: &[&str] = if force { &["--force"] } else { &[] };
-            if let Some((text, code)) = python("process_manager.py", args, Duration::from_secs(50)) {
-                let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("止めました").to_string();
-                return (line, code);
+            // 入れ替える前の版(1.5.139 まで)が動いている
+            if let Some(answer) = old_version::stop(force) {
+                return answer;
             }
         }
     }
@@ -574,60 +632,29 @@ fn stop(force: bool) -> (String, i32) {
 fn check() -> i32 {
     control::out_line(&format!("外枠: {} {}", config::display_name(), config::version()));
     control::out_line(&format!("本体: {}", config::app_root().display()));
-    match python("start_app.py", &["--check"], Duration::from_secs(120)) {
-        Some((text, code)) => {
-            control::out_line(text.trim_end());
-            code
-        }
-        None => {
-            control::out_line("[エラー] Python が見つかりません(または起動できません)。");
-            control::out_line("https://www.python.org/downloads/ から入れ、最初の画面で「Add python.exe to PATH」に必ずチェックを入れてください。");
-            1
-        }
+    let wrong = problems(&config::app_root(), &config::local_root());
+    if wrong.is_empty() {
+        control::out_line("問題はありません");
+        return 0;
     }
+    for line in &wrong {
+        control::out_line(&format!("[エラー] {line}"));
+    }
+    1
 }
 
-/// 一式の Python を1つ動かして、出力と終了コードを受け取る。Python が無ければ `None`
-fn python(script: &str, args: &[&str], limit: Duration) -> Option<(String, i32)> {
-    for (program, first) in bridge::python_candidates(&["ALLTOOLS_PYTHON".to_string()]) {
-        let mut command = Command::new(&program);
-        command
-            .args(first)
-            .arg(config::app_root().join(script))
-            .args(args)
-            .current_dir(std::env::temp_dir())
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // 窓を出さない
-        let Ok(mut child) = command.spawn() else { continue };
-        let mut out = child.stdout.take()?;
-        let reader = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = out.read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).replace('\r', "")
-        });
-        let end = Instant::now() + limit;
-        let code = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.code().unwrap_or(1),
-                _ if Instant::now() > end => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Some((format!("{script} が終わりません"), 1));
-                }
-                _ => thread::sleep(Duration::from_millis(50)),
-            }
-        };
-        let text = reader.join().unwrap_or_default();
-        if text.trim().is_empty() && code != 0 {
-            continue; // Microsoft Store へ案内するだけの代役(何も言わずに終わる)
-        }
-        return Some((text, code));
+/// 起動できない理由(一式の欠け・手元の領域に書けない)
+fn problems(root: &Path, local: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    match Catalog::load(root) {
+        Ok(catalog) => out.extend(catalog.all().filter(|t| !t.static_dir().is_dir()).map(|t| format!("{}の画面の部品がありません: {}", t.title, t.static_dir().display()))),
+        Err(why) => out.push(why),
     }
-    None
+    let (dir, probe) = (local.join("runtime"), local.join("runtime").join(".write-test"));
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&probe, "ok")).and_then(|()| std::fs::remove_file(&probe)) {
+        out.push(format!("作業用フォルダに書き込めません({}): {e}。書き込みの権限があるか、ディスクの空きがあるか確認してください。", dir.display()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -642,5 +669,16 @@ mod tests {
         assert_eq!(look("--stpo").as_deref(), Some("--stpo"));
         assert!(look("--launcher-protocol 2").is_some());
         assert!(look("--launcher-protocol").is_some());
+    }
+
+    #[test]
+    fn 環境の確認は欠けと書けない場所を言う() {
+        let base = std::env::temp_dir().join(format!("alltools_check_{}", std::process::id()));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        assert_eq!(problems(root, &base.join("local")), Vec::<String>::new());
+        std::fs::write(base.join("塞"), "").unwrap();
+        let wrong = problems(&base, &base.join("塞"));
+        assert!(wrong.len() == 2 && wrong[0].contains("tools.json") && wrong[1].contains("書き込めません"), "{wrong:?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

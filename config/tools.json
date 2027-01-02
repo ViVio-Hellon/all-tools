@@ -1,5 +1,5 @@
 {
-  "$comment": "1つの窓に載せるもの。外枠(src-tauri/src/catalog.rs)と入口(portal/catalog.py)が同じものを読む。並びが大きなタブの並び。宛先(scheme)は英小文字。env_prefix は各ツールが読む環境変数の頭(<頭>_TOKEN / <頭>_PYTHON / <頭>_LOCAL_DIR)",
+  "$comment": "1つの窓に載せるもの。外枠(src-tauri/src/catalog.rs)と入口(src-tauri/biz/src/portal/catalog.rs)が同じものを読む。並びが大きなタブの並び。宛先(scheme)は英小文字。env_prefix は各ツールが読む環境変数の頭(<頭>_LOCAL_DIR など)",
   "portal": {
     "id": "portal",
     "title": "大設定",

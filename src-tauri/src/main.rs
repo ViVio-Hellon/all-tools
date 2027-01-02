@@ -1,22 +1,21 @@
 //! 日報複合ツール デスクトップ版の外枠(`日報複合ツール.exe` / `AllTools.exe`)
 //!
 //! 日報管理ツール・資材発注看板システム・ライン管理カレンダー・点検表 選択・印刷を、
-//! **1つの窓に大きなタブで並べる。中は分けたまま**(ツールごとに別の Python)。
+//! **1つの窓に大きなタブで並べる。中は分けたまま**。
 //!
-//! 【役割の分け方】(各言語が得意なことをする。docs/統合_事前確認.md)
+//! 【役割の分け方】(docs/統合_事前確認.md)
 //!
-//! - **Rust(ここ)**: 1つの窓・各ツールの Python の起動と監視(開いたタブだけ起こす・
-//!   落ちたらそのタブだけ理由の画面)・宛先ごとの振り分け・画面の部品を直接返す・
+//! - **ここ(窓)と alltools-core(外枠)**: 1つの窓・各ツールの起動(開いたタブだけ起こす・
+//!   起動できなければそのタブだけ理由の画面)・宛先ごとの振り分け・画面の部品を直接返す・
 //!   台本の差し込み・別窓・保存/選択の標準ダイアログ・既定のブラウザ・
 //!   多重起動とブラウザ版との同時起動の防止・まとめた終了の確認
-//! - **Python**: 入口(`bridge.py` → `portal/`: 大きなタブ・大設定・タブ表示権限)と
-//!   各ツールの業務(`tools/<名前>/bridge.py` 以下。今までどおり)
+//! - **alltools-biz**: 入口(大きなタブ・大設定・タブ表示権限)と各ツールの業務
 //! - **JS**: 画面の操作(大きなタブの画面は `portal/static/js/shell.js`)
 //!
 //! 【ポートを使わない】
 //! 画面(WebView)は独自の宛先(`portal://localhost/`・`nippou://localhost/` …、
 //! Windows では `http://portal.localhost/` …)を読む。その要求をここで受けて、
-//! 部品は自分で返し、それ以外はその宛先のツールの Python の標準入力へ渡す(`relay.rs`)。
+//! 部品は自分で返し、それ以外はその宛先のツールへ渡す(`relay.rs`)。
 //! 127.0.0.1 で待ち受けないので、ポートの取り合い・プロキシ・セキュリティ製品に左右されない。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -169,9 +168,6 @@ fn run_window(start: DesktopStart) -> i32 {
             });
 
             // 各ツールの「終了してよい」→ アプリを閉じる道(ほかのツールにも訊く)。
-            // 落ちた → **画面は読み直さない**(画面の打ちかけを消さない)。そのタブに知らせを
-            // 重ね、読み直すのは本人が「もう一度開く」を押したときだけ。入口が落ちたら、
-            // 大きなタブの画面ごと読み直さずに(全タブが消える)、入口の Python だけ起こし直す
             for (tool, bridge) in shell.all_bridges() {
                 let id = tool.id.clone();
                 let quit_shell = shell.clone();
@@ -185,17 +181,8 @@ fn run_window(start: DesktopStart) -> i32 {
                     let stop_shell = shell.clone();
                     bridge.set_on_remote_stop(move || stopping::force_close(stop_shell.clone()));
                 }
-                let lost_shell = shell.clone();
-                let portal = tool.is_portal();
-                bridge.set_on_lost(move || {
-                    if portal {
-                        lost_shell.portal_lost();
-                    } else {
-                        lost_shell.tell_shell(&format!("window.__shell && window.__shell.toolLost({})", js_string(&id)));
-                    }
-                });
             }
-            // 入口と、最初に開くタブの Python を起こす(ほかのツールはタブが開かれたときに起こす)
+            // 入口と、最初に開くタブのツールを起こす(ほかのツールはタブが開かれたときに起こす)
             cli::prepare(shell.clone());
 
             let portal_origin = shell.catalog.portal.origin();
@@ -252,8 +239,7 @@ fn run_window(start: DesktopStart) -> i32 {
     };
     app.run_return(move |_app, event| {
         if let RunEvent::Exit = event {
-            // 標準入力を閉じて、全ツールの Python に終わってもらう(並べて待つ。
-            // 最後の書き戻し・Excel を閉じるのを待つ上限はツールごと)。終わらなければ止める
+            // 全ツールに終わってもらう(並べて待つ。最後の書き戻し・Excel を閉じるのを待つ上限はツールごと)
             if !second {
                 for_exit.shutdown_all();
             }

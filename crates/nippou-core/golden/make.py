@@ -55,7 +55,7 @@ def _own_books(args, work: Path) -> int:
         print("ブックのフォルダがありません")
         return 2
     for path, what in ((books, "実物のブック"), (out, "実物から作るもの")):
-        if _inside(path, python_side.ROOT):
+        if _inside(path, python_side.HERE) or _inside(path, python_side.ROOT):
             print(f"{what}はリポジトリの中に置けません。外のフォルダを指してください")
             return 2
     if _inside(out, books) or _inside(books, out):

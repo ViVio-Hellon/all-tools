@@ -33,13 +33,12 @@ fn 無いときの番号がPythonと同じ() {
     assert_eq!(seen.lines().collect::<Vec<_>>(), ours, "{names:?}");
 }
 
-/// Python の `core.process_tracking` が見る作成時刻と同じか(控えのファイルは2つの版で使い回す)
+/// 前の版(Python)が控えに残した作成時刻と同じ数か(控えのファイルは2つの版で使い回す)
 #[test]
 fn プロセスを取り違えずに止める() {
     let mut child = sleeper();
     let me = identity(child.id()).expect("居る");
-    let code = "import sys; sys.path.insert(0, sys.argv[1]); from core import process_tracking as p; print(p.get_process_identity(int(sys.argv[2])).create_time)";
-    let seen = python().args(["-c", code]).arg(repo().join("tools/inspection")).arg(child.id().to_string()).output().unwrap();
+    let seen = python().arg(repo().join("src-tauri/biz/tests/process_time.py")).arg(child.id().to_string()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&seen.stdout).trim(), me.created.unwrap().to_string(), "{}", String::from_utf8_lossy(&seen.stderr));
 
     assert!(is_same(me.pid, me.created) && !is_same(me.pid, me.created.map(|c| c + 1)) && !is_same(me.pid, None));

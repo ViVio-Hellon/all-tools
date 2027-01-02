@@ -232,7 +232,7 @@ class 共有に触らない(TempCase):
         (app / "user_config.json").write_text(json.dumps({k: str(shared) for k in keys}), encoding="utf-8")
         before = fingerprint(shared)
         # 設定の名前が合っていること(合っていないと、この試験は何も確かめていない)
-        config = (GOLDEN.parents[2] / "tools/nippou/nippou/config.py").read_text(encoding="utf-8")
+        config = (Path(os.environ["ALLTOOLS_TEST_OLD_ROOT"]) / "tools/nippou/nippou/config.py").read_text(encoding="utf-8")
         for key in keys:
             self.assertIn(f'= "{key}"', config)
         self.assertIn('"user_config.json"', config)

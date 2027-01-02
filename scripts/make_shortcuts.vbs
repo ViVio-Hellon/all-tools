@@ -21,7 +21,7 @@ Const DEFAULT_NAME = "日報複合ツール"
 Const BROWSER_LABEL = "(ブラウザ版)"
 Const DESKTOP_LABEL = "(デスクトップ版)"
 
-' デスクトップ版の exe。配るときの名前が先(scripts\make_dist.py の EXE_NAME)。
+' デスクトップ版の exe。配るときの名前が先(src-tauri\biz\src\make_dist.rs の EXE)。
 ' AllTools.exe は GitHub Actions で作ったままの名前、統合ツール.exe は 1.4.0 で名前を変える前のもの
 Dim EXE_NAMES
 EXE_NAMES = Array("日報複合ツール.exe", "AllTools.exe", "統合ツール.exe")

@@ -1,4 +1,4 @@
-"""起動ファイル(ブラウザ版の Start.vbs / start.bat / stop.bat、配布の make_dist.bat)
+"""起動ファイル(ブラウザ版の Start.vbs / start.bat / stop.bat、配布の make_dist.bat、試しに起動.bat)
 
 - **CP932(Shift-JIS)・CRLF。** WSH は .vbs をシステムの ANSI コードページ(日本語の
   Windows では 932)で読む。cmd.exe は .bat をコンソールのコードページで読む
@@ -13,7 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LAUNCHERS = ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat",
-             "scripts/make_shortcuts.vbs")
+             "scripts/make_shortcuts.vbs", "scripts/make_dist.bat", "scripts/trial/試しに起動.bat")
+#: exe を起こす .bat
+BATS = tuple(name for name in LAUNCHERS if name.endswith(".bat"))
 
 
 class EncodingTests(unittest.TestCase):
@@ -27,17 +29,12 @@ class EncodingTests(unittest.TestCase):
                 self.assertFalse(data.startswith(b"\xef\xbb\xbf"), "BOM を付けない")
 
     def test_batはchcpより前がASCIIだけ(self) -> None:
-        for name in ("start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
+        for name in BATS:
             with self.subTest(name=name):
                 data = (ROOT / name).read_bytes()
                 head, sep, _rest = data.partition(b"chcp 932")
                 self.assertTrue(sep, "chcp 932 が無い")
                 head.decode("ascii")
-
-    def test_配布のbatは英字だけ(self) -> None:
-        data = (ROOT / "scripts" / "make_dist.bat").read_bytes()
-        data.decode("ascii")
-        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 
     def test_git_はこれらを書き換えない(self) -> None:
         """.gitattributes で -text(CRLF・CP932 をそのまま残す)。"""
@@ -69,12 +66,10 @@ class ContentTests(unittest.TestCase):
         self.assertIn("がありません", text, "exe が無ければ作らずに知らせる")
         code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("'"))
         self.assertNotRegex(code, r"(?i)python|\.Run\b|\.Exec\b", "Python も外のプログラムも起こさない")
-        # 探す exe は配る名前が先。配布の決まり(make_dist の EXE_NAME)と食い違わない
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("alltools_make_dist_sc", ROOT / "scripts" / "make_dist.py")
-        make_dist = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(make_dist)
-        self.assertIn(f'EXE_NAMES = Array("{make_dist.EXE_NAME}"', text)
+        # 探す exe は配る名前が先。配布の決まり(make_dist.rs の EXE)と食い違わない
+        made = (ROOT / "src-tauri" / "biz" / "src" / "make_dist.rs").read_text(encoding="utf-8")
+        exe = re.search(r'pub const EXE: &str = "([^"]+)";', made).group(1)
+        self.assertIn(f'EXE_NAMES = Array("{exe}"', text)
 
     def test_ランチャーの入口(self) -> None:
         """業務ツール統合ランチャーの入口。繰り返し・隠れて呼ばれるので pause も質問も置かない(連携契約 v1 §8)。"""
@@ -86,21 +81,21 @@ class ContentTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?mi)^\s*(pause|set /p)\b")
 
     def test_どの起動ファイルもexeだけを呼ぶ(self) -> None:
-        """Python を直に起こす道が残ると、窓とブラウザ版の取り合いの決まりが2つになる。"""
-        for name in ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
+        """Python の無い PC で動くこと。"""
+        for name in ("Start.vbs", *BATS):
             with self.subTest(name=name):
                 code = "\n".join(line for line in self.text(name).splitlines()
                                  if not re.match(r"(?i)\s*(rem\b|')", line))
                 self.assertNotRegex(code, r"(?i)pythonw?\b|\.py\b")
                 self.assertIn("日報複合ツール.exe", code)
                 self.assertIn("AllTools.exe", code, "日本語 Windows 以外で使う英字の名前")
-        for name in ("start_app.py", "process_manager.py", "bridge.py", "scripts/make_dist.py"):
-            self.assertTrue((ROOT / name).is_file(), name)
 
     def test_exeが知っている引数だけを渡す(self) -> None:
         cli = (ROOT / "src-tauri" / "core" / "src" / "cli.rs").read_text(encoding="utf-8")
         known = set(re.findall(r'"(--[a-z-]+|/nopause)"', cli[cli.index("const KNOWN"):cli.index("];", cli.index("const KNOWN"))]))
-        for name in ("Start.vbs", "start.bat", "stop.bat", "launcher_check.bat", "launcher_stop.bat"):
+        known |= {"--make-dist", "--trial"}            # 1つ目の引数でだけ使う(cli.rs の run)
+        self.assertTrue(all(f'a == "{flag}"' in cli for flag in ("--make-dist", "--trial")))
+        for name in ("Start.vbs", *BATS):
             for line in self.text(name).splitlines():
                 if "%EXE%" in line and line.startswith("start ") or line.startswith("shell.Run"):
                     self.assertLessEqual(set(re.findall(r"--[a-z-]+", line)), known, f"{name}: {line}")

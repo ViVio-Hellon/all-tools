@@ -8,11 +8,13 @@ VC計算マスタは置かない(初めて開いたときに作る)。管理者�
 from __future__ import annotations
 
 import sqlite3
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT), str(ROOT / "tools" / "nippou")]
+OLD = Path(os.environ.get("ALLTOOLS_TEST_OLD_ROOT", "").strip() or ROOT)           # 前の版の Python で、前の版のデータを作る
+sys.path[:0] = [str(ROOT), str(OLD / "tools" / "nippou")]
 KEY = "ためしのかぎ-1"
 
 

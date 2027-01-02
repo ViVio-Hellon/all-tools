@@ -4,7 +4,7 @@
 //! `/api/…` のような根元からの経路で書かれているので、1つの宛先の下には並べられない。
 //!
 //! - 自分の画面からの要求か確かめる(Host・Origin)。**合言葉は足さない** ── 画面が持っている
-//!   合言葉(Python が画面に埋めたもの)を、Python がこれまでどおり確かめる
+//!   合言葉(ツールが画面に埋めたもの)を、ツールがこれまでどおり確かめる
 //! - 入口の `/api/health` は exe が答える(ランチャーは exe の pid と比べる)
 //! - 各ツールの画面を枠に入れてよいのは、この入口だけ(`frame-ancestors`)
 //! - 画面がまだ居るかを見て、居なくなったら終わる
@@ -66,7 +66,7 @@ fn has_token(bridge: &Bridge, request: &Request<Vec<u8>>) -> bool {
     bridge.token_is(header) || bridge.token_is(&query_value(request.uri().query().unwrap_or(""), "t"))
 }
 
-/// exe が自分で答える口。それ以外は `None`(Python に渡す)
+/// exe が自分で答える口。それ以外は `None`(ツールに渡す)
 pub fn own(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<Bridge>, request: &Request<Vec<u8>>) -> Option<Response<Vec<u8>>> {
     let path = request.uri().path();
     let method = request.method().as_str();
@@ -91,7 +91,7 @@ pub fn own(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<Bridge>, request: &Requ
             }
             return Some(reply_json(200, json!({"ok": true})));
         }
-        // 看板の画面が、モードを変えたあとに自分の Python だけを起こし直す(窓の `restart_app` と同じ)
+        // 看板の画面が、モードを変えたあとに自分だけを起こし直す(窓の `restart_app` と同じ)
         ("POST", pages::RESTART_PATH) => {
             if !has_token(bridge, request) {
                 return Some(no_token());
@@ -107,7 +107,7 @@ pub fn own(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<Bridge>, request: &Requ
         return None;
     }
     match (method, path) {
-        // ランチャーと --status が見る。**Python が落ちていても、答えるのは exe**
+        // ランチャーと --status が見る。ツールが起動できなくても答える
         ("GET", "/api/health") => Some(reply_json(
             200,
             json!({
@@ -147,7 +147,7 @@ pub fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
-/// 大きなタブの印: 各ツールの Python が動いているか・終わったか
+/// 大きなタブの印: 各ツールが動いているか・終わったか
 fn tools_status(shell: &Arc<Shell>, query: &str) -> Response<Vec<u8>> {
     let ids = query_value(query, "ids").replace("%2C", ",").replace("%2c", ",");
     let wanted: Vec<&str> = ids.split(',').filter(|s| !s.is_empty()).collect();

@@ -1,162 +1,139 @@
-# 日報複合ツールのデスクトップ版(Windows)を作って確かめる
+# 日報複合ツール(Python を取り除いた版)を Windows で作って確かめる
 #
-# 作るもの: AllTools.exe(成果物 "AllTools-windows" から取れる)。
-# 配るときは、一式のフォルダの直下(bridge.py・config と同じ所)に置いてから
-# scripts\make_dist.bat を流す(「日報複合ツール.exe」の名前で入る)。
+# 作るもの(この画面の下の Artifacts):
+#   - AllTools-genba   現場に置く一式。欠けた物・余分な物・Python の物が入っていれば失敗にする
+#   - AllTools-trial   展開して「試しに起動.bat」を押すだけの一式
+#   - AllTools-windows AllTools.exe だけ
 #
 # 確かめること:
-#   - 入口(portal)と4つのツールの Python の試験(Windows の上で。標準入出力のやりとり・
-#     錠(名前付きミューテックス・ファイルの錠)は OS で違いが出やすい)
-#   - Rust の試験
-#   - 作った exe を本当に起動し、大きなタブと4つのツールの画面が届くこと・ポートで
-#     待ち受けないこと・ブラウザ版が後から開けば止まること・止めたら Python も終わること
-#     (scripts/desktop_smoke.py)
-#   - 連携契約 v1(contract/contract_check.ps1 -Strict・stdout_probe.ps1)
-#   - 配る形のフォルダを、いまのランチャーと同じ手順で起動・確認・停止できること、「試しに起動.bat」が
-#     写しだけで動くこと(scripts/check_windows.py。成果物 "AllTools-trial")
-#   - ブラウザ版と窓(WebView2)の画面を押して動かすこと(tests/test_exe_*.py)
-name: デスクトップ版(Windows)
+#   - Rust の試験(Windows と Linux)
+#   - 前の版(Python で動く版)の exe と並べて、5つの画面の道が1字も違わないこと(tests/test_exe_*.py)
+#   - 起動・停止・連携契約 v1・いまのランチャーの手順
+#   - **Python を消した Windows**で、起動・契約・画面の操作・前の版のデータの引き継ぎ(scripts/no_python.mjs)
+#
+# ここの試験の道具と「前の版」には Python を使う。できた一式には入らない。
+# 前の版は、このブランチが最後に既定ブランチから受け取ったコミット。
+name: Python を取り除いた版(Windows)
 
 on:
   push:
   workflow_dispatch:
 
+env:
+  PYTHONIOENCODING: utf-8
+
 jobs:
-  python-tests:
-    runs-on: windows-latest
-    timeout-minutes: 60
+  rust-tests:
+    name: Rust の試験(${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        part:
-          - { name: 入口, dir: ".", args: "-s tests -t .", browser: "1" }
-          # 日報は件数が多い(1つで50分)ので、ファイル名の頭で5つに分けて同時に流す。最後は「残り全部」
-          - { name: 日報1, dir: "tools/nippou", args: "-s tests -p 'test_[a-f]*.py'", browser: "1" }
-          - { name: 日報2, dir: "tools/nippou", args: "-s tests -p 'test_[g-o]*.py'", browser: "1" }
-          - { name: 日報3, dir: "tools/nippou", args: "-s tests -p 'test_[p-r]*.py'", browser: "1" }
-          - { name: 日報4, dir: "tools/nippou", args: "-s tests -p 'test_s*.py'", browser: "1" }
-          - { name: 日報5, dir: "tools/nippou", args: "-s tests -p 'test_[!a-s]*.py'", browser: "1" }
-          - { name: 看板, dir: "tools/kanban", args: "-s tests", browser: "1" }
-          - { name: カレンダー, dir: "tools/calendar", args: "-s tests -t .", browser: "1" }
-          - { name: 点検表, dir: "tools/inspection", args: "-s tests -t .", browser: "1" }
-    name: Python の試験(${{ matrix.part.name }})
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Python の部品を入れる
-        run: python -m pip install -r requirements.txt
-
-      # 画面の試験(本物の Chromium で印刷の余白・複数タブ・振り返りの収まり)。
-      # 試験の道具なので requirements.txt には入れない(ラインPCには入れない)
-      - name: 画面の試験の道具を入れる
-        if: ${{ matrix.part.browser == '1' }}
-        run: |
-          python -m pip install playwright==1.49.1
-          python -m playwright install chromium
-
-      - name: Python の試験
-        working-directory: ${{ matrix.part.dir }}
-        env:
-          PYTHONIOENCODING: utf-8
-          # 画面の試験を飛ばしたまま緑にしない(道具を入れたジョブだけ)
-          ALLTOOLS_REQUIRE_BROWSER: ${{ matrix.part.browser }}
-        run: python -m unittest discover ${{ matrix.part.args }}
-
-  # exe の試験とは別の仕事にする(ここが落ちても、exe の試験の結果を見られるように)
-  rust-tests:
-    name: Rust の試験(Windows)
-    runs-on: windows-latest
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      # Python と並べて比べる試験がある
+      # 試験の中の作り物(Office の代わりなど)に使う
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Python の部品を入れる
-        run: python -m pip install -r requirements.txt
-
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
+      # Linux では窓(Tauri)を作らず、中身だけを試す
       - name: Rust の試験
         working-directory: src-tauri
-        run: cargo test --release --workspace --no-fail-fast
+        run: cargo test --release --no-fail-fast ${{ runner.os == 'Windows' && '--workspace' || '-p alltools-core -p alltools-biz' }}
 
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Python の部品を入れる
-        run: python -m pip install -r requirements.txt
-
-      - name: 入口のデスクトップ版の入口の試験(ソケットを塞いで起動する)
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python -m unittest discover -s tests -t . -p test_bridge.py
+      - name: 前の版(Python で動く版)を出す
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old" "$(git merge-base HEAD origin/claude/funny-davinci-uht69r)"
+          git -C "$RUNNER_TEMP/old" log -1 --oneline
+          python -m pip install -r "$RUNNER_TEMP/old/requirements.txt" playwright==1.49.1
+          python -m playwright install chromium
 
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
-      - name: exe を作る
+      # 同じ置き場所に作ると部品を使い回せる。前の版を先に作って、よけておく
+      - name: exe を作る(前の版と、この版)
         id: build
-        working-directory: src-tauri
-        run: cargo build --release
-
-      - name: 作った exe を起動して確かめる
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python scripts/desktop_smoke.py --exe src-tauri/target/release/AllTools.exe
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/src-tauri/target"
+          (cd "$RUNNER_TEMP/old/src-tauri" && cargo build --release)
+          mkdir "$RUNNER_TEMP/old-exe"
+          mv src-tauri/target/release/AllTools.exe "$RUNNER_TEMP/old-exe/"
+          (cd src-tauri && cargo build --release)
 
       - uses: actions/upload-artifact@v4
-        if: (success() || failure()) && steps.build.outcome == 'success'
         with:
           name: AllTools-windows
           path: src-tauri/target/release/AllTools.exe
           if-no-files-found: error
 
-      # ---- 連携契約 v1
-      - name: 配る形と試しの一式を作る
-        id: trial
-        if: (success() || failure()) && steps.build.outcome == 'success'
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out trial
-
-      # 現場に置く一式。欠けた物・余分な物があれば失敗にする
       - name: 現場に置く一式を作って、中身を確かめる
         id: dist
         if: (success() || failure()) && steps.build.outcome == 'success'
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python scripts/check_dist.py --make dist --exe src-tauri/target/release/AllTools.exe --run
+        run: python scripts/check_dist.py --make "${{ runner.temp }}/dist" --exe src-tauri/target/release/AllTools.exe --run
 
       - uses: actions/upload-artifact@v4
         if: (success() || failure()) && steps.dist.outcome == 'success'
         with:
           name: AllTools-genba
-          path: dist
+          path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
-      # run: の中は英数字だけ(Actions の一時スクリプトは BOM が無く、日本語が化ける)
+      - name: 試しの一式を作る
+        id: trial
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: python scripts/make_trial.py --exe src-tauri/target/release/AllTools.exe --out "${{ runner.temp }}/trial"
+
+      - uses: actions/upload-artifact@v4
+        if: (success() || failure()) && steps.trial.outcome == 'success'
+        with:
+          name: AllTools-trial
+          path: ${{ runner.temp }}/trial
+          if-no-files-found: error
+
+      # Python の無い Windows の試験に渡す
+      - name: 前の版に、5つのツールのデータを書かせる
+        id: data
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          python scripts/old_data.py --old "${{ runner.temp }}/old" --exe "${{ runner.temp }}/old-exe/AllTools.exe" --home C:\genba
+          python -c "import shutil; shutil.make_archive('old-data', 'zip', 'C:/', 'genba')"
+
+      - uses: actions/upload-artifact@v4
+        if: (success() || failure()) && steps.data.outcome == 'success'
+        with:
+          name: old-data
+          path: old-data.zip
+          if-no-files-found: error
+
+      - name: 作った exe を起動して確かめる
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          ALLTOOLS_TEST_OLD_ROOT: ${{ runner.temp }}\old
+        run: python scripts/desktop_smoke.py --exe src-tauri/target/release/AllTools.exe
+
+      # run: の中は英数字だけ(Windows PowerShell の一時スクリプトは BOM が無く、日本語が化ける)
       - name: 標準出力がパイプと bat で取れる(契約 2・8)
         if: (success() || failure()) && steps.build.outcome == 'success'
         shell: powershell
@@ -170,9 +147,62 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File contract/stdout_probe.ps1 -Dir dist-probe
           exit $LASTEXITCODE
 
-      # 原本はランチャーのリポジトリ(contract/)。直さない。-Modes は省く(窓とブラウザ版の両方)
-      - name: 連携契約 v1 の確認(-Strict)
+      - name: いまのランチャーの手順と「試しに起動.bat」
+        if: (success() || failure()) && steps.trial.outcome == 'success'
+        run: python scripts/check_windows.py --trial "${{ runner.temp }}/trial"
+
+      - name: 前の版と並べて比べる・画面を押して動かす
         if: (success() || failure()) && steps.build.outcome == 'success'
+        env:
+          ALLTOOLS_REQUIRE_BROWSER: "1"
+          ALLTOOLS_TEST_EXE: ${{ github.workspace }}\src-tauri\target\release\AllTools.exe
+          ALLTOOLS_TEST_OLD_EXE: ${{ runner.temp }}\old-exe\AllTools.exe
+          ALLTOOLS_TEST_OLD_ROOT: ${{ runner.temp }}\old
+        run: python -m unittest discover -v -s tests -t .
+
+  no-python:
+    name: Python の無い Windows
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: AllTools-genba
+          path: ${{ runner.temp }}/genba-zip
+      - uses: actions/download-artifact@v4
+        with:
+          name: old-data
+          path: ${{ runner.temp }}/old-data
+
+      # 画面を押す道具は Node で動く(Python は要らない)
+      - name: 画面を押す道具を入れる
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund playwright@1.49.1
+
+      - name: この PC から Python を無くす
+        shell: pwsh
+        run: ./scripts/remove_python.ps1
+
+      - name: 現場に置く(空白・かっこ・日本語の道)
+        shell: pwsh
+        run: |
+          $to = 'C:\業務 ツール(現場)\日報複合ツール'
+          New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+          Copy-Item -Recurse "$env:RUNNER_TEMP\genba-zip\日報複合ツール" $to     # zip の中は「日報複合ツール」フォルダ1つ
+          if (-not (Test-Path -LiteralPath "$to\日報複合ツール.exe")) { throw "置いた所に exe がありません: $to" }
+          "GENBA_EXE=$to\日報複合ツール.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: ランチャーの入口(Start.vbs で起こし、状態をたずね、止める)
+        shell: pwsh
+        run: ./scripts/launcher_steps.ps1 -Folder (Split-Path $env:GENBA_EXE)
+
+      - name: 連携契約 v1 の確認(-Strict)
+        if: success() || failure()
         shell: powershell
         env:
           ALLTOOLS_QUIET: "1"
@@ -181,55 +211,26 @@ jobs:
           LOCALAPPDATA: ${{ runner.temp }}\contract-local
         run: |
           New-Item -ItemType Directory -Force "$env:ALLTOOLS_SHARED_DB_DIR" | Out-Null
-          powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe src-tauri/target/release/AllTools.exe -AppId nlm.all-tools -ReadyTimeoutSec 180 -Strict
+          powershell -NoProfile -ExecutionPolicy Bypass -File contract/contract_check.ps1 -Exe "$env:GENBA_EXE" -AppId nlm.all-tools -ReadyTimeoutSec 180 -Strict
           exit $LASTEXITCODE
 
-      - name: いまのランチャーの手順と「試しに起動.bat」
-        if: (success() || failure()) && steps.trial.outcome == 'success'
+      - name: 前の版のデータの上で、窓を押して動かす
+        if: success() || failure()
+        shell: pwsh
         env:
-          PYTHONIOENCODING: utf-8
-        run: python scripts/check_windows.py --trial trial
-
-      # ---- 画面を押して動かす(ブラウザ版は Chromium、窓は現場と同じ WebView2)
-      - name: 画面の試験(ブラウザ版・窓・試しの写し)
-        if: (success() || failure()) && steps.build.outcome == 'success'
-        env:
-          PYTHONIOENCODING: utf-8
-          ALLTOOLS_REQUIRE_BROWSER: "1"
-          ALLTOOLS_TEST_EXE: ${{ github.workspace }}\src-tauri\target\release\AllTools.exe
+          PLAYWRIGHT_AT: ${{ runner.temp }}\tools\x.js
         run: |
-          python -m pip install playwright==1.49.1
-          python -m playwright install chromium
-          python -m unittest -v tests.test_exe_browser tests.test_exe_window tests.test_exe_csv_check tests.test_exe_inspection tests.test_exe_calendar tests.test_exe_kanban tests.test_exe_nippou tests.test_exe_portal tests.test_trial
+          Expand-Archive "$env:RUNNER_TEMP\old-data\old-data.zip" C:\
+          node scripts/no_python.mjs --exe $env:GENBA_EXE --home C:\genba --mode window
+          exit $LASTEXITCODE
 
-      # zip を展開して「試しに起動.bat」を押すだけの一式
-      - uses: actions/upload-artifact@v4
-        if: (success() || failure()) && steps.trial.outcome == 'success'
-        with:
-          name: AllTools-trial
-          path: trial
-          if-no-files-found: error
-
-  # 置いた zip を別の PC で展開したつもりで、もう一度確かめる
-  dist-check:
-    name: 現場に置く一式(展開して確かめる)
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/download-artifact@v4
-        with:
-          name: AllTools-genba
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: AllTools-windows
-          path: exe
-      - name: 中身を確かめて起動する
+      - name: 前の版のデータの上で、ブラウザ版を押して動かす
+        if: success() || failure()
+        shell: pwsh
         env:
-          PYTHONIOENCODING: utf-8
-        run: python scripts/check_dist.py --dist dist --exe exe/AllTools.exe --run
+          PLAYWRIGHT_AT: ${{ runner.temp }}\tools\x.js
+        run: |
+          if (Test-Path C:\genba) { Rename-Item C:\genba genba-window }
+          Expand-Archive "$env:RUNNER_TEMP\old-data\old-data.zip" C:\
+          node scripts/no_python.mjs --exe $env:GENBA_EXE --home C:\genba --mode browser
+          exit $LASTEXITCODE

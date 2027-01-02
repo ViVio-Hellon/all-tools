@@ -3,7 +3,7 @@
 //! ```text
 //! 日報複合ツール.exe            窓 ───────独自の宛先──────▶ relay ─┐
 //! 日報複合ツール.exe --browser  ブラウザ ──127.0.0.1:番号──▶ web ──▶ relay ─┤
-//!                                                                 └─▶ bridge ─▶ 各ツールの Python
+//!                                                                 └─▶ bridge ─▶ 各ツール(alltools-biz)
 //! 日報複合ツール.exe --status / --stop ── control(状態と停止の受け渡し)
 //! ```
 
@@ -13,13 +13,10 @@ pub mod catalog;
 pub mod cli;
 pub mod config;
 pub mod control;
-pub mod csv_check;
-pub mod csv_day;
-pub mod inner;
 pub mod native;
 pub mod instance;
 pub mod logs;
-pub mod nippou;
+pub mod old_version;
 pub mod pages;
 pub mod places;
 pub mod process;

@@ -1,8 +1,8 @@
 # 外枠のうち、窓(Tauri)と関係の無い部分。Linux でも `cargo test` で確かめられる。
-# 起動・停止・状態(連携契約 v1)、各ツールの Python(bridge.py)との通り道、要求の振り分け(窓・Axum)
+# 起動・停止・状態(連携契約 v1)、要求の振り分け(窓・Axum)
 [package]
 name = "alltools-core"
-version = "1.31.0"
+version = "2.0.0"
 edition = "2021"
 publish = false
 

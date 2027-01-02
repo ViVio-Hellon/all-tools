@@ -187,25 +187,25 @@ export function unsavedStamp() {
                          ["pw-current", "pw-new", "pw-confirm"].map((id) => ($(id) ? $(id).value.length : 0))]);
 }
 
-/** 入口の処理(Python)が止まった・起こし直した(外枠が知らせる)。大設定の上に出す */
+/** 入口の処理が止まった・起こし直した(外枠が知らせる)。大設定の上に出す */
 export function portalState(kind, text = "") {
   const box = $("portal-state");
   if (!box) return;
   if (kind === "lost") {
     box.hidden = false;
     box.className = "msg msg--warn portal-state";
-    box.textContent = "日報複合ツールの入口の処理(Python)が止まったので、起こし直しています。"
+    box.textContent = "日報複合ツールの入口の処理が止まったので、起こし直しています。"
       + "各タブの画面はそのままです(読み直していません)。この画面の打ちかけも残っています。";
   } else if (kind === "back") {
     box.hidden = false;
     box.className = "msg msg--info portal-state";
-    box.textContent = "日報複合ツールの入口の処理(Python)を起こし直しました。管理者の鍵は掛かり直しています。"
+    box.textContent = "日報複合ツールの入口の処理を起こし直しました。管理者の鍵は掛かり直しています。"
       + "打ちかけの値はそのまま残してあります。";
     refresh().catch(() => {});
   } else if (kind === "down") {
     box.hidden = false;
     box.className = "msg msg--warn portal-state";
-    box.textContent = "日報複合ツールの入口の処理(Python)を起こし直せませんでした。"
+    box.textContent = "日報複合ツールの入口の処理を起こし直せませんでした。"
       + (text ? `(${text})` : "") + "各タブの画面はそのまま使えますが、大設定は使えません。"
       + "「もう一度開く」で起こし直すか、打ちかけを保存してから日報複合ツールを開き直してください。";
     if (ctx.desktop && ctx.invoke) {
@@ -285,7 +285,6 @@ function paint(body, options = {}) {
   // 打ちかけ(入力中)は上書きしない
   const waitBox = $("first-contact-min");
   if (waitBox && document.activeElement !== waitBox) waitBox.value = String(body.first_contact_min || 5);
-  paintEngines();
   const box = $("lockbox");
   box.dataset.open = body.admin ? "1" : "0";
   $("lock-state").textContent = body.admin ? "🔓 鍵が開いています" : "🔒 鍵が掛かっています";
@@ -323,31 +322,6 @@ function chips(ids) {
     wrap.append(chip);
   }
   return wrap;
-}
-
-/** 処理の切り替え: ツールごとに「新しい処理」「前の処理」の2つ。いまの方を押した形にする */
-function paintEngines() {
-  $("engine-rows").replaceChildren(...(view.engines || []).map((tool) => {
-    const row = document.createElement("div");
-    row.className = "btnrow";
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", `${tool.title}の処理`);
-    const name = document.createElement("span");
-    name.textContent = `${tool.title}(${tool.what})`;
-    row.append(name);
-    for (const [label, python] of [["新しい処理(exe)", false], ["前の処理(Python)", true]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn";
-      button.dataset.admin = "";
-      button.dataset.engine = `${tool.id}:${python ? "python" : "exe"}`;
-      button.setAttribute("aria-pressed", String(tool.python === python));
-      button.textContent = label;
-      button.addEventListener("click", () => write("/api/settings/engine", { tool: tool.id, python }));
-      row.append(button);
-    }
-    return row;
-  }));
 }
 
 function paintMe() {

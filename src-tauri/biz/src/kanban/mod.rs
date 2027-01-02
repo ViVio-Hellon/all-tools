@@ -8,7 +8,6 @@ pub mod comments;
 pub mod conf;
 pub mod desk;
 pub mod diary;
-pub mod dist;
 mod doors;
 pub mod events;
 pub mod front;

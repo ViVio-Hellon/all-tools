@@ -6,7 +6,7 @@
 //! | ブラウザ版の「終了」 | 画面が本人に訊く | 画面が確認を出す(409) |
 //! | `--stop` | **だれにも訊かない** | 止めずに 3 と理由を返す |
 //! | `--stop --force` | だれにも訊かない | 中断して終える |
-//! | 管理者以外停止 | 入口の Python が決めた | 確認なしで閉じる |
+//! | 管理者以外停止 | 入口が決めた | 確認なしで閉じる |
 //!
 //! `--stop` は、打ちかけを**黙って残して**から止める(次に開いたとき「前回の書きかけがあります」と
 //! 出る。勝手に登録しない)。残せないもの・残せたか分からないものがあれば止めない。
@@ -97,7 +97,7 @@ pub fn busy_reason(body: &serde_json::Value) -> String {
         .unwrap_or_else(|| "実行中の処理があります".to_string())
 }
 
-/// 止まった(「終了してよい」を言った・終わってもらった)ツールの Python を終える。並べて待つ。
+/// 止まった(「終了してよい」を言った・終わってもらった)ツールを終える。並べて待つ。
 /// 「終了してよい」が届くのを少し待ってから(上限 `quit_wait`)、標準入力を閉じる
 pub fn end_stopped(bridges: Vec<(Duration, Arc<Bridge>)>) {
     let handles: Vec<_> = bridges
@@ -114,7 +114,7 @@ pub fn end_stopped(bridges: Vec<(Duration, Arc<Bridge>)>) {
     }
 }
 
-/// 管理者以外停止(入口の Python の `remote_stop`): **確認を出さずに**全ツールに終わってもらい、終わる。
+/// 管理者以外停止(入口の `remote_stop`): **確認を出さずに**全ツールに終わってもらい、終わる。
 ///
 /// 期限・止めてよいかは入口が決めた(各ツールの「残っているもの」を待ち、5分で強制。画面の打ちかけは
 /// 入口が大きなタブの画面に頼んで置いてもらった)。ここで訊き直すと、管理者の停止が確認で止まる。
@@ -202,7 +202,7 @@ impl Finishing {
     }
 }
 
-/// 全部の Python に、自分で終わってもらい始める(**止めない**)。途中で始まった処理は済むまで待つ
+/// 全部のツールに、自分で終わってもらい始める(**止めない**)。途中で始まった処理は済むまで待つ
 fn start_finishing(shell: &Arc<Shell>) -> Finishing {
     shell.set_exiting();
     let waits = shell
@@ -272,7 +272,7 @@ pub fn left_now(shell: &Arc<Shell>) -> Vec<String> {
     left.into_iter().map(|(title, why)| format!("{title}: {why}")).collect()
 }
 
-/// `--stop` / `--stop --force`。**0 を返すときは、もう全部の Python が終わっている**
+/// `--stop` / `--stop --force`。**0 を返すときは、もう全部のツールが終わっている**
 pub fn on_request(shell: &Arc<Shell>, force: bool) -> Answer {
     if shell.is_leaving() || shell.is_exiting() {
         return Answer::new(3, "もう終わるところです。共有への書き戻しが終わりしだい、自分で終わります。");
@@ -367,19 +367,19 @@ mod tests {
     }
 
     #[test]
-    fn やめたときは止まったツールのpythonを終えてから読み直す() {
-        // 「終了してよい」を言ったあとも、標準入力が閉じるまで答え続ける Python(看板と同じ)
-        let (bridge, dir) = crate::bridge::testing::fake("closing_end", "endtool");
+    fn やめたときは止まったツールを終えてから読み直す() {
+        // 「終了してよい」を言ったあとも、後始末が済むまで答え続けるツール(看板と同じ)
+        let (bridge, little) = crate::bridge::testing::with(crate::bridge::testing::Little { closing: Arc::default(), ..Default::default() }, crate::waiting::system_clock());
         assert!(bridge.ensure_started());
-        assert!(bridge.wait_started(Duration::from_secs(30)), "{:?}", bridge.stderr_tail());
+        assert!(bridge.wait_started(Duration::from_secs(30)));
         assert_eq!(bridge.call("POST", "/api/shutdown", "", vec![], b"{}").unwrap().status, 200);
         assert!(bridge.wait_quit(Duration::from_secs(10)));
         assert!(bridge.call("GET", "/", "", vec![], b"").is_ok(), "終えなければ、画面はまだ届いてしまう");
 
+        little.closing.lift();
         end_stopped(vec![(Duration::from_secs(5), bridge.clone())]);
         assert!(bridge.ended_by_quit(), "読み直すと「終了しました / もう一度開く」が出る");
         assert!(bridge.call("GET", "/", "", vec![], b"").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

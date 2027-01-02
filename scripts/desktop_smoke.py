@@ -39,6 +39,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
+#: 前の版(Python で動く版)の一式。無ければ、前の版と同時に動かないことは確かめない
+OLD = Path(os.environ["ALLTOOLS_TEST_OLD_ROOT"]) if os.environ.get("ALLTOOLS_TEST_OLD_ROOT") else None
 TABS = {"nippou": "日報", "kanban": "看板", "calendar": "カレンダー", "inspection": "点検表"}
 
 
@@ -218,8 +220,6 @@ def make_work(work: Path) -> dict[str, str]:
         "INSPECTION_DISTRIBUTION_DIR": str(work / "inspection" / "配布設定"),
         "PYTHONIOENCODING": "utf-8", "ALLTOOLS_QUIET": "1",
     }
-    if os.environ.get("SMOKE_PYTHON"):
-        env["ALLTOOLS_PYTHON"] = os.environ["SMOKE_PYTHON"]
     return env
 
 
@@ -316,19 +316,21 @@ def main() -> int:
         other = entry("--browser", "--launcher-protocol", "1")
         result(other.returncode != 0 and "already_running_other_mode" in other.stdout,
                f"同じ exe のブラウザ版は起動しません: {last_line(other)}")
-        done = subprocess.run([sys.executable, str(ROOT / "start_app.py"), "--no-browser"],
-                              env=env, cwd=str(ROOT), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=120)
-        result(done.returncode != 0 and "デスクトップ版" in done.stdout + done.stderr,
-               "前の版の Python のブラウザ版も起動しません(デスクトップ版が動いている)")
-        for tool, title in TABS.items():
-            tool_dir = ROOT / "tools" / tool
-            done = subprocess.run([sys.executable, str(tool_dir / "start_app.py"), "--no-browser"],
-                                  env=env, cwd=str(tool_dir), capture_output=True, text=True,
+        # 前の版を消さずに置いたままの PC で、前の版の起動ファイルを押したとき
+        if OLD:
+            done = subprocess.run([sys.executable, str(OLD / "start_app.py"), "--no-browser"],
+                                  env=env, cwd=str(OLD), capture_output=True, text=True,
                                   encoding="utf-8", errors="replace", timeout=120)
-            said = done.stdout + done.stderr
-            result("日報複合ツールの窓" in said, f"{title}のブラウザ版は起動しません"
-                   + ("" if "日報複合ツールの窓" in said else f": {said[-300:]}"))
+            result(done.returncode != 0 and "デスクトップ版" in done.stdout + done.stderr,
+                   "前の版の Python のブラウザ版も起動しません(デスクトップ版が動いている)")
+            for tool, title in TABS.items():
+                tool_dir = OLD / "tools" / tool
+                done = subprocess.run([sys.executable, str(tool_dir / "start_app.py"), "--no-browser"],
+                                      env=env, cwd=str(tool_dir), capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=120)
+                said = done.stdout + done.stderr
+                result("日報複合ツールの窓" in said, f"{title}のブラウザ版は起動しません"
+                       + ("" if "日報複合ツールの窓" in said else f": {said[-300:]}"))
 
         # ---- 5: ランチャーの入口(起動確認・終了。窓の × と同じ流れで閉じる) ----
         checked = entry("--status", "--text")
@@ -356,7 +358,7 @@ def main() -> int:
             after = entry("--status", "--text")
             result(after.returncode == 1, f"閉じたあとの起動確認: 動いていない(終了コード {after.returncode})")
 
-        # ---- 6: exe が終わると Python も終わる ----
+        # ---- 6: exe が終わると子プロセスも終わる ----
         if app.poll() is None:
             print(shell_log_tail(work), flush=True)
             app.terminate()
@@ -366,7 +368,7 @@ def main() -> int:
             time.sleep(0.5)
         left = [p for p in others if alive(p)]
         # **残ったものの名前とコマンド行を出す**(前は pid だけで、何が残ったのか分からなかった)。
-        # 確かめたいのは「exe を止めたら Python(と私たちが起こした子)も終わる」こと。画面を描く
+        # 確かめたいのは「exe を止めたら私たちが起こした子も終わる」こと。画面を描く
         # WebView2(msedgewebview2)は Edge の部品で、終わり際の片付けは OS とその部品が持つ ──
         # それだけが残ったときは知らせるだけにする(Windows の CI で2回、終わり際に1つ残った)
         # 名前はプロセスの一覧から(終わり際でも読める)、コマンド行は読めれば添える。名前も読めず
@@ -386,7 +388,7 @@ def main() -> int:
                   flush=True)
         if webview and not ours:
             print(f"[注意] 画面の部品(WebView2)だけが終わり際に残りました: {webview}", flush=True)
-        result(not ours, "exe を止めたら子プロセス(Python など)も終わりました" if not ours
+        result(not ours, "exe を止めたら子プロセスも終わりました" if not ours
                else f"exe を止めても残ったプロセスがあります: {ours}")
     print("結果:", "OK" if ok else "NG")
     return 0 if ok else 1

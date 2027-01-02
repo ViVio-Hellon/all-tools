@@ -20,7 +20,8 @@ use super::front::{held, Kanban};
 use super::lines::display_name;
 use super::report::Kind;
 use super::screens::Beat;
-use super::{closed_day, dist, refresh, report_page, text};
+use crate::make_dist;
+use super::{closed_day, refresh, report_page, text};
 use crate::http::{self, same, Answer, Ask};
 use crate::log::{self, Level};
 use crate::pyjson::{ascii_only, dumps, py_str};
@@ -622,10 +623,10 @@ impl Kanban {
         if let Some(no) = self.admin(desk, ask, &body)? {
             return Ok(no);
         }
-        let with = body.get("with_settings").is_none_or(truthy);
-        Ok(match dist::build(&self.facts, &self.setup.dir, &self.conf.version(), with, Clock::now().naive_local()) {
-            Err(dist::Refused::No(why)) => refuse(400, "build_failed", &why),
-            Err(dist::Refused::Io(why)) => refuse(500, "build_failed", &format!("配布用フォルダを作れませんでした: {why}")),
+        let want = make_dist::Want { out: None, stamped: true, settings: body.get("with_settings").is_none_or(truthy), force: false, zip: false, exe: std::env::current_exe().unwrap_or_default() };
+        Ok(match make_dist::build(self.setup.dir.ancestors().nth(2).unwrap_or(&self.setup.dir), &want, Clock::now().naive_local()) {
+            Err(make_dist::Refused::No(why)) => refuse(400, "build_failed", &why),
+            Err(make_dist::Refused::Io(why)) => refuse(500, "build_failed", &format!("配布用フォルダを作れませんでした: {why}")),
             Ok((out, lines)) => {
                 let said = format!("配布用フォルダを作りました: {}", out.display());
                 log::info(SETTINGS, &said);

@@ -42,8 +42,6 @@ class PortalTests(_exe.ExeCase):
         skip = shutil.ignore_patterns("tests", "__pycache__", "docs", "配布設定", "*.md")
         for name in ("portal", "tools", "config"):
             shutil.copytree(_exe.ROOT / name, cls.kept / name, ignore=skip)
-        for path in _exe.ROOT.glob("*.py"):
-            shutil.copy(path, cls.kept / path.name)
 
     def open(self, name: str, python: bool, **env: str) -> None:
         """1台の PC を開く。共有のフォルダは、どの PC も同じ。"""
@@ -76,7 +74,7 @@ class PortalTests(_exe.ExeCase):
         return "".join(p.read_text(encoding="utf-8", errors="replace") for p in sorted((self.place / "AllTools" / "logs").glob("*.log")))
 
     def plain(self, text: str) -> str:
-        for real, name in ((self.place, "<この PC>"), (self.dir, "<場所>"), (self.kept, "<一式>")):
+        for real, name in ((self.place, "<この PC>"), (self.kept, "<一式>"), (self.dir, "<場所>")):
             for form in {str(real.resolve()), str(real)}:           # Windows の一時フォルダは、短い名前(RUNNER~1)と長い名前の両方で書かれる
                 for shown in (json.dumps(form, ensure_ascii=False)[1:-1], form):
                     text = text.replace(shown, name)
@@ -119,6 +117,13 @@ class PortalTests(_exe.ExeCase):
 
     # ---------------------------------------------------------------- Python と同じか
     def scene(self, name: str, python: bool) -> list:
+        self.kept = self.dir / "前の版の一式"                # 書き出しは一式の中に書くので、写しで動かす
+        if not self.kept.exists():
+            skip = shutil.ignore_patterns("tests", "__pycache__", "docs", "配布設定", "*.md")
+            for part in ("portal", "tools", "config"):
+                shutil.copytree(_exe.OLD_ROOT / part, self.kept / part, ignore=skip)
+            for path in _exe.OLD_ROOT.glob("*.py"):
+                shutil.copy(path, self.kept / path.name)
         shared = self.dir / name / "共有"
         shared.mkdir(parents=True)
         with sqlite3.connect(shared / SHARED) as conn:
@@ -191,6 +196,7 @@ class PortalTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_画面の道が_Python_と同じ(self) -> None:
         by_python, by_rust = self.scene("zp", True), self.scene("zr", False)
         self.assertEqual(len(by_python), len(by_rust))
@@ -306,18 +312,6 @@ class PortalTests(_exe.ExeCase):
         self.assertIn(NATIVE, self.log())
         self.assertIn("外枠が閉じました", self.log())
         self.assertNotIn("Traceback", self.log())
-
-    def test_画面で_Python_に戻せる(self) -> None:
-        self.open("back", False)
-        for python in (True, False):
-            self.assertEqual(self.send("POST", "/api/settings/auth", {"password": KEY})[0], 200)
-            self.assertEqual(self.send("POST", "/api/settings/engine", {"tool": "portal", "python": python})[0], 200)
-            self._end(self.run_)
-            before = self.log().count(NATIVE)
-            self.launch()
-            self.assertEqual(self.log().count(NATIVE) - before, 0 if python else 1)
-            self.assertEqual(self.ask("GET", "/api/settings")["engines"][-1]["python"], python)
-        self._end(self.run_)
 
 
 if __name__ == "__main__":

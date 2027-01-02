@@ -70,7 +70,7 @@ fn ファイルを直接読む() {
     let mut d = Diff::default();
     let file = |name: &str| -> Vec<u8> {
         if name == "sample" {
-            return std::fs::read(repo().join("tools/calendar/tests/data/sample.accdb")).unwrap();
+            return std::fs::read(repo().join("src-tauri/biz/tests/data/sample.accdb")).unwrap();
         }
         let raw = base64::engine::general_purpose::STANDARD.decode(s(&g["files"][name])).unwrap();
         let mut out = Vec::new();

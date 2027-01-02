@@ -183,6 +183,12 @@ fn hide(text: &str, me: &Nippou, root: &Path) -> J {
     static LARGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+ K?B\b").unwrap());
     let text = LARGE.replace_all(&text, "n B");
     let text = WORD.replace_all(&text, "<撹拌した値>").into_owned();
+    // ひな形を入れ替えた写しの場所は、本当の場所の名前に戻す
+    let native = |p: PathBuf| p.display().to_string().replace('/', std::path::MAIN_SEPARATOR_STR);
+    let (raw, copied, real) = (BEFORE.display().to_string(), native(BEFORE.clone()), native(repo().join("tools/nippou")));
+    let text = [raw, copied].iter().fold(text, |t, one| {
+        [|p: &str| p.replace('\\', "\\\\"), |p: &str| p.to_string(), |p: &str| p.replace('\\', "/")].iter().fold(t, |t, form| t.replace(&form(one), &form(&real)))
+    });
     let ours = repo().display().to_string();
     let back = ours.replace('/', std::path::MAIN_SEPARATOR_STR);
     let text = [back.replace('\\', "\\\\"), back.clone(), back.replace('\\', "/"), ours].iter().fold(text, |t, one| t.replace(one, "<一式>"));
@@ -366,9 +372,26 @@ fn run(name: &str) {
     run_with(name, golden(name), None, &|_, _, _, _| {});
 }
 
+/// 見本は「前の処理に戻す」欄がある画面から取った。欄を外す前のひな形を入れた写しで、字の1つまで比べる
+/// (いまのひな形が欄を外しただけなのと、`before` が前の版と同じなのは `tests/test_parts.py` が確かめる)
+static BEFORE: LazyLock<PathBuf> = LazyLock::new(|| {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for f in std::fs::read_dir(from).unwrap().flatten() {
+            let (from, to) = (f.path(), to.join(f.file_name()));
+            if from.is_dir() { copy(&from, &to) } else { std::fs::copy(&from, &to).map(|_| ()).unwrap() }
+        }
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nippou_before");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy(&repo().join("tools/nippou"), &dir);
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/before/nippou_settings.html"), dir.join("app/templates/settings.html")).unwrap();
+    dir
+});
+
 fn setup(root: &Path) -> Setup {
     Setup {
-        dir: repo().join("tools/nippou"), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
+        dir: BEFORE.clone(), bundle: repo(), token: TOKEN.into(), view: "desktop".into(), demo: false, alltools_local: root.join("複合"), alltools_settings: root.join("複合/runtime/settings.json"),
         default_shared: String::new(), exe: String::new(), claim: Arc::new(|_, _| Ok(Box::new(()))), tell: Arc::new(|_| {}),
     }
 }

@@ -188,10 +188,11 @@ fn 何台かで使う場面が全件同じ() {
     d.end("看3 盤と共有DB");
 }
 
+/// `data/kanban_schema.sql` は、Python を取り除く前の版の写し。前の版の手元DB をそのまま使うので、形を変えない
 #[test]
-fn 手元DBの形は_Python_と同じ() {
+fn 手元DBの形は前の版と同じ() {
     let read = |p: &str| std::fs::read_to_string(repo().join(p)).unwrap().replace("\r\n", "\n");
-    assert_eq!(read("tools/kanban/kanban/db/schema.sql"), read("src-tauri/biz/src/kanban/store.sql"));
+    assert_eq!(read("src-tauri/biz/tests/data/kanban_schema.sql"), read("src-tauri/biz/src/kanban/store.sql"));
 }
 
 /// 現場と倉庫の2台が、裏の仕事も動かしたまま、同じ共有DB へ同時に書く

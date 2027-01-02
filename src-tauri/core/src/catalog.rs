@@ -1,7 +1,7 @@
-//! 何を載せるか(`config/tools.json`)。**Python 側(`portal/catalog.py`)と同じファイルを読む。**
+//! 何を載せるか(`config/tools.json`)
 //!
 //! 1つの窓に載せるのは「入口(大きなタブの画面と大設定)」と各ツール。どれも
-//! 自分の Python を持ち、自分の宛先(`<scheme>://localhost` / Windows は
+//! 自分の宛先(`<scheme>://localhost` / Windows は
 //! `http://<scheme>.localhost`)で画面を出す。宛先を分けるのは、各ツールの画面が
 //! `/api/…` `/static/…` のような**根元からの経路**で書かれているため
 //! (1つの宛先の下に並べると、経路がぶつかる)。
@@ -22,21 +22,19 @@ pub struct Tool {
     pub title: String,
     /// 正式な名前(窓の題名・ダイアログ)
     pub name: String,
-    /// 一式のフォルダ(`bridge.py` がある所)
+    /// ツールのフォルダ
     pub dir: PathBuf,
     /// 宛先の名前(`<scheme>://localhost`)
     pub scheme: String,
-    /// 環境変数の頭(`<頭>_TOKEN` `<頭>_PYTHON` `<頭>_LOCAL_DIR`)
+    /// 環境変数の頭(`<頭>_LOCAL_DIR` など)
     pub env_prefix: String,
     /// 手元の領域の既定の名前(`config/app.json` の `local_dir_name` が優先)
     pub local_dir_name: String,
-    /// 終わるとき、Python が自分で終わるのを待つ上限(最後の書き戻し・Excel を閉じる等)
+    /// 終わるとき、後始末が済むのを待つ上限(最後の書き戻し・Excel を閉じる等)
     pub exit_grace: Duration,
-    /// 「終わってよい」と答えたあと、Python が送り残しを送り終えて
+    /// 「終わってよい」と答えたあと、ツールが送り残しを送り終えて
     /// 「終了してよい」を知らせてくるまで待つ上限
     pub quit_wait: Duration,
-    /// 模擬モード(`--demo`)を渡す環境変数(あるツールだけ)
-    pub demo_env: Option<String>,
 }
 
 impl Tool {
@@ -44,18 +42,10 @@ impl Tool {
         self.id == PORTAL
     }
 
-    pub fn token_env(&self) -> String {
-        format!("{}_TOKEN", self.env_prefix)
-    }
-
-    pub fn python_env(&self) -> String {
-        format!("{}_PYTHON", self.env_prefix)
-    }
-
     /// 手元の領域(ログの場所の案内用)
     pub fn local_root(&self) -> PathBuf {
         let name = crate::places::local_dir_name(&self.dir, &self.local_dir_name);
-        crate::places::local_root_for(&format!("{}_LOCAL_DIR", self.env_prefix), &name)
+        alltools_biz::home::local_root(&format!("{}_LOCAL_DIR", self.env_prefix), &name)
     }
 
     /// 部品(CSS・JS)の置き場所。ツールは `app/static`、入口は `portal/static`
@@ -101,8 +91,6 @@ struct RawEntry {
     exit_grace_sec: Option<u64>,
     #[serde(default)]
     quit_wait_sec: Option<u64>,
-    #[serde(default)]
-    demo_env: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -132,7 +120,6 @@ fn build(root: &Path, raw: RawEntry) -> Result<Tool, String> {
         env_prefix,
         exit_grace: Duration::from_secs(raw.exit_grace_sec.unwrap_or(10).clamp(1, 120)),
         quit_wait: Duration::from_secs(raw.quit_wait_sec.unwrap_or(3).clamp(1, 60)),
-        demo_env: raw.demo_env.filter(|e| !e.trim().is_empty()),
     })
 }
 
@@ -239,17 +226,14 @@ mod tests {
         assert_eq!(c.name, "日報複合ツール");
         assert_eq!(c.version, "1.2.3");
         assert_eq!(c.portal.dir, root);
-        assert_eq!(c.portal.token_env(), "ALLTOOLS_TOKEN");
         let kanban = c.by_id("kanban").unwrap();
         assert_eq!(kanban.dir, root.join("tools/kanban"));
         assert_eq!(kanban.scheme, "kanban");
         assert_eq!(kanban.exit_grace, Duration::from_secs(30));
-        assert_eq!(kanban.python_env(), "KANBAN_PYTHON");
         assert_eq!(kanban.static_dir(), root.join("tools/kanban/app/static"));
         let inspection = c.by_id("inspection").unwrap();
         assert_eq!(inspection.env_prefix, "INSPECTION");
         assert_eq!(inspection.name, "点検表");
-        assert_eq!(inspection.demo_env.as_deref(), Some("INSPECTION_DEMO"));
         assert_eq!(c.all().count(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }

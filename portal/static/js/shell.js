@@ -905,7 +905,7 @@ window.__shell = {
     const tool = TOOLS.get(id);
     const title = tool?.title || id;
     const entry = frames.get(id);
-    report("error", `${title} の処理(Python)が止まりました。画面は読み直さずに残します`);
+    report("error", `${title} の処理が止まりました。画面は読み直さずに残します`);
     if (entry && entry.iframe) {
       entry.lost = true;
       postToFrame(id, { type: "alltools:python-lost" });
@@ -923,13 +923,13 @@ window.__shell = {
   },
   /** 入口の Python が落ちた → **窓ごと読み直さない**(全タブの打ちかけが消える)。入口だけ起こし直す */
   portalLost() {
-    report("error", "入口の処理(Python)が止まりました。起こし直します(画面は読み直しません)");
+    report("error", "入口の処理が止まりました。起こし直します(画面は読み直しません)");
     settingsView.portalState("lost");
     toast("日報複合ツールの入口の処理が止まりました。起こし直しています(各タブの画面はそのままです)。", "ng", 9000);
   },
   portalBack() {
     settingsView.portalState("back");
-    report("info", "入口の処理(Python)を起こし直しました");
+    report("info", "入口の処理を起こし直しました");
     toast("日報複合ツールの入口の処理を起こし直しました。");
   },
   portalDown(text) {

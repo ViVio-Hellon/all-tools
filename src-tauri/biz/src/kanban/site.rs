@@ -165,20 +165,6 @@ fn show(key: &str, value: &J) -> String {
     }
 }
 
-/// 配るフォルダに入れた配布設定の中身(メモと画面に出す)
-pub(super) fn packed(facts: &Facts, folder: &Path) -> Vec<String> {
-    let mut there = facts.clone();
-    (there.dist, there.dist_whole) = (folder.display().to_string(), None);
-    let Ok(Some(bundle)) = read_folder(&there, false) else {
-        return vec!["  (読めませんでした)".into()];
-    };
-    let mut lines: Vec<String> = bundle.settings.iter().map(|(k, v)| format!("  {}: {}", label(k), show(k, v))).collect();
-    if !bundle.created_at.is_empty() {
-        lines.push(format!("  (作成 {} / {})", bundle.created_at, bundle.created_on));
-    }
-    if lines.is_empty() { vec!["  (中身がありません)".into()] } else { lines }
-}
-
 /// 起動の記録に残す、何を読むかの1行
 pub(super) fn describe(facts: &Facts) -> String {
     let (folder, found) = (Path::new(&facts.dist), read(facts, false).ok().flatten());

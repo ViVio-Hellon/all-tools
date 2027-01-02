@@ -257,6 +257,7 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_同じ操作で応答も残る中身も同じ(self) -> None:
         by_python, by_rust = self.operate("p", True), self.operate("r", False)
         for want, got in zip(by_python[0], by_rust[0]):
@@ -332,6 +333,7 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_設定とマスタの答えも残る中身も同じ(self) -> None:
         by_python, by_rust = self.arrange("sp", True), self.arrange("sr", False)
         for want, got in zip(by_python[0], by_rust[0]):
@@ -341,6 +343,7 @@ class CalendarTests(_exe.ExeCase):
             with self.subTest(part=part):
                 self.assertEqual(want, got, self.steady(self.raw) if part == "ログ" else None)
 
+    @_exe.beside
     def test_開いたときに配布設定と予約と権限を受け取る(self) -> None:
         for python in (True, False):
             with self.subTest(python=python):
@@ -483,6 +486,7 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_画面の道がPythonと1字も違わない(self) -> None:
         by_python = self.screens("hp", True)
         said = self.lines
@@ -511,18 +515,19 @@ class CalendarTests(_exe.ExeCase):
         self.open("again", False, "LVC")
         portal = self.place / "AllTools" / "data" / "user_settings.json"
         try:
-            for turn, tools in enumerate((["calendar"], [])):                # Python の処理に戻す → また exe に
+            for turn, tools in enumerate((["calendar"], [])):                # 前の版で「Python の処理に戻す」にしてあっても、exe が動かす
                 portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
                 self.assertEqual(self.ask("POST", "/__alltools__/restart")[3], 200)
                 self.waited(lambda: self.log().count("待機画面まで") >= turn + 2 and json.loads(_exe.http(self.url + "/api/health")[2]).get("ready"), "起き直さない")
-                self.assertEqual(self.log().count("exe の中(Rust)"), 1 if tools else 2)
+                self.assertEqual(self.log().count("exe の中(Rust)"), turn + 2)
                 self.token = self.waited(self.token_of, "画面が出ない")
                 self.assertEqual(self.ask("GET", "/api/day/2026/05/20")[3], 200)
         finally:
             self._end(self.run_)
 
+    @_exe.with_old
     def test_ブラウザ版と同時に動かない(self) -> None:
-        tool, local = ROOT / "tools" / "calendar", self.dir / "r" / "LineCalendar"
+        tool, local = _exe.OLD_ROOT / "tools" / "calendar", self.dir / "r" / "LineCalendar"
         look = "import sys, launch_guard as g; "
         env = {**self.env, "CALENDAR_LOCAL_DIR": str(local)}
         keep = subprocess.Popen([sys.executable, "-c", look + "print(g.StartupLock().acquire(), flush=True); sys.stdin.read()"], cwd=tool,
@@ -545,6 +550,7 @@ class CalendarTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_RustとPythonの1枚が同じ(self) -> None:
         for line in ("LVC", "作業長"):
             by_python, by_rust = self.one(f"p{line}", True, line), self.one(f"r{line}", False, line)

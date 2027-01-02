@@ -1,0 +1,365 @@
+<section class="panel panel--settings" id="panel-settings" data-panel="settings" hidden>
+  <div class="settings">
+    <header class="settings__head">
+      <div>
+        <h1>大設定</h1>
+        <p class="lead">どのツールのタブを、どの端末に出すかを決めます(タブ表示権限)。書き換えには管理者パスワードが要ります。</p>
+      </div>
+      <div class="lockbox" id="lockbox">
+        <span class="lockbox__state" id="lock-state">🔒 鍵が掛かっています</span>
+        <form class="lockbox__open" id="lock-open">
+          <input type="password" id="lock-pass" autocomplete="current-password" placeholder="管理者パスワード" aria-label="管理者パスワード">
+          <button type="submit" class="btn btn--primary">鍵を開ける</button>
+        </form>
+        <button type="button" class="btn" id="lock-close" hidden>鍵を掛ける</button>
+      </div>
+    </header>
+    <!-- 入口の処理(Python)が止まった・起こし直した(外枠が知らせる) -->
+    <div class="msg msg--warn portal-state" id="portal-state" role="status" hidden></div>
+
+    <!-- この端末 -->
+    <article class="card">
+      <h2>この端末</h2>
+      <dl class="facts">
+        <dt>ログインID</dt><dd><code id="me-login"></code> <button type="button" class="btn btn--small" data-copy="me-login">写す</button></dd>
+        <dt>PC名</dt><dd><code id="me-pc"></code> <button type="button" class="btn btn--small" data-copy="me-pc">写す</button></dd>
+        <dt>出しているタブ</dt><dd id="me-tabs"></dd>
+        <dt>決め方</dt><dd id="me-reason"></dd>
+      </dl>
+      <div class="msg msg--warn" id="me-warn" hidden></div>
+    </article>
+
+    <!-- 画面の色の既定(この端末。鍵は要らない) -->
+    <article class="card" id="theme-card">
+      <h2>画面の色の既定</h2>
+      <p class="lead">
+        この端末で、大きなタブの画面と<strong>日報・看板・カレンダー・点検表</strong>をどちらの色で開くか。
+        各ツールの中で自分で色を選んだときは、<strong>そちらが優先</strong>です(ツールごとの切り替えはそのまま使えます)。
+      </p>
+      <div class="btnrow" role="group" aria-label="画面の色の既定">
+        <button type="button" class="btn" data-theme-default="light" aria-pressed="false">☀ ライト</button>
+        <button type="button" class="btn" data-theme-default="dark" aria-pressed="false">☾ ダーク</button>
+      </div>
+    </article>
+
+    <!-- ブラウザ版: 最初の画面を待つ時間(この端末。鍵は要らない) -->
+    <article class="card" id="first-contact-card">
+      <h2>ブラウザ版: 画面が開かなかったときに待つ時間</h2>
+      <p class="lead">
+        Start.vbs で起動したのにブラウザの画面が開かなかったとき、裏で待ち続けないよう、この時間が過ぎたら終わります。
+        画面を一度でも開いたあとは関係ありません(閉じれば約10秒で終わります)。デスクトップ版には効きません。
+        変えると、<strong>次に Start.vbs で開いたときから</strong>効きます。
+      </p>
+      <form class="pathform" id="first-contact-form">
+        <label>待つ時間(分)<input type="number" id="first-contact-min" min="1" max="60" step="1" inputmode="numeric"></label>
+        <div class="pathform__act">
+          <button type="submit" class="btn btn--primary">変える</button>
+          <button type="button" class="btn" id="first-contact-default">既定(5分)に戻す</button>
+        </div>
+      </form>
+    </article>
+
+    <!-- 処理の切り替え(この端末) -->
+    <article class="card" id="engine-card">
+      <h2>処理の切り替え</h2>
+      <p class="lead">
+        各ツールの処理を、前の作り(Python)から新しい作り(exe)へ順に移しています。画面・保存先・結果は同じです。
+        新しい処理でうまく動かないときは、ここで<strong>前の処理に戻せます</strong>。
+        この端末だけに効き、<strong>日報複合ツールを次に開いたときから</strong>変わります。
+      </p>
+      <div id="engine-rows"></div>
+    </article>
+
+    <!-- タブ表示権限 -->
+    <article class="card">
+      <div class="card__head">
+        <h2>タブ表示権限 <small>(共有の DB の表「<span id="rights-table">タブ表示権限</span>」)</small></h2>
+        <div class="card__tools">
+          <button type="button" class="btn" id="rights-sync">共有から読み直す</button>
+          <button type="button" class="btn btn--primary" id="rights-add" data-admin>+ 行を足す</button>
+        </div>
+      </div>
+      <p class="lead">
+        空欄は「問わない」。大文字小文字は区別しません。当てはまる行の表示タブを<strong>全部足します</strong>。
+        ログインIDもPC名も空の行は効きません(全員に効いてしまうため)。
+        登録の無い端末にはツールのタブを出しません(表がまだ無い・1行も無いうちは全部出します)。
+      </p>
+      <div class="sourceline" id="rights-source"></div>
+      <div class="msg msg--warn" id="rights-missing" hidden>
+        共有の DB にこの表がまだありません。
+        <button type="button" class="btn btn--small" id="rights-create" data-admin>表を作る</button>
+      </div>
+      <ul class="problems" id="rights-problems" hidden></ul>
+      <div class="tablewrap">
+        <table class="grid" id="rights-grid">
+          <thead><tr>
+            <th>管理番号</th><th>ログインID</th><th>PC名</th><th>表示タブ</th><th>既定タブ</th><th>有効</th><th>備考</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </article>
+
+    <!-- 案内表示(1.5.104 ── 日報から入口へ。portal/guide_notice.py・guide_store.py・js/notice_settings.js) -->
+    <article class="card" id="notice-card">
+      <div class="card__head">
+        <h2>案内表示 <small>(共有の DB の表「案内表示」)</small></h2>
+        <div class="card__tools">
+          <button type="button" class="btn" id="notice-reload">読み直す</button>
+          <button type="button" class="btn" id="notice-import" data-notice-admin hidden>前の版の表から写す</button>
+          <button type="button" class="btn btn--primary" id="notice-add" data-notice-admin>+ 行を足す</button>
+        </div>
+      </div>
+      <p class="lead">
+        条件(ライン・直・曜日・期間)とタイミングに当たると、<strong>どのツールの画面の上にも</strong>大きく出します
+        (日報のタブを出していない PC にも出ます)。<strong>押すまで閉じません。</strong>その直に押されなければ、
+        次に同じ直が始まるまで、あとの直で出します。
+      </p>
+      <dl class="facts" id="notice-facts">
+        <dt>この端末のライン</dt>
+        <dd><span id="notice-line"></span>
+          <span class="pair">
+            <select id="notice-line-choice" aria-label="この端末のライン(案内表示)"></select>
+            <button type="button" class="btn btn--small" id="notice-line-save" data-notice-admin>決める</button>
+          </span></dd>
+        <dt>直の時刻</dt><dd id="notice-times"></dd>
+        <dt>押した記録</dt><dd><code id="notice-records"></code></dd>
+      </dl>
+      <div class="msg msg--warn" id="notice-error" hidden></div>
+      <ul class="problems" id="notice-problems" hidden></ul>
+      <div class="tablewrap">
+        <table class="grid" id="notice-grid">
+          <thead><tr>
+            <th>ID</th><th>有効</th><th>ライン</th><th>直</th><th>曜日</th><th>タイミング</th><th>大きさ</th><th>色</th><th>表示文</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3>案内の確認 <small>(この端末のライン・14日。押されないまま過ぎた回は赤)</small></h3>
+      <p class="msg msg--warn" id="notice-missed" hidden></p>
+      <div class="tablewrap">
+        <table class="grid" id="notice-checks">
+          <thead><tr><th>報告日</th><th>直</th><th>ライン</th><th>案内</th><th>押した人</th><th>押した時刻</th><th>押した直</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </article>
+
+    <!-- アクセス権限の早見表(梱包資材マスタの「アクセス権限」。説明だけ。portal/access_guide.py) -->
+    {% if access_guide %}
+    <article class="card" id="access-guide">
+      <h2>アクセス権限の早見表 <small>(梱包資材マスタの表「アクセス権限」)</small></h2>
+      <p class="lead">
+        「権限」の欄に何を書くと、どのツールで何が出るか。同じ表を python-web-tools と各ツールが
+        <strong>別々の決まりで</strong>読みます。書き換えるのは日報・看板・カレンダーのマスタ管理です
+        (どのタブを出すかは、上の「タブ表示権限」で決めます)。
+      </p>
+      <div class="tablewrap">
+        <table class="grid guide">
+          <thead><tr><th>権限の値</th>{% for t in access_guide.tools %}<th>{{ t.title }}</th>{% endfor %}</tr></thead>
+          <tbody>
+            {% for row in access_guide.rows %}
+            <tr>
+              <td><code>{{ row.value }}</code><br><small>{{ row.note }}</small></td>
+              {% for cell in row.cells %}
+              <td{% if cell == access_guide.not_read %} class="guide__off"{% endif %}>{{ cell }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+            <tr>
+              <td><b>当てはまる行が無い</b><br><small>この端末の行が 1 つも無い</small></td>
+              {% for cell in access_guide.no_row %}<td{% if cell == access_guide.not_read %} class="guide__off"{% endif %}>{{ cell }}</td>{% endfor %}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>ライン名の一覧(この字のとおりに書く)</h3>
+      <dl class="facts">
+        {% for l in access_guide.lines %}
+        <dt>{{ l.title }}</dt><dd>{% for n in l.names %}<code>{{ n }}</code>{% if not loop.last %} {% endif %}{% endfor %}</dd>
+        {% endfor %}
+      </dl>
+      <h3>読み方の決まり</h3>
+      <ul class="guide__rules">
+        {% for r in access_guide.rules %}<li>{{ r }}</li>{% endfor %}
+      </ul>
+    </article>
+    {% endif %}
+
+    <!-- 共有の DB の置き場所 -->
+    <article class="card">
+      <h2>共有の DB の置き場所</h2>
+      <p class="msg msg--warn">管理者以外停止モードのお願いも、このフォルダに置きます。<b>お願いを出しているあいだは、ここを変えないでください</b>
+        (変えると、この PC からは前のフォルダのお願いを解除できなくなり、ほかの PC は起動できないままになります)。
+        変える前に解除してください。変えてしまったときは、前のフォルダの <code>日報複合ツール_管理者以外停止\お願い.json</code> を
+        別の名前に変えると解除できます。</p>
+      <p class="lead">python-web-tools(梱包資材総合ツール)と同じ DB に置くのが既定です。アクセス権限の表には混ぜず、別の表にします。
+        ここで決めるのは<b>タブ表示権限の表</b>の置き場所だけです。各ツールが使う共有の DB(日報の参照用マスタ・看板の接続先など)は、
+        それぞれのタブの設定画面で決めます(ここを変えても各ツールには効きません)。</p>
+      <form class="pathform" id="loc-form">
+        <label>フォルダ<input type="text" id="loc-folder" spellcheck="false"></label>
+        <label>ファイル名<input type="text" id="loc-name" spellcheck="false"></label>
+        <div class="pathform__act">
+          <button type="submit" class="btn btn--primary" data-admin>変える</button>
+          <button type="button" class="btn" id="loc-default" data-admin>既定に戻す</button>
+        </div>
+      </form>
+      <p class="locstate" id="loc-state" aria-live="polite"></p>
+      <p class="sub" id="loc-note"></p>
+    </article>
+
+    <!-- ツール -->
+    <article class="card">
+      <h2>ツール</h2>
+      <p class="lead">ツールの中身(業務・各ツールの設定)は、それぞれのタブの「設定」で行います。ここは名前と置き場所だけです。</p>
+      <div class="tablewrap">
+        <table class="grid" id="tools-grid">
+          <thead><tr><th>タブ</th><th>名前</th><th>版</th><th>状態</th><th>手元のデータ</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </article>
+
+    <!-- 管理者以外停止モード(`portal/stop_mode.py`・`js/remote_stop.js`)。ランチャーを介さず、ほかの PC を止める -->
+    <article class="card" id="rs-card">
+      <div class="card__head">
+        <h2>管理者以外停止モード <small>(更新のため、ほかの PC の日報複合ツールと4ツールを止める)</small></h2>
+        <span class="rs-state" id="rs-state">確かめています…</span>
+      </div>
+      <p class="msg msg--warn" id="rs-why" hidden></p>
+      <p class="msg msg--info" id="rs-request" hidden></p>
+      <form class="rs-form" id="rs-form" autocomplete="off">
+        <label>管理者パスワード<input type="password" id="rs-password" autocomplete="current-password"></label>
+        <label>理由(ほかの PC の帯に出ます)<input type="text" id="rs-reason" value="更新のため" maxlength="200"></label>
+        <button type="button" class="btn btn--danger" id="rs-start">ほかの PC を止める</button>
+        <button type="button" class="btn btn--primary" id="rs-clear" hidden>更新が終わった(解除する)</button>
+      </form>
+      <div class="tablewrap" id="rs-pcs-wrap" hidden>
+        <table class="grid" id="rs-pcs">
+          <thead><tr><th>PC</th><th>ログインID</th><th>アプリ</th><th>版</th><th>様子</th><th>残っているもの・理由</th><th>最後の知らせ</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="lead">
+        管理者パスワードと、この端末のアクセス権限(共有の DB の表「アクセス権限」の「権限」)の <b>Administrator</b> の両方が要ります。
+        押すと、共有の DB の置き場所のフォルダ(<code id="rs-folder">日報複合ツール_管理者以外停止</code>)にお願いを置き、<b>この PC 以外</b>の
+        起動中の日報複合ツール(デスクトップ版・ブラウザ版)と単体の4ツールに、画面の上の帯で知らせます。
+        保存していない入力・実行中の処理が無い PC はまもなく止まり、残っている PC は利用者が保存・終了するのを待ちます。
+        <b>5分たっても止まらなければ強制で止めます</b>(止める前に画面の打ちかけを手元に置き、残っていたものをその PC の手元の控えに書いて、
+        次の起動で知らせます)。お願いが出ているあいだ、ほかの PC では<b>起動できません</b>(更新中)。更新が終わったら「解除する」を押してください。
+        この PC のツールは止めないので、更新の前に自分で閉じてください。
+        ランチャーの「全 PC で止める」とは<b>同時に使いません</b>(お願いが出ているあいだ、ほかの PC の stop.bat・launcher_stop.bat は
+        止めずに理由を返します。お願いを出したこの PC ではふつうに止まります)。
+        共有へ書いている最中(日報の共有へ保存・看板の送信・カレンダーの同期・点検表の印刷)の PC は、5分を過ぎても書き終わるのを待ちます
+        (長くてもさらに5分。過ぎたら強制で止めます)。
+        <b>お願いを出しているあいだは、共有の DB の置き場所(上の欄)・配布設定の置き場所を変えないでください</b>
+        (変えると解除できなくなります。変える前に解除してください)。
+      </p>
+    </article>
+
+    <!-- 管理者パスワード -->
+    <article class="card">
+      <h2>管理者パスワード</h2>
+      <p class="lead" id="pw-lead">変えるには、いまのパスワードが要ります(4文字以上)。</p>
+      <form class="pwform" id="pw-form">
+        <input type="password" id="pw-current" autocomplete="current-password" placeholder="いまのパスワード" aria-label="いまのパスワード">
+        <input type="password" id="pw-new" autocomplete="new-password" placeholder="新しいパスワード" aria-label="新しいパスワード">
+        <input type="password" id="pw-confirm" autocomplete="new-password" placeholder="もう一度" aria-label="新しいパスワード(確認)">
+        <button type="submit" class="btn">変える</button>
+      </form>
+    </article>
+
+    <!-- 配布設定 -->
+    <article class="card">
+      <h2>配布設定</h2>
+      <p class="lead">この端末で決めた<b>共有の DB の置き場所</b>と<b>管理者パスワード</b>を、配った先の端末でも使います。
+        書き出すと、一式のフォルダの直下に「配布設定」フォルダができます。配った先は起動したときに読み込み、
+        <b>その端末にすでにある設定は上書きしません</b>(揃えたいときは「読み込み直す」)。
+        各ツールの設定は、それぞれのタブの設定画面の配布設定で配ります
+        (下の「4ツールの分もまとめて書き出す」で、大設定の分と一緒に1度に書き出せます)。</p>
+      <div class="msg msg--info" id="dist-state"></div>
+      <ul class="dist-list" id="dist-contents"></ul>
+      <h3 class="dist-h">各ツールの配布設定(中身)</h3>
+      <p class="lead">各ツールのタブの設定画面で書き出すと、<b>そのツールのフォルダの中</b>
+        (<code>tools\&lt;ツール&gt;\配布設定</code>)にできます。下の「4ツールの分もまとめて書き出す」では、
+        それに加えて<b>4ツールの分もこの大設定の1つのファイル</b>(<code>配布設定\日報複合ツール.json</code>)に入ります。
+        配った先の各ツールは、<b>ツールのフォルダのものと、まとめたファイルの自分の分の、作った時刻が新しいほう</b>を
+        丸ごと使います(同じ時刻ならツールのフォルダのほう)。日報の音声ファイルはまとめたファイルには入らず、
+        日報のフォルダの <code>配布設定\音</code> のまま配ります。下の一覧は配った先が使うほうの中身です(読むだけ。
+        パスワードの値は出しません)。配る前にここで確かめてください。</p>
+      <table class="list dist-tools" id="dist-tools"><thead><tr><th>ツール</th><th>配った先が使う配布設定</th><th>中身</th></tr></thead><tbody></tbody></table>
+      <ol class="lead dist-steps">
+        <li>鍵を開けて「4ツールの分もまとめて書き出す」を押す ── 大設定(共有の DB の置き場所・管理者パスワード)と
+          4ツールの配布設定(各ツールの設定画面の既定の選び方のまま)を1度に書き出し、結果をツールごとに1行出します。
+          <b>前に各ツールの設定画面で入れていたライン(値もそのまま)と日報の音声ファイルは、消さずに残します</b>。
+          「既定のままなので要りません」は、そのツールでこの端末が変えた設定が無いということです(配った先も既定で動きます)</li>
+        <li>ライン・日報の音声ファイルなど、既定では入らないものを新しく配りたい(または外したい)ツールだけ、
+          そのタブの設定画面で選んで書き出す(看板の CSV の書き出し先・記録の置き場所は、前に入れていれば残します。
+          点検表の表示は、まとめて書き出すと既定の選び方に戻るので、そのあとで書き出し直します)</li>
+        <li>一式の <code>scripts\make_dist.bat</code> を実行する ── 大設定と、上の一覧で「あり」のツールの配布設定が
+          <b>まとめて</b>配布用フォルダ(一式の隣の「日報複合_VER…\日報複合ツール」)に入ります</li>
+        <li>できたフォルダごと配る。配った先は起動したときにそれぞれ読み込みます</li>
+      </ol>
+      <div class="card__tools">
+        <button type="button" class="btn btn--primary" id="dist-export-all" data-admin>4ツールの分もまとめて書き出す</button>
+        <button type="button" class="btn" id="dist-export" data-admin>配布設定を書き出す</button>
+        <button type="button" class="btn" id="dist-reapply" data-admin>読み込み直す</button>
+        <button type="button" class="btn btn--danger" id="dist-remove" data-admin>消す</button>
+      </div>
+      <!-- まとめて書き出した結果(ツールごとに1行) -->
+      <ul class="dist-list dist-all" id="dist-all-results" aria-live="polite"></ul>
+    </article>
+
+    <!-- このアプリ -->
+    <article class="card">
+      <h2>このアプリ</h2>
+      <dl class="facts" id="app-facts"></dl>
+    </article>
+  </div>
+
+  <dialog class="dialog dialog--form" id="row-dialog">
+    <form method="dialog" id="row-form">
+      <h2 id="row-title">タブ表示権限の行</h2>
+      <div class="fields">
+        <label>ログインID
+          <span class="pair"><input type="text" id="row-login" spellcheck="false">
+          <button type="button" class="btn btn--small" data-fill="login">この端末の値</button></span>
+        </label>
+        <label>PC名
+          <span class="pair"><input type="text" id="row-pc" spellcheck="false">
+          <button type="button" class="btn btn--small" data-fill="pc">この端末の値</button></span>
+        </label>
+        <fieldset>
+          <legend>表示タブ</legend>
+          <div class="checks" id="row-tabs"></div>
+        </fieldset>
+        <label>既定タブ(起動したときに開く)
+          <select id="row-default"></select>
+        </label>
+        <label class="inline"><input type="checkbox" id="row-enabled" checked> 有効</label>
+        <label>備考<input type="text" id="row-note"></label>
+      </div>
+      <p class="msg msg--warn" id="row-error" hidden></p>
+      <div class="row-unlock" id="row-unlock" hidden>
+        <input type="password" id="row-unlock-pass" autocomplete="current-password" placeholder="管理者パスワード" aria-label="管理者パスワード(鍵を開け直す)">
+        <button type="button" class="btn" id="row-unlock-go">鍵を開ける</button>
+      </div>
+      <div class="dialog__act">
+        <button type="button" class="btn" id="row-cancel">やめる</button>
+        <button type="submit" class="btn btn--primary" id="row-save">保存する</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dialog dialog--form" id="notice-dialog">
+    <form method="dialog" id="notice-form">
+      <h2 id="notice-title">案内表示の行</h2>
+      <div class="fields" id="notice-fields"></div>
+      <p class="msg msg--warn" id="notice-form-error" hidden></p>
+      <div class="dialog__act">
+        <button type="button" class="btn btn--danger" id="notice-delete">消す</button>
+        <button type="button" class="btn" id="notice-cancel">やめる</button>
+        <button type="submit" class="btn btn--primary" id="notice-save">保存する</button>
+      </div>
+    </form>
+  </dialog>
+</section>

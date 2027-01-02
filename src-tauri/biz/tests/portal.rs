@@ -57,6 +57,8 @@ impl Scene {
         for f in std::fs::read_dir(repo().join("portal/templates")).unwrap().flatten() {
             std::fs::copy(f.path(), bundle.join("portal/templates").join(f.file_name())).unwrap();
         }
+        // 見本は「処理の切り替え」の欄がある画面から取った。欄を外す前のひな形で比べる(外しただけなのは `tests/test_parts.py` が確かめる)
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/before/portal_settings.html"), bundle.join("portal/templates/settings.html")).unwrap();
         std::fs::copy(repo().join("config/tools.json"), bundle.join("config/tools.json")).unwrap();
         let write = |path: PathBuf, v: J| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

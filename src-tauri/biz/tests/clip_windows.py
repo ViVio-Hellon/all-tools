@@ -1,7 +1,7 @@
 """クリップボードに絵を置く・Rust が作った PNG を Python の読み方と画素で比べる(`windows_parts.rs` から)
 
     clip_windows.py put emf|bitmap <EMFの写し>   置いて「ok」と書き、標準入力が閉じるまで持ち主でいる
-    clip_windows.py same clip|<EMF> <PNG>        同じものを `clipboard_image.py` で読み、画素が同じなら 0
+    clip_windows.py same clip|<EMF> <PNG>        同じものを `before/clipboard_image.py` で読み、画素が同じなら 0
 """
 import ctypes
 import struct
@@ -10,8 +10,8 @@ import zlib
 from ctypes import wintypes
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "inspection"))
-from app.services import clipboard_image as ci   # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "before"))     # 前の版(Python)の読み方の写し
+import clipboard_image as ci   # noqa: E402
 
 u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
 P = ctypes.c_void_p

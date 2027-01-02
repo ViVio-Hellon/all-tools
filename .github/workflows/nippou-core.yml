@@ -1,6 +1,6 @@
 # 日報の共通部品(crates/nippou-core)の試験
 #
-# 日報(tools/nippou)の Python の出力も、部品(Rust)の出力も、置いてある同じ正解データと比べる。
+# 前の版の日報(Python)の出力も、部品(Rust)の出力も、置いてある同じ正解データと比べる。
 # どちらかが違ったら落とす。
 # 改行・文字コード・道の書き方は OS で違いが出やすいので、Windows でも流す。
 name: 日報の共通部品
@@ -20,6 +20,8 @@ jobs:
     name: 正解データ(${{ matrix.os }})
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,8 +30,13 @@ jobs:
         run: |
           rustc --version
           cargo test --locked
+      # この版に Python は無い。正解を作る側は、前の版(最後に既定ブランチから受け取ったコミット)のもの
+      - name: 前の版を出す
+        shell: bash
+        run: git worktree add --detach "$RUNNER_TEMP/old" "$(git merge-base HEAD origin/claude/funny-davinci-uht69r)"
       - name: 正解データの試験(Python と Rust の両方)
         working-directory: crates/nippou-core
         env:
           PYTHONIOENCODING: utf-8
+          ALLTOOLS_TEST_OLD_ROOT: ${{ runner.temp }}/old
         run: python -m unittest discover -s tests -v

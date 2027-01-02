@@ -60,5 +60,7 @@ pub mod accdb;
 // 土8 管理者以外停止(5つのツールで同じ)
 pub mod remote_stop;
 // 土7 画面の覚え・フォルダーへ直接書く
+pub mod make_dist;
 pub mod save_out;
+pub mod trial;
 pub mod ui_memory;

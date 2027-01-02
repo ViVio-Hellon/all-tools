@@ -134,6 +134,7 @@ class NippouTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_月ごとの書き出しが_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.one("p", True), self.one("r", False)
         for want, got in zip(by_python, by_rust, strict=True):
@@ -191,6 +192,7 @@ class NippouTests(_exe.ExeCase):
         out += [self.get(path, body) for path, body in (("/api/records/lot-search", {"lot": "A", "line": "*", **whole}), ("/api/agg/push-log", {"scope": "all", **whole}))]
         return out
 
+    @_exe.beside
     def test_見るだけの画面が_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.views("p", True), self.views("r", False)
         for want, got in zip(by_python, by_rust, strict=True):
@@ -253,6 +255,7 @@ class NippouTests(_exe.ExeCase):
         finally:
             conn.close()
 
+    @_exe.beside
     def test_VC計算とGW計算が_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.desk("p", True), self.desk("r", False)
         for want, got in zip(by_python, by_rust, strict=True):
@@ -292,6 +295,7 @@ class NippouTests(_exe.ExeCase):
     def sheets(self) -> dict:
         return {p.relative_to(self.place).as_posix(): re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "<日時>", p.read_text(encoding="utf-8")) for p in sorted((self.place / "一つ目").rglob("*.html"))}
 
+    @_exe.beside
     def test_日報の紙と一覧が_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.papers("p", True), self.papers("r", False)
         # 直の終わりまでの残り(あとN分)は、2つの版を順に動かす間に進む
@@ -362,6 +366,7 @@ class NippouTests(_exe.ExeCase):
         return json.loads(_exe.http(self.url + path, method="GET" if body is None else "POST", body=None if body is None else json.dumps(body).encode(),
                                     headers={"X-Tool-Token": self.token, "Content-Type": "application/json"})[2])
 
+    @_exe.beside
     def test_共有へ送るのと消すのが_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.sends("p", True), self.sends("r", False)
         for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
@@ -467,6 +472,7 @@ class NippouTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_日報入力の画面が_Rust_と_Python_で同じ(self) -> None:
         # 2回とも同じ直で動くように、直の変わり目のすぐ前なら、過ぎるまで待つ
         now = datetime.now()
@@ -513,6 +519,7 @@ class NippouTests(_exe.ExeCase):
         finally:
             conn.close()
 
+    @_exe.beside
     def test_手元へ書くのと控えが_Rust_と_Python_で同じ(self) -> None:
         by_python, by_rust = self.hands("p", True), self.hands("r", False)
         for number, (want, got) in enumerate(zip(by_python, by_rust, strict=True)):
@@ -640,6 +647,7 @@ class NippouTests(_exe.ExeCase):
         finally:
             self._end(self.run_)
 
+    @_exe.beside
     def test_画面の道がPythonと1字も違わない(self) -> None:
         by_python, by_rust = self.screens("hp", True), self.screens("hr", False)
         self.assertEqual(len(by_python), len(by_rust))
@@ -668,20 +676,19 @@ class NippouTests(_exe.ExeCase):
         self.open("again", False, "_nippou_push.py")
         portal = self.place / "AllTools" / "data" / "user_settings.json"
         try:
-            for tools in (["nippou"], []):                                   # Python の処理に戻す → また exe に
+            for turn, tools in enumerate((["nippou"], [])):                                   # 前の版で「Python の処理に戻す」にしてあっても、exe が動かす
                 portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
-                health = lambda: json.loads(_exe.http(self.url + "/api/health")[2])                                    # noqa: E731
-                before, asked = health()["uptime_sec"], time.monotonic()
                 self.assertEqual(_exe.http(self.url + "/__alltools__/restart", method="POST", headers={"X-Tool-Token": self.token})[0], 200)
-                self.waited(lambda: (now := health()).get("ready") and now["uptime_sec"] < before + (time.monotonic() - asked) - 0.5, "起き直さない")
+                self.waited(lambda: self.log().count(NATIVE) >= turn + 2 and json.loads(_exe.http(self.url + "/api/health")[2]).get("ready"), "起き直さない")
                 self.token = self.waited(self.token_of, "画面が出ない")
-                self.assertEqual(self.log().count(NATIVE), 1 if tools else 2)
+                self.assertEqual(self.log().count(NATIVE), turn + 2)
                 self.assertTrue(self.raw("/api/settings/db-keys?all=1")["keys"], "前の日報が見えない")
         finally:
             self._end(self.run_)
 
+    @_exe.with_old
     def test_ブラウザ版と同時に動かない(self) -> None:
-        tool = _exe.ROOT / "tools" / "nippou"
+        tool = _exe.OLD_ROOT / "tools" / "nippou"
         self.open("s", False)
         where = self.env
         look = "import sys, launch_guard as g; "

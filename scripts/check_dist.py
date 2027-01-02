@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""現場に置く一式(make_dist が作ったフォルダ)に、欠けた物も余分な物も無いかを確かめる(GitHub Actions)
+"""現場に置く一式(exe の `--make-dist` が作ったフォルダ)に、欠けた物も余分な物も無いかを確かめる(GitHub Actions)
 
-    python scripts/check_dist.py --make <新しいフォルダ> --exe <入れる exe> [--run]     作ってから確かめる
+    python scripts/check_dist.py --make <リポジトリの外の新しいフォルダ> --exe <入れる exe> [--run]     作ってから確かめる
     python scripts/check_dist.py --dist <一式の入ったフォルダ> --exe <入れた exe> [--run]  できている物を確かめる
 
 - このリポジトリにある物のうち、「配らない物」(下の NOT_SHIPPED)以外が**全部入っていて、中身も同じ**こと
@@ -27,8 +27,7 @@ EXE = "日報複合ツール.exe"
 #: 作るときに足す物(元のリポジトリには無い)
 MADE = {EXE, "配布メモ.txt"}
 #: 開発にしか使わない物。**ここに無い物が一式に入っていなければ失敗**
-NOT_SHIPPED = (".git*", ".github/*", "contract/*", "crates/*", "src-tauri/*", "tests/*", "tools/*/tests/*", "tools/*/.git*", "scripts/trial/*", "scripts/rust_golden*.py",
-               "scripts/check_*.py", "scripts/make_trial.py", "scripts/desktop_smoke.py")
+NOT_SHIPPED = (".git*", ".github/*", "contract/*", "crates/*", "src-tauri/*", "tests/*", "tools/*/tests/*", "tools/*/.git*", "scripts/trial/*", "scripts/*.py", "scripts/*.mjs", "scripts/*.ps1")
 TOOLS = ("nippou", "kanban", "calendar", "inspection")
 
 
@@ -45,6 +44,8 @@ def problems(dist: Path, exe: Path, root: Path = ROOT) -> list[str]:
     out += [f"中身が違います: {n}" for n in want if n in have and (dist / n).read_bytes() != (root / n).read_bytes()]
     if EXE in have and (dist / EXE).read_bytes() != exe.read_bytes():
         out.append(f"中身が違います: {EXE}")
+    # この版は exe だけで動く。Python が1つでも入っていたら、作り間違い
+    out += [f"Python の物が入っています: {n}" for n in sorted(have) if n.endswith((".py", ".pyc", ".pyw")) or "requirements" in n]
     return out
 
 
@@ -103,9 +104,11 @@ def main() -> int:
     args = parser.parse_args()
     dist = (args.dist or args.make).resolve() / "日報複合ツール"
     if args.make:
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import make_dist
-        make_dist.build(dist, with_settings=False, exe=args.exe, inside_ok=True)
+        made = subprocess.run([str(args.exe.resolve()), "--make-dist", "--no-settings", "--out", str(dist), "--exe", str(args.exe.resolve())], env={**os.environ, "ALLTOOLS_ROOT": str(ROOT)},
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+        if made.returncode:
+            print("一式を作れません: " + (made.stdout + made.stderr).decode("utf-8", "replace"))
+            return 1
     found = problems(dist, args.exe)
     found += run(dist) if args.run and not found else []
     print("\n".join(found) if found else f"一式に欠けはありません({len(wanted()) + len(MADE)} 個)" + ("。起動 → 5つの画面 → 停止 も確かめました" if args.run else ""))

@@ -1,10 +1,9 @@
-//! 置き場所の決め方。**Python 側(`portal/app_config.py`)と同じ決め方**にする
-//! ── ずれると、外枠が案内するログの場所と、Python が書いている場所が食い違う。
+//! 置き場所の決め方
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// 日報複合ツール一式のフォルダ(`config/tools.json` と `bridge.py` がある所)。
+/// 日報複合ツール一式のフォルダ(`config/tools.json` と `portal/templates` がある所)。
 ///
 /// 配るときは exe をフォルダの直下に置く。開発中は `src-tauri/target/...` から
 /// 動くので、上へたどって探す。`ALLTOOLS_ROOT` で指定もできる。
@@ -29,9 +28,9 @@ pub fn app_root() -> PathBuf {
     start
 }
 
-/// 一式のフォルダか(各ツールの `bridge.py` と取り違えないよう、`config/tools.json` も見る)
+/// 一式のフォルダか(設定だけが残ったフォルダと取り違えないよう、画面の部品も見る)
 pub fn is_app_root(dir: &Path) -> bool {
-    dir.join("bridge.py").is_file() && dir.join("config").join("tools.json").is_file()
+    dir.join("portal").join("templates").is_dir() && dir.join("config").join("tools.json").is_file()
 }
 
 fn read_json(path: &Path) -> Option<serde_json::Value> {
@@ -53,7 +52,7 @@ pub fn config_text(root: &Path, key: &str) -> String {
 }
 
 /// 手元の領域(`%LOCALAPPDATA%\<名前>`)。`env` が指定されていればそちら。
-/// Python の `app_config.local_root()` と同じ決め方。
+/// **外枠の状態と記録はいつもここ**(動いている最中に場所が替わらないように)。業務のデータの場所は `alltools_biz::home`
 pub fn local_root_for(env: &str, name: &str) -> PathBuf {
     if let Ok(dir) = std::env::var(env) {
         if !dir.trim().is_empty() {
@@ -78,19 +77,9 @@ pub fn local_root(root: &Path) -> PathBuf {
     local_root_for("ALLTOOLS_LOCAL_DIR", &local_dir_name(root, "AllTools"))
 }
 
-/// 起動できないときに案内するログの場所(Python が答えられないとき用)。
-/// Store 版の Python では実際の場所が `…\Packages\PythonSoftwareFoundation.Python…\LocalCache\Local\…`
-/// になるので、そう添える(Python が答えられるときは Python が正しい場所を返す)。
+/// 起動できないときに案内するログの場所
 pub fn log_hint(local: &Path) -> String {
-    let logs = local.join("logs");
-    if cfg!(windows) {
-        format!(
-            "{}(Microsoft Store 版の Python では %LOCALAPPDATA%\\Packages\\PythonSoftwareFoundation.Python…\\LocalCache\\Local\\ の下)",
-            logs.display()
-        )
-    } else {
-        logs.display().to_string()
-    }
+    local.join("logs").display().to_string()
 }
 
 /// 外枠の記録の置き場所(起動のときに1度だけ決める)
@@ -110,9 +99,8 @@ pub fn shell_log_for(spec: &crate::bridge::Spec, text: &str) {
 
 /// 外枠の記録(`<日報複合ツールの手元の領域>\logs\desktop_shell.log`)。
 ///
-/// **Python が書けないことだけを書く**: Python が見つからない・起動できない・
-/// 知らせずに落ちた(最後の出力)・同時起動を止めた。後から「なぜ起動しなかったか」を
-/// 追えるようにする(Python のログには、そもそも Python が動かなかったことは残らない)。
+/// 外枠のできごとを書く: 起動できない・同時起動を止めた・終わり方。後から「なぜ起動しなかったか」を
+/// 追えるようにする。
 /// 書けなくても何もしない ── 記録のためにアプリを止めない。
 pub fn shell_log(root: &Path, text: &str) {
     let dir = local_root(root).join("logs");
@@ -139,8 +127,8 @@ mod tests {
     fn 一式のフォルダは二つの目印で見分ける() {
         let dir = std::env::temp_dir().join(format!("alltools_places_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("config")).unwrap();
-        std::fs::write(dir.join("bridge.py"), "").unwrap();
-        assert!(!is_app_root(&dir), "bridge.py だけではツールのフォルダかもしれない");
+        std::fs::create_dir_all(dir.join("portal").join("templates")).unwrap();
+        assert!(!is_app_root(&dir), "画面の部品だけでは足りない");
         std::fs::write(dir.join("config").join("tools.json"), "{}").unwrap();
         assert!(is_app_root(&dir));
         let _ = std::fs::remove_dir_all(&dir);

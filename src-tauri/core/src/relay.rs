@@ -1,10 +1,10 @@
 //! 画面からの要求1件に答える(宛先ごと)。
 //!
 //! 1. 部品(`/static/…`、日報の `/sv/<版>/…`)は exe が自分でファイルから返す
-//! 2. それ以外は、その宛先のツールの Python へ標準入出力で渡す
+//! 2. それ以外は、その宛先のツールへ渡す
 //!    (まだ起こしていなければ、ここで起こす ── **開いたタブのツールだけ**動く)
 //! 3. ツールへ渡す前に、Host と Origin を**単体のデスクトップ版のときと同じ形**に直す
-//!    (各ツールの Python は Host を `app.localhost` / `localhost` に限って確かめる。
+//!    (各ツールは Host を `app.localhost` / `localhost` に限って確かめる。
 //!    カレンダーは Origin と Host の一致も見る)
 //!    **ブラウザ版ではしない**: ブラウザが付けた Host・Origin をそのまま渡す(`browser.rs` で
 //!    自分の画面からかを確かめたあと)。合言葉も足さない
@@ -24,7 +24,7 @@ use crate::pages;
 use crate::shell::Shell;
 use crate::statics;
 
-/// ツールの Python へ渡すときの Host(単体のデスクトップ版の窓と同じ名前)
+/// ツールへ渡すときの Host(単体のデスクトップ版の窓と同じ名前)
 pub const TOOL_HOST: &str = "app.localhost";
 /// その Origin
 pub const TOOL_ORIGIN: &str = "http://app.localhost";
@@ -100,7 +100,7 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
         return html(200, pages::moving_to("/"));
     }
 
-    // --- 部品は自分で返す(Python を待たない) ---
+    // --- 部品は自分で返す(ツールを待たない) ---
     if method == "GET" {
         if path.starts_with("/static/") {
             if let Some(reply) = statics::serve(&tool.static_dir(), &path, &query) {
@@ -137,7 +137,7 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
         }
         return html(
             503,
-            pages::failure(&tool.name, bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &shell.log_hint(tool)),
+            pages::failure(&tool.name, bridge.failure().as_ref(), &shell.log_hint(tool)),
         );
     }
 
@@ -151,7 +151,7 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        return match bridge.forward(&method, &path, &query, headers, request.body(), crate::bridge::REPLY_TIMEOUT) {
+        return match bridge.forward(&method, &path, &query, headers, request.body()) {
             Ok(reply) => rebuild(reply, |_, _| true),
             Err(reason) => down(shell, tool, bridge, page || path == "/", &reason),
         };
@@ -225,7 +225,7 @@ fn answer(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, 
     }
 }
 
-/// Python の応答を組み立て直す。`keep` が偽のヘッダーは落とす
+/// ツールの応答を組み立て直す。`keep` が偽のヘッダーは落とす
 fn rebuild(reply: Reply, keep: impl Fn(&str, &str) -> bool) -> Response<Vec<u8>> {
     let mut builder = Response::builder().status(reply.status);
     for (k, v) in &reply.headers {
@@ -238,10 +238,10 @@ fn rebuild(reply: Reply, keep: impl Fn(&str, &str) -> bool) -> Response<Vec<u8>>
     builder.body(reply.body).unwrap_or_else(|_| json_error(500, "bad_reply", "応答を組み立てられませんでした"))
 }
 
-/// Python が答えられなかった
+/// ツールが答えられなかった
 fn down(shell: &Arc<Shell>, tool: &Tool, bridge: &Arc<crate::bridge::Bridge>, page: bool, reason: &str) -> Response<Vec<u8>> {
     if page {
-        html(503, pages::failure(&tool.name, bridge.failure().as_ref(), &bridge.python(), &bridge.stderr_tail(), &shell.log_hint(tool)))
+        html(503, pages::failure(&tool.name, bridge.failure().as_ref(), &shell.log_hint(tool)))
     } else {
         json_error(503, "python_down", reason)
     }

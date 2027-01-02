@@ -4,9 +4,16 @@ Linux では、窓だけを持たない同じ中身の `alltools-headless`(配�
 作った exe そのもの(環境変数 `ALLTOOLS_TEST_EXE`)。どちらも無ければ試験を飛ばす。
 
     cd src-tauri && cargo build -p alltools-core        # 先に作っておく
+
+【前の版と比べる】この版に Python は無い。同じ答えかどうかは、**前の版(Python を取り除く前の最後の版)の exe** と並べて確かめる。
+設定に「Python の処理で動かす」(`python_tools`)と書いた場面だけ、前の版を起こす(この版は、その設定を見ない)。
+
+    ALLTOOLS_TEST_OLD_ROOT   前の版の一式(ソース)のフォルダ
+    ALLTOOLS_TEST_OLD_EXE    そこから作った exe(Linux では alltools-headless)
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -35,6 +42,53 @@ def find() -> str:
     return str(max(found, key=lambda p: p.stat().st_mtime)) if found else ""
 
 
+OLD_ROOT = Path(os.environ.get("ALLTOOLS_TEST_OLD_ROOT", "").strip() or ROOT)
+
+
+def old_exe() -> str:
+    """前の版の exe。無ければ、比べる試験を飛ばす(Actions では必ずある)。"""
+    given = os.environ.get("ALLTOOLS_TEST_OLD_EXE", "").strip()
+    if not given:
+        raise unittest.SkipTest("前の版がありません(ALLTOOLS_TEST_OLD_EXE・ALLTOOLS_TEST_OLD_ROOT)")
+    if not Path(given).is_file() or OLD_ROOT == ROOT:
+        raise FileNotFoundError(f"前の版がありません: {given} {OLD_ROOT}")
+    return given
+
+
+def chosen(env: dict) -> tuple:
+    """起こす exe と、渡す環境。`python_tools` が書いてあれば、前の版。"""
+    conf = Path(env.get("ALLTOOLS_SETTINGS_PATH") or Path(env["ALLTOOLS_LOCAL_DIR"]) / "data" / "user_settings.json")
+    try:
+        by_python = json.loads(conf.read_text(encoding="utf-8-sig")).get("python_tools")
+    except (OSError, ValueError, AttributeError):
+        by_python = None
+    if not by_python:
+        return find(), env
+    return old_exe(), {**env, "ALLTOOLS_ROOT": str(OLD_ROOT)} if env["ALLTOOLS_ROOT"] == str(ROOT) else env
+
+
+def with_old(test):
+    """前の版が要る試験。無ければ飛ばす。"""
+    @functools.wraps(test)
+    def run(self):
+        old_exe()
+        test(self)
+    return run
+
+
+def beside(test):
+    """前の版と並べて、答えと残るものが1字も違わないかを見る試験。
+
+    画面の部品(HTML・CSS・JS・版の番号)は、**どちらも前の版の物**で動かす。この版で変えた部品は
+    `test_parts.py` が1つずつ見る。ここで見るのは、exe の中の処理が同じ答えを返すかどうか。"""
+    @functools.wraps(test)
+    def run(self):
+        old_exe()
+        self.env["ALLTOOLS_ROOT"] = str(OLD_ROOT)
+        test(self)
+    return run
+
+
 def http(url: str, *, method: str = "GET", headers: Optional[dict] = None, body: Optional[bytes] = None, timeout: float = 30) -> tuple:
     """(状態, ヘッダー(名前は小文字), 本文)。4xx・5xx でも例外にしない。"""
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
@@ -50,7 +104,8 @@ class Running:
 
     def __init__(self, env: dict, args: tuple) -> None:
         self.events: list = []
-        self.proc = subprocess.Popen([find(), *args], cwd=tempfile.gettempdir(), env=env,
+        exe, env = chosen(env)
+        self.proc = subprocess.Popen([exe, *args], cwd=tempfile.gettempdir(), env=env,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -131,7 +186,8 @@ class ExeCase(unittest.TestCase):
 
     def call(self, *args: str, timeout: float = 60) -> tuple:
         """`--status` `--stop` など。(終了コード, 出力)"""
-        p = subprocess.run([find(), *args], cwd=tempfile.gettempdir(), env=self.env, stdin=subprocess.DEVNULL,
+        exe, env = chosen(self.env)
+        p = subprocess.run([exe, *args], cwd=tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=timeout)
         return p.returncode, p.stdout.decode("utf-8", "replace").strip()
 

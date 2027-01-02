@@ -15,8 +15,7 @@ from pathlib import Path
 
 import tests  # noqa: F401  (一時フォルダへ向ける)
 
-from portal import catalog as catalog_mod
-from portal import web
+from tests import _exe, _tools
 
 ROOT = Path(__file__).resolve().parent.parent
 MANUAL = ROOT / "portal" / "static" / "manual"
@@ -44,11 +43,10 @@ def refs(path: Path) -> list[tuple[str, str, dict]]:
 
 def pages() -> dict[str, tuple[Path, str]]:
     """説明書の名前 → (ファイル, 書いてあるべき版)。"""
-    catalog = catalog_mod.load()
     app = json.loads((ROOT / "config" / "app.json").read_text(encoding="utf-8"))
     out = {"index": (MANUAL / "index.html", app["version"]), "portal": (MANUAL / "portal.html", app["version"])}
-    for tool in catalog.tools:
-        out[tool.id] = (MANUAL / f"{tool.id}.html", tool.version())
+    for tool in _tools.tools():
+        out[tool.id] = (MANUAL / f"{tool.id}.html", tool.version)
     return out
 
 
@@ -65,10 +63,9 @@ class ManualTests(unittest.TestCase):
     def test_READMEの版の表もツールの版と合う(self) -> None:
         """版を上げても README の表が古いまま残っていた(4.23.0 / 3.1.0 / 4.0.0 / 2.0.0)。"""
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        catalog = catalog_mod.load()
-        for tool in catalog.tools:
+        for tool in _tools.tools():
             with self.subTest(tool=tool.id):
-                self.assertRegex(readme, rf"\| {re.escape(tool.name)} \| {re.escape(tool.version())} \|",
+                self.assertRegex(readme, rf"\| {re.escape(tool.name)} \| {re.escape(tool.version)} \|",
                                  "README の版の表がツールの版と違います")
 
     def test_一覧と上の並びから全部の説明書へ行ける(self) -> None:
@@ -96,7 +93,7 @@ class ManualTests(unittest.TestCase):
         self.assertLessEqual(total, MAX_TOTAL)
 
     def test_ツールの説明書には画面写真がある(self) -> None:
-        for tool in catalog_mod.load().tools:
+        for tool in _tools.tools():
             with self.subTest(tool=tool.id):
                 images = [r for t, r, _ in refs(MANUAL / f"{tool.id}.html") if t == "img"]
                 self.assertGreaterEqual(len(images), 3)
@@ -109,17 +106,15 @@ class ManualTests(unittest.TestCase):
         self.assertEqual(left, set())
 
 
-class ShellTests(unittest.TestCase):
-    def test_大きなタブに版を渡し_説明書を開ける(self) -> None:
-        client = web.create_app(token="t", bridge=True).test_client()
-        text = client.get("/", base_url="http://app.localhost").get_data(as_text=True)
+@unittest.skipUnless(_exe.find(), "外枠がありません(cd src-tauri && cargo build -p alltools-core)")
+class ShellTests(_exe.ExeCase):
+    def test_大きなタブに版を渡す(self) -> None:
+        url = self.start().wait_for("ready")["url"]
+        text = _exe.http(url)[2].decode("utf-8")
         shell = json.loads(re.search(r"window\.SHELL = (\{.*?\});</script>", text).group(1))
+        self.assertEqual({t["id"]: t["version"] for t in shell["tools"]}, {t.id: t.version for t in _tools.tools()})
         for tool in shell["tools"]:
-            with self.subTest(tool=tool["id"]):
-                self.assertEqual(tool["version"], catalog_mod.load().by_id(tool["id"]).version())
-                self.assertRegex(tool["version"], r"^\d+\.\d+\.\d+$")
-        # 「説明書」ボタン・F1(大きなタブの帯でも、ツールの画面の中でも)で、いまのタブの説明書を
-        # 重ねて開くことは `test_shell_frames_browser.py` の ManualTests・DesktopManualTests
+            self.assertRegex(tool["version"], r"^\d+\.\d+\.\d+$")
 
 
 if __name__ == "__main__":

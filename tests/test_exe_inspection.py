@@ -214,6 +214,7 @@ class InspectionTests(_exe.ExeCase):
         finally:
             self.close()
 
+    @_exe.beside
     def test_RustとPythonの答えと残るものが同じ(self) -> None:
         by_python, left_python = self.one("p", True)
         by_rust, left_rust = self.one("r", False)
@@ -242,6 +243,7 @@ class InspectionTests(_exe.ExeCase):
             (self.place / path).parent.mkdir(exist_ok=True)
             (self.place / path).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8-sig")
 
+    @_exe.beside
     def test_起動のときに読むものも同じ(self) -> None:
         found = []
         for name, python in (("p", True), ("r", False)):
@@ -259,7 +261,7 @@ class InspectionTests(_exe.ExeCase):
         self.open("r", False)
         self.ask("POST", "/api/settings", {"theme": "dark"})
         portal = self.place / "AllTools" / "data" / "user_settings.json"
-        for tools in (["inspection"], []):                            # Python の処理に戻す → また exe に
+        for turn, tools in enumerate((["inspection"], [])):                            # 前の版で「Python の処理に戻す」にしてあっても、exe が動かす
             portal.write_text(json.dumps({"python_tools": tools}), encoding="utf-8")
             self.assertEqual(self.ask("POST", "/__alltools__/restart")[0], 200)
             end = time.monotonic() + 60
@@ -269,7 +271,7 @@ class InspectionTests(_exe.ExeCase):
             self.assertEqual((status, json.loads(raw)["settings"]["theme"]), (200, "dark"))
             self.assertEqual(self.ask("POST", "/api/%73ettings", {"theme": "dark"})[0], 200)
             log = "".join(p.read_text(encoding="utf-8") for p in self.tool_local.rglob("inspection_2*.log"))
-            self.assertEqual(log.count("exe の中(Rust)"), 1 if tools else 2)
+            self.assertEqual(log.count("exe の中(Rust)"), turn + 2)
         self.close()
 
     # ---- 画面・記録・終わり方(点3)----------------------------------
@@ -338,6 +340,7 @@ class InspectionTests(_exe.ExeCase):
                 events.append((path.parent.name, [k for k in e if k not in OWN], self.level(e)))
         return events
 
+    @_exe.beside
     def test_画面と記録と終わり方も同じ(self) -> None:
         found = []
         for name, python in (("p", True), ("r", False)):
@@ -376,9 +379,10 @@ class InspectionTests(_exe.ExeCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.page_left()[-1][2]["op"], "shutdown")
 
+    @_exe.with_old
     def test_ブラウザ版が先に動いていれば理由を出す(self) -> None:
         keep = subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, '.'); from core import instance_guard as g; "
-                                 "c = g.claim(g.BROWSER); print(c.ok, flush=True); sys.stdin.read()"], cwd=TOOL, stdin=subprocess.PIPE,
+                                 "c = g.claim(g.BROWSER); print(c.ok, flush=True); sys.stdin.read()"], cwd=_exe.OLD_ROOT / "tools" / "inspection", stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True, env={**self.env, "INSPECTION_LOCAL_DIR": str(self.dir / "r" / "InspectionSheetPrint")})
         try:
             self.assertEqual(keep.stdout.readline().strip(), "True")
@@ -469,6 +473,7 @@ class InspectionTests(_exe.ExeCase):
         self.assertEqual(want_left, got_left)
         return found[1]
 
+    @_exe.beside
     def test_プレビューと印刷も同じ_模擬(self) -> None:
         steps, left = self.both_print("dummy")
         self.assertIn("application/pdf", str(steps))
@@ -476,6 +481,7 @@ class InspectionTests(_exe.ExeCase):
         self.assertTrue(any(e["op"] == "print.end" for e in left), left)
 
     @unittest.skipUnless(os.name == "nt", "cscript は Windows だけ")
+    @_exe.beside
     def test_プレビューと印刷も同じ_本物のcscript(self) -> None:
         """Excel の無い PC(Actions)でも、本物の処理プログラムを起こす所から断りの文までが同じ。"""
         steps, _ = self.both_print("vbscript")
