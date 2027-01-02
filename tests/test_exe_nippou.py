@@ -439,7 +439,7 @@ class NippouTests(_exe.ExeCase):
 
             out = [top(), post("state", sheet([1], row=1, changed="MAI")), post("state", {**sheet([1, 1]), "header": {}}), post("check", sheet([1], name="HdCh1")), post("check", sheet([1], name="無い")),
                    post("mark", sheet([1], key="ex", row=1)), post("save", {**sheet([1]), "silent": True}), post("handover", {"worker": ""}), post("save", sheet([1])), post("handover", {"worker": "乙"}), post("prev-shift-ack", {})]
-            out += [post("save", sheet([1])), self.hand(), post("save", {**sheet([1, 2]), "draft": True}), post("save", sheet([])), post("newpage", sheet([1]))]
+            out += [post("save", sheet([1])), self.settled(), post("save", {**sheet([1, 2]), "draft": True}), post("save", sheet([])), post("newpage", sheet([1]))]
             times = [f"{n * 10 // 60:02}{n * 10 % 60:02}" for n in range(13)]
             full = sheet(range(1, 13))
             start = {"1直": 7, "2直": 15, "3直": 23}[out[1][2]["shift"]]
